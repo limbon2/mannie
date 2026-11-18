@@ -10,6 +10,7 @@
     "allow-validation-click-notification",
     "allow-validation-close-main-window",
     "allow-validation-expire-chatgpt-token",
+    "allow-validation-graphics-surfaces",
     "allow-validation-notifications-state",
     "allow-validation-opened-links",
     "allow-validation-opened-file-links",

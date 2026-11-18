@@ -335,6 +335,7 @@ const VALIDATION_COMMANDS: &[&str] = &[
     "validation_click_notification",
     "validation_close_main_window",
     "validation_expire_chatgpt_token",
+    "validation_graphics_surfaces",
     "validation_notifications_state",
     "validation_opened_links",
     "validation_opened_file_links",

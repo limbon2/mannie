@@ -10,6 +10,7 @@ import type {
   ChannelBatch,
   ChannelLoad,
   ChannelLoadSummary,
+  GraphicsSurfaceReport,
   SurfaceReport,
   UpdateOutcome,
   ValidationDelta,
@@ -86,6 +87,7 @@ export interface ValidationHarness {
   deleteProviderProfiles(): Promise<number>;
   /** Makes the ChatGPT account's access token expire, so the next call refreshes it. */
   expireChatGptToken(): Promise<void>;
+  graphicsSurfaces(): Promise<GraphicsSurfaceReport[]>;
   insertHostileHtml(payloads: readonly string[]): Promise<boolean>;
   /** The notifications recorded in a validation build, along with badge and focus state (V14). */
   notificationsState(): Promise<ValidationNotificationsState>;
@@ -360,6 +362,7 @@ window.mannieValidation = {
   expireChatGptToken: async () => {
     await commands.validationExpireChatgptToken();
   },
+  graphicsSurfaces: async () => unwrap(await commands.validationGraphicsSurfaces()),
   insertHostileHtml,
   notificationsState: async () => commands.validationNotificationsState(),
   openedFileLinks: async () => commands.validationOpenedFileLinks(),
