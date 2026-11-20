@@ -102,3 +102,4 @@ Each ADR has exactly one of these statuses:
 | [0084](0084-let-plugins-inspect-and-run-jenkins-builds.md)                             | Let plugins inspect and run Jenkins builds                                                    | Accepted (D78)         | V18        |
 | [0085](0085-host-native-graphics-surfaces-for-desktop-plugins.md)                      | Host native graphics surfaces for desktop plugins                                             | Accepted (D79)         | Tests      |
 | [0086](0086-admit-the-two-codec-licenses-in-the-windows-skia-archive.md)               | Admit the two codec licenses in the Windows Skia archive                                      | Accepted (D80)         | Release    |
+| [0087](0087-draw-bounded-graphics-scenes-in-document-coordinates.md)                   | Draw bounded graphics scenes in document coordinates                                          | Accepted (D81)         | Tests      |
