@@ -190,9 +190,25 @@ describe('MCP servers', () => {
     await openSettings('mcp.settings');
     await addLocalServer(SERVER, PREFIX, serverProgram());
     // The two kinds of server share a line, and each field shows an example.
-    const stdio = await $('#mcp-transport-stdio').getLocation();
-    const http = await $('#mcp-transport-http').getLocation();
-    expect(Math.abs(http.y - stdio.y)).toBeLessThan(1);
+    await waitForAnimations();
+    const { gap, overlap } = await browser.execute(() => {
+      const field = '[data-slot="field"]';
+      const stdio = document.getElementById('mcp-transport-stdio')?.closest(field)?.getBoundingClientRect();
+      const http = document.getElementById('mcp-transport-http')?.closest(field)?.getBoundingClientRect();
+      const hasStdio = stdio !== undefined;
+      const hasHttp = http !== undefined;
+      if (!hasStdio || !hasHttp) {
+        throw new Error('The MCP transport fields are missing');
+      }
+
+      return {
+        gap: http.left - stdio.right,
+        overlap: Math.min(stdio.bottom, http.bottom) - Math.max(stdio.top, http.top),
+      };
+    });
+    expect(gap).toBeGreaterThan(0);
+    expect(overlap).toBeGreaterThan(0);
+
     for (const field of [
       '#mcp-server-name',
       '#mcp-server-prefix',
