@@ -1,10 +1,13 @@
 // The desktop shell (M0): it opens into the working view, works from the
 // keyboard and passes the WCAG 2.1 AA checks in both themes (NFR-UX-01,
 // NFR-UX-03).
+import { closeSync, existsSync, openSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { Key } from 'webdriverio';
 
+import { dataDirectory } from '../support/app.ts';
 import { chooseConversationAction, openConversationRowMenu } from '../support/chat.ts';
 import { chooseTrayItem, processId, seedConversation } from '../support/harness.ts';
 import {
@@ -91,6 +94,75 @@ function isRunning(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+function isFileUnlocked(path: string): boolean {
+  if (!existsSync(path)) {
+    return true;
+  }
+  try {
+    const fd = openSync(path, 'r+');
+    closeSync(fd);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
+function isJsonFileReady(path: string): boolean {
+  if (!existsSync(path)) {
+    return true;
+  }
+  if (!isFileUnlocked(path)) {
+    return false;
+  }
+  try {
+    const content = readFileSync(path, 'utf8');
+    if (content.trim() === '') {
+      return false;
+    }
+    JSON.parse(content);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isWebViewProfileReady(roots: readonly string[]): boolean {
+  for (const root of roots) {
+    const lockFiles = [join(root, 'lockfile'), join(root, 'Default', 'Local Storage', 'leveldb', 'LOCK')];
+    if (!lockFiles.every(isFileUnlocked)) {
+      return false;
+    }
+    const jsonFiles = [join(root, 'Local State'), join(root, 'Default', 'Preferences')];
+    if (!jsonFiles.every(isJsonFileReady)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Waits for WebView2 child processes on Windows to release `webdriver-profile`
+ * and finish flushing `Local State` and `Default/Preferences` after
+ * `mannie-desktop.exe` exits. Starting a new Edge WebDriver session against
+ * that profile while those files are still locked or empty fails with
+ * `cannot parse internal JSON template`.
+ */
+async function waitForWebViewProfileReady(timeoutMillis = 15_000): Promise<void> {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  const profileRoot = join(dataDirectory(), 'webdriver-profile');
+  const roots = [profileRoot, join(profileRoot, 'EBWebView')];
+  const deadline = Date.now() + timeoutMillis;
+  while (Date.now() < deadline) {
+    if (isWebViewProfileReady(roots)) {
+      return;
+    }
+    await delay(100);
+  }
+  throw new Error('The WebView2 profile did not finish flushing after Mannie quit');
 }
 
 async function themeColors(): Promise<{ primary: string; surface: string }> {
@@ -582,6 +654,7 @@ describe('the shell', () => {
         }
         await delay(250);
       }
+      await waitForWebViewProfileReady();
       await browser.reloadSession();
       await waitForApp();
       expect(await themeColors()).toEqual(colors);

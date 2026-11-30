@@ -4,6 +4,10 @@ All notable changes to Mannie are recorded in this file. The format follows [Kee
 
 ## Unreleased
 
+### Fixed
+
+- Prevent a background command wake-up from being lost when an active reply releases the conversation while the wake-up check is rescheduling after finding it busy.
+
 ## 0.10.3 - 2026-11-27
 
 ### Fixed

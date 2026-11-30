@@ -40,6 +40,7 @@ import {
   setPluginEnabled,
   waitForAnimations,
   waitForApp,
+  waitForGone,
   waitForShownText,
   waitForTextAbsent,
 } from '#e2e/page.ts';
@@ -225,6 +226,7 @@ describe('MCP servers', () => {
     expect(await isInView('[data-mcp-server-submit]')).toBe(true);
     await axeInBothThemes();
     await $('[data-mcp-server-submit]').click();
+    await waitForGone('[data-mcp-server-dialog]');
 
     await waitUntilConnected(SERVER);
     await axeInBothThemes();
@@ -238,6 +240,7 @@ describe('MCP servers', () => {
     expect(await isInView('[data-mcp-tools-dialog] [data-slot="dialog-footer"] button')).toBe(true);
     await axeInBothThemes();
     await browser.keys('Escape');
+    await waitForGone('[data-mcp-tools-dialog]');
     await waitForAnimations();
     // The focus goes back to the menu's button, since the item that opened the dialog is gone.
     expect(await browser.execute(() => document.activeElement?.hasAttribute('data-mcp-actions') ?? false)).toBe(true);
@@ -248,6 +251,7 @@ describe('MCP servers', () => {
     await waitForTextAbsent('[data-mcp-log-dialog]', PLANTED_SECRET);
     await axeInBothThemes();
     await browser.keys('Escape');
+    await waitForGone('[data-mcp-log-dialog]');
     await waitForAnimations();
     await leaveSettings();
   });
@@ -293,6 +297,7 @@ describe('MCP servers', () => {
     await $('[role="dialog"] img').waitForDisplayed();
     await axeInBothThemes();
     await browser.keys('Escape');
+    await waitForGone('[role="dialog"]');
     await waitForAnimations();
   });
 
@@ -330,6 +335,7 @@ describe('MCP servers', () => {
     await openSettings('mcp.settings');
     await addLocalServer('Wrapped', 'wrap', wrapper);
     await $('[data-mcp-server-submit]').click();
+    await waitForGone('[data-mcp-server-dialog]');
 
     await waitUntilConnected('Wrapped');
     await chooseServerAction('Wrapped', 'data-mcp-remove');
