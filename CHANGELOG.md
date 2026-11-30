@@ -12,6 +12,7 @@ All notable changes to Mannie are recorded in this file. The format follows [Kee
 
 - Classify HTTP 413 and additional token-limit provider errors as context overflows, log redacted provider refusal metadata at `warn` level, and run manual compaction with the conversation's configured agent and reasoning effort.
 - Prevent a background command wake-up from being lost when an active reply releases the conversation while the wake-up check is rescheduling after finding it busy.
+- Reduce desktop GPU usage and frame drops on integrated graphics by removing `filter: blur(...)` from dialog and popup enter/exit keyframes, excluding non-composited `shimmer` repaints, `scroll-fade` masks and universal-subject `*:has-[...]` selectors from the stylesheet, snapping sidebar width changes during page navigation without animating layout width, adding a 300 ms hover delay to `FieldHelp` tooltips, and guarding these CSS invariants in `scripts/check-css.mjs`.
 
 ## 0.10.3 - 2026-11-27
 

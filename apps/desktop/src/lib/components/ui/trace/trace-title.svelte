@@ -13,7 +13,7 @@
 <span
   bind:this={ref}
   data-slot="trace-title"
-  class={cn('min-w-0 truncate motion-reduce:shimmer-none', className)}
+  class={cn('motion-reduce:shimmer-none min-w-0 truncate', className)}
   {...restProps}
 >
   {@render children?.()}
