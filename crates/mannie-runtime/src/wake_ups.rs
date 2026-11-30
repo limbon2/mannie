@@ -199,14 +199,31 @@ impl Runtime {
 
     /// Wakes a conversation that is due, when nothing holds it.
     async fn wake_if_due(self, conversation: ConversationId) {
-        if !self.inner.wake_ups.take_due(&conversation) {
-            return;
-        }
-        match self.wake(&conversation).await {
-            Ok(Woke::Started | Woke::Held) => {}
-            Ok(Woke::Busy) => self.inner.wake_ups.set_due(&conversation),
-            Err(error) => {
-                tracing::warn!(conversation = %conversation, error.code = error.code(), "a wake-up could not start; the ends stay untold for the next reply");
+        loop {
+            if !self.inner.wake_ups.take_due(&conversation) {
+                return;
+            }
+            match self.wake(&conversation).await {
+                Ok(Woke::Started | Woke::Held) => return,
+                Ok(Woke::Busy) => {
+                    self.inner.wake_ups.set_due(&conversation);
+
+                    // The run that made `reserve` fail can release the
+                    // conversation while `due` is cleared, so its
+                    // `conversation_free` call sees nothing to wake. Re-check
+                    // `busy` after restoring `due` so the wake-up is never
+                    // lost.
+                    let still_busy = lock(&self.inner.busy).contains_key(&conversation);
+                    let wake_due = self.inner.wake_ups.check_when_free(&conversation);
+
+                    if still_busy || !wake_due {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(conversation = %conversation, error.code = error.code(), "a wake-up could not start; the ends stay untold for the next reply");
+                    return;
+                }
             }
         }
     }

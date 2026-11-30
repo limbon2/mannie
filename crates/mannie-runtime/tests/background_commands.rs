@@ -17,7 +17,7 @@ use mannie_provider::testing::Step;
 use mannie_provider::{Content, ModelRequest, ProviderEvent, Role};
 use mannie_runtime::RuntimeConfig;
 use mannie_runtime::testing::{
-    Harness, HarnessOptions, Transcript, fast_config, reply, tool_calls,
+    Harness, HarnessOptions, Transcript, fast_config, reply, tool_calls, wait_for_run_release,
 };
 use mannie_types::chat::{SendMessage, StartConversation};
 use mannie_types::ids::{ConversationId, ProjectId, RunId};
@@ -36,7 +36,7 @@ use tempfile::TempDir;
 /// agent unless a test turns wake-ups on.
 struct Setup {
     harness: Harness,
-    _workspace: TempDir,
+    workspace: TempDir,
     project: ProjectId,
 }
 
@@ -82,7 +82,7 @@ impl Setup {
             .unwrap();
         Self {
             harness,
-            _workspace: workspace,
+            workspace,
             project: project.id,
         }
     }
@@ -105,12 +105,12 @@ impl Setup {
     async fn restart(self) -> Self {
         let Self {
             harness,
-            _workspace: workspace,
+            workspace,
             project,
         } = self;
         Self {
             harness: harness.restart().await,
-            _workspace: workspace,
+            workspace,
             project,
         }
     }
@@ -143,6 +143,11 @@ impl Setup {
     async fn turns_after(&self, conversation: &ConversationId, pause: Duration) -> usize {
         tokio::time::sleep(pause).await;
         self.harness.snapshot(conversation).await.turns.len()
+    }
+
+    /// Creates `name` in the workspace so a gated command exits.
+    fn open_gate(&self, name: &str) {
+        std::fs::write(self.workspace.path().join(name), b"go").unwrap();
     }
 
     /// Waits until a command of the conversation ended, as its subscribers
@@ -768,6 +773,17 @@ fn ends_after(seconds: u32, code: i32) -> String {
     )
 }
 
+/// A command that waits until `gate` exists in the workspace, then exits with
+/// `code`, so slow runners cannot finish it before the first reply ends.
+fn ends_when_opened(gate: &str, code: i32) -> String {
+    shell(
+        &format!(
+            "while (-not (Test-Path -LiteralPath '{gate}')) {{ Start-Sleep -Milliseconds 50 }}; exit {code}"
+        ),
+        &format!("while [ ! -f '{gate}' ]; do sleep 0.05; done; exit {code}"),
+    )
+}
+
 /// The ends that the request of a turn names, when it is a wake-up's.
 fn woken_by(transcript: &Transcript, position: u32) -> Option<Vec<CommandEndView>> {
     transcript
@@ -782,13 +798,18 @@ fn woken_by(transcript: &Transcript, position: u32) -> Option<Vec<CommandEndView
 #[tokio::test]
 async fn an_end_of_its_own_wakes_an_idle_conversation_with_a_note_of_mannie_s() {
     let setup = Setup::waking(SHORT_DELAY).await;
-    let command = ends_after(1, 2);
+    let command = ends_when_opened("wake-1", 2);
     let model = &setup.harness.model;
     model.push_reply(tool_calls(&[("call_1", "start_command", &start(&command))]));
     model.push_reply(reply("The build runs."));
     model.push_reply(reply("The build failed with code 2."));
 
-    let (conversation, _run) = setup.start("Build it").await;
+    let (conversation, first) = setup.start("Build it").await;
+
+    setup.harness.wait_for_run(&conversation, &first).await;
+    wait_for_run_release(&setup.harness.runtime, &conversation, &first).await;
+    setup.open_gate("wake-1");
+
     let transcript = setup.replied(&conversation, 2).await;
 
     let ends = woken_by(&transcript, 1).expect("the second turn is a wake-up");
@@ -824,8 +845,8 @@ async fn an_end_of_its_own_wakes_an_idle_conversation_with_a_note_of_mannie_s() 
 #[tokio::test]
 async fn ends_that_come_together_share_one_wake_up() {
     let setup = Setup::waking(Duration::from_secs(2)).await;
-    let first = ends_after(1, 0);
-    let second = ends_after(1, 1);
+    let first = ends_when_opened("wake-both", 0);
+    let second = ends_when_opened("wake-both", 1);
     let model = &setup.harness.model;
     model.push_reply(tool_calls(&[
         ("call_1", "start_command", &start(&first)),
@@ -834,7 +855,12 @@ async fn ends_that_come_together_share_one_wake_up() {
     model.push_reply(reply("Both run."));
     model.push_reply(reply("One passed, one failed."));
 
-    let (conversation, _run) = setup.start("Run both").await;
+    let (conversation, run) = setup.start("Run both").await;
+
+    setup.harness.wait_for_run(&conversation, &run).await;
+    wait_for_run_release(&setup.harness.runtime, &conversation, &run).await;
+    setup.open_gate("wake-both");
+
     let transcript = setup.replied(&conversation, 2).await;
 
     let ends = woken_by(&transcript, 1).expect("the second turn is a wake-up");
@@ -857,7 +883,7 @@ async fn the_owner_s_stop_pauses_wake_ups_until_their_next_message() {
     model.push_reply(tool_calls(&[(
         "call_1",
         "start_command",
-        &start(&ends_after(2, 0)),
+        &start(&ends_when_opened("wake-stopped", 0)),
     )]));
     model.push_reply(vec![Step::Wait(Arc::clone(&release))]);
     model.push_reply(reply("It ended while you were away."));
@@ -874,6 +900,8 @@ async fn the_owner_s_stop_pauses_wake_ups_until_their_next_message() {
     .expect("the second model call starts");
     setup.harness.runtime.stop_reply(&conversation).await;
     setup.harness.wait_for_run(&conversation, &run).await;
+    wait_for_run_release(&setup.harness.runtime, &conversation, &run).await;
+    setup.open_gate("wake-stopped");
     setup.ended(&conversation, 1).await;
 
     assert_eq!(setup.turns_after(&conversation, SHORT_DELAY * 5).await, 1);
@@ -897,13 +925,15 @@ async fn with_the_setting_off_no_end_wakes_and_the_next_reply_tells_it() {
     model.push_reply(tool_calls(&[(
         "call_1",
         "start_command",
-        &start(&ends_after(1, 0)),
+        &start(&ends_when_opened("wake-off", 0)),
     )]));
     model.push_reply(reply("It runs."));
     model.push_reply(reply("It ended."));
 
     let (conversation, run) = setup.start("Run it").await;
     setup.harness.wait_for_run(&conversation, &run).await;
+    wait_for_run_release(&setup.harness.runtime, &conversation, &run).await;
+    setup.open_gate("wake-off");
     setup.ended(&conversation, 1).await;
 
     assert_eq!(
@@ -994,7 +1024,8 @@ async fn a_task_conversation_never_wakes() {
 #[tokio::test]
 async fn a_conversation_wakes_at_most_six_times_an_hour() {
     let setup = Setup::waking(SHORT_DELAY).await;
-    let commands: Vec<String> = (1..=7).map(|seconds| ends_after(seconds * 2, 0)).collect();
+    let gates: Vec<String> = (1..=7).map(|index| format!("wake-limit-{index}")).collect();
+    let commands: Vec<String> = gates.iter().map(|gate| ends_when_opened(gate, 0)).collect();
     let arguments: Vec<String> = commands.iter().map(|command| start(command)).collect();
     let ids: Vec<String> = (1..=7).map(|index| format!("call_{index}")).collect();
     let calls: Vec<(&str, &str, &str)> = ids
@@ -1010,8 +1041,26 @@ async fn a_conversation_wakes_at_most_six_times_an_hour() {
     }
     model.push_reply(reply("The seventh ended too."));
 
-    let (conversation, _run) = setup.start("Run seven").await;
-    setup.replied(&conversation, 7).await;
+    let (conversation, first) = setup.start("Run seven").await;
+
+    setup.harness.wait_for_run(&conversation, &first).await;
+    wait_for_run_release(&setup.harness.runtime, &conversation, &first).await;
+
+    for (index, gate) in gates.iter().enumerate().take(6) {
+        setup.open_gate(gate);
+
+        let transcript = setup.replied(&conversation, index + 2).await;
+        let run = transcript
+            .turns
+            .values()
+            .last()
+            .and_then(|turn| turn.run.as_ref())
+            .expect("the wake-up turn has a run");
+
+        wait_for_run_release(&setup.harness.runtime, &conversation, &run.id).await;
+    }
+
+    setup.open_gate(&gates[6]);
     setup.ended(&conversation, 7).await;
 
     assert_eq!(

@@ -11,6 +11,7 @@ All notable changes to Mannie are recorded in this file. The format follows [Kee
 ### Fixed
 
 - Classify HTTP 413 and additional token-limit provider errors as context overflows, log redacted provider refusal metadata at `warn` level, and run manual compaction with the conversation's configured agent and reasoning effort.
+- Prevent a background command wake-up from being lost when an active reply releases the conversation while the wake-up check is rescheduling after finding it busy.
 
 ## 0.10.3 - 2026-11-27
 
