@@ -296,7 +296,8 @@ pub(crate) async fn authorized_layout(
             | ToolAccess::BrowserAction(_)
             | ToolAccess::Database(_)
             | ToolAccess::NetworkRequest(_)
-            | ToolAccess::ProxmoxVm(_) => None,
+            | ToolAccess::ProxmoxVm(_)
+            | ToolAccess::JenkinsJob(_) => None,
         })
         .collect();
     let top = folders.first().ok_or(GitFailure::RepositoryChanged)?;

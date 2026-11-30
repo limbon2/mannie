@@ -143,6 +143,7 @@
       case 'browser_control':
       case 'database':
       case 'external_tool':
+      case 'jenkins_job':
       case 'network_request':
       case 'path':
       case 'program':

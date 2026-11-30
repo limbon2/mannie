@@ -213,6 +213,7 @@ describe('pluginChangelogs', () => {
         { name: 'Browser', path: 'plugins/browser/CHANGELOG.md' },
         { name: 'Network Client', path: 'plugins/network/CHANGELOG.md' },
         { name: 'Proxmox', path: 'plugins/proxmox/CHANGELOG.md' },
+        { name: 'Jenkins', path: 'plugins/jenkins/CHANGELOG.md' },
       ],
     );
     for (const changelog of changelogs) {

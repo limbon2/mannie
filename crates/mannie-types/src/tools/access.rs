@@ -183,6 +183,16 @@ pub enum ProxmoxVmScope {
     Vnc,
 }
 
+/// Which category of side-effect operation a Jenkins job access performs (ADR-0084).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum JenkinsJobScope {
+    /// Triggering a build (with or without parameters) on the job.
+    Build,
+    /// Stopping a running build or canceling a queued item for the job.
+    Stop,
+}
+
 /// One sanitized field row shown on an `AppConfig` approval card (ADR-0081).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -509,6 +519,36 @@ pub enum Access {
         #[serde(default)]
         summary_cut: bool,
     },
+    /// A side-effect operation on a job of an owner-configured Jenkins server
+    /// (ADR-0084, decision 2). The plugin names the server, canonical base URL
+    /// endpoint, transport trust identity, canonical job path, scope, action
+    /// and sanitized summary; the core adds the plugin, so no plugin speaks for
+    /// another.
+    JenkinsJob {
+        /// The plugin whose tool acts on the Jenkins job.
+        plugin: String,
+        /// The plugin's immutable key for the Jenkins server.
+        server_id: String,
+        /// The server's name, as the owner gave it, for display only.
+        server_label: String,
+        /// Canonical `http(s)://host[:port][/base-path]` without userinfo,
+        /// query, fragment or trailing slash.
+        endpoint: String,
+        /// Transport trust identity (`os_trust`, `sha256:<64 hex>`, or `http_local`).
+        identity: String,
+        /// Canonical Jenkins job full path (for example `team/service/main`).
+        job_path: String,
+        /// The operation scope: build or stop.
+        scope: JenkinsJobScope,
+        /// Specific lower-case action tag (`trigger_build`, `stop_build` or `cancel_queue`).
+        action: String,
+        /// Sanitized JSON or plain-text details of the operation without secrets.
+        summary: String,
+        /// Whether a call's view cut the summary to its limit. An access that
+        /// the policy decides on is never cut.
+        #[serde(default)]
+        summary_cut: bool,
+    },
     /// A configuration change to Mannie's core or a plugin (ADR-0081). Every
     /// configuration change asks the owner for explicit one-time approval,
     /// never runs under full access, produces no reusable grants or saved
@@ -581,6 +621,7 @@ impl Access {
             | Self::BrowserControl { .. }
             | Self::NetworkRequest { .. }
             | Self::ProxmoxVm { .. }
+            | Self::JenkinsJob { .. }
             | Self::AppConfig { .. } => true,
         }
     }

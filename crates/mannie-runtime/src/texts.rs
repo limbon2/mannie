@@ -300,6 +300,9 @@ pub const NO_NETWORK_REQUESTS: &str = "Not run: this host sends no collection ne
 /// no plugin (ADR-0080, decision 5).
 pub const NO_PROXMOX: &str = "Not run: this host manages no Proxmox virtual machines.";
 
+/// Told to the model when a worker refuses a Jenkins job action (ADR-0084, decision 2).
+pub const NO_JENKINS: &str = "Not run: this host manages no Jenkins jobs.";
+
 /// The result of a configuration change that a worker refused: workers never
 /// alter Mannie's configuration (ADR-0081).
 pub const NO_APP_CONFIG: &str = "Not run: this host cannot change Mannie's configuration.";

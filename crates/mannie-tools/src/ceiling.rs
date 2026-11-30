@@ -168,7 +168,8 @@ fn grants_cover(scopes: &[GrantScope], write: &HostWrite<'_>) -> bool {
             | GrantScope::BrowserSite { .. }
             | GrantScope::BrowserCredential { .. }
             | GrantScope::NetworkRequest { .. }
-            | GrantScope::ProxmoxVm { .. } => false,
+            | GrantScope::ProxmoxVm { .. }
+            | GrantScope::JenkinsJob { .. } => false,
         })
     };
 

@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 use mannie_plugin_sdk::context::{HostInfo, HostProfile};
 use mannie_plugin_sdk::contracts::{
     AccessMode, ArchiveId, CommandError, ConfigFieldPreview, ConfigSecretField, ContextLocation,
-    DatabaseKey, ImageFormat, MentionEntry, MentionSummary, ProfileSnapshot, ProxmoxVmScope,
-    Secret, StatementClass, SubscriptionEnd, TaskExecutorRef, TaskState, ToolHint,
+    DatabaseKey, ImageFormat, JenkinsJobScope, MentionEntry, MentionSummary, ProfileSnapshot,
+    ProxmoxVmScope, Secret, StatementClass, SubscriptionEnd, TaskExecutorRef, TaskState, ToolHint,
     ToolServerEndpoint, WorkItem,
 };
 use mannie_plugin_sdk::error::StartFailure;
@@ -31,9 +31,10 @@ use mannie_plugin_sdk::points::mentions::{ProviderSuggestions, ReadVerdict, Rend
 use mannie_plugin_sdk::points::sections::SectionContext;
 use mannie_plugin_sdk::points::terminal_hosts::{TerminalHostEntry, TerminalOpenFailure};
 use mannie_plugin_sdk::points::tools::{
-    AgentSelector, CitedItem, DatabaseAccess, ExternalToolAccess, NetworkRequestAccess, PathAccess,
-    ProxmoxVmAccess, RemoteCommandAccess, TerminalCommandAccess, ToolAccess, ToolArchive, ToolCall,
-    ToolExecution, ToolImage, ToolOffering, ToolRefusal, ToolResult, ToolSpec,
+    AgentSelector, CitedItem, DatabaseAccess, ExternalToolAccess, JenkinsJobAccess,
+    NetworkRequestAccess, PathAccess, ProxmoxVmAccess, RemoteCommandAccess, TerminalCommandAccess,
+    ToolAccess, ToolArchive, ToolCall, ToolExecution, ToolImage, ToolOffering, ToolRefusal,
+    ToolResult, ToolSpec,
 };
 use mannie_plugin_sdk::services::background_commands::{
     BackgroundError, BackgroundScope, BackgroundTicket, RemoteEnding, RemoteOutput, StartedCommand,
@@ -731,6 +732,42 @@ fn a_proxmox_vm_access_crosses_json_with_every_field() {
         "kind": "proxmox_vm",
         "serverId": "a",
         "vmid": 101
+    });
+    let error = serde_json::from_value::<ToolAccess>(incomplete).unwrap_err();
+    assert!(error.is_data(), "{error}");
+}
+
+#[test]
+fn a_jenkins_job_access_crosses_json_with_every_field() {
+    let access = ToolAccess::JenkinsJob(JenkinsJobAccess::new(
+        "0199e0f2-0000-7000-8000-0000000000bb".to_owned(),
+        "CI Server".to_owned(),
+        "https://ci.example.com/jenkins".to_owned(),
+        "os_trust".to_owned(),
+        "team-a/backend/main".to_owned(),
+        JenkinsJobScope::Build,
+        "trigger_build".to_owned(),
+        r#"{"parameters":{"ENV":"staging"}}"#.to_owned(),
+    ));
+    let json = json!({
+        "kind": "jenkins_job",
+        "serverId": "0199e0f2-0000-7000-8000-0000000000bb",
+        "serverLabel": "CI Server",
+        "endpoint": "https://ci.example.com/jenkins",
+        "identity": "os_trust",
+        "jobPath": "team-a/backend/main",
+        "scope": "build",
+        "action": "trigger_build",
+        "summary": r#"{"parameters":{"ENV":"staging"}}"#
+    });
+
+    assert_eq!(serde_json::to_value(&access).unwrap(), json);
+    assert_eq!(serde_json::from_value::<ToolAccess>(json).unwrap(), access);
+
+    let incomplete = json!({
+        "kind": "jenkins_job",
+        "serverId": "a",
+        "jobPath": "team-a/backend"
     });
     let error = serde_json::from_value::<ToolAccess>(incomplete).unwrap_err();
     assert!(error.is_data(), "{error}");

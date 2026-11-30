@@ -62,6 +62,7 @@ pub(crate) fn path_of(access: &Access) -> Result<(PathBuf, &str), ToolFailure> {
         | Access::Database { .. }
         | Access::NetworkRequest { .. }
         | Access::ProxmoxVm { .. }
+        | Access::JenkinsJob { .. }
         | Access::AppConfig { .. } => Err(ToolFailure::PathChanged),
     }
 }

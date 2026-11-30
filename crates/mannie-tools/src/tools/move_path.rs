@@ -136,6 +136,7 @@ fn volume(access: &Access) -> Option<&str> {
         | Access::Database { .. }
         | Access::NetworkRequest { .. }
         | Access::ProxmoxVm { .. }
+        | Access::JenkinsJob { .. }
         | Access::AppConfig { .. } => None,
     }
 }

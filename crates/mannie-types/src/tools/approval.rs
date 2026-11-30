@@ -6,7 +6,7 @@ use specta::Type;
 
 use crate::ids::{ConversationId, DatabaseKey, PartId, ProjectId};
 
-use super::access::{AccessMode, ProxmoxVmScope};
+use super::access::{AccessMode, JenkinsJobScope, ProxmoxVmScope};
 use super::external::ToolServerEndpoint;
 use super::program::{ProgramEffectKey, ProgramTarget};
 use super::terminal::{TerminalHost, TerminalTarget};
@@ -67,6 +67,9 @@ pub enum ApprovalReason {
     /// A live VNC console operation on an allowed Proxmox VM, which no grant
     /// allows (ADR-0080, decision 5).
     ProxmoxVnc,
+    /// A build or stop action on a Jenkins job, which no grant allows
+    /// (ADR-0084, decision 2).
+    JenkinsJob,
     /// A configuration change to Mannie or a plugin, which always asks
     /// (ADR-0081).
     AppConfig,
@@ -239,6 +242,25 @@ pub enum GrantScope {
         vm_name: String,
         /// The covered scope: config, power or VNC.
         scope: ProxmoxVmScope,
+    },
+    /// Operations of one scope (build or stop) on one Jenkins job of a
+    /// configured server at the same canonical endpoint and transport trust
+    /// identity (ADR-0084, decision 2).
+    JenkinsJob {
+        /// The plugin that acts on the Jenkins job.
+        plugin: String,
+        /// The plugin's immutable key for the Jenkins server.
+        server_id: String,
+        /// The server's name when the owner allowed it, for display only.
+        server_label: String,
+        /// The canonical `http(s)://host[:port][/base-path]` endpoint.
+        endpoint: String,
+        /// The transport trust identity (`os_trust`, `sha256:<64 hex>`, or `http_local`).
+        identity: String,
+        /// The canonical Jenkins job path.
+        job_path: String,
+        /// The covered scope: build or stop.
+        scope: JenkinsJobScope,
     },
 }
 

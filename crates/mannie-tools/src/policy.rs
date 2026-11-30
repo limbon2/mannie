@@ -10,9 +10,10 @@ use mannie_types::ceiling::CeilingMode;
 use mannie_types::ids::{DatabaseKey, ProjectId};
 use mannie_types::tools::{
     Access, AccessMode, ApprovalReason, ApprovalRequest, BrowserCredentialAccess, CommandRule,
-    DatabaseHome, Decision, GrantScope, ProgramEffectKey, ProgramRule, ProgramTarget,
-    ProxmoxVmScope, Refusal, RemoteCommandRule, RemoteTarget, RuleProposal, StatementClass,
-    TerminalCommandRule, TerminalHost, TerminalTarget, ToolServerEndpoint, ToolsError, effect_keys,
+    DatabaseHome, Decision, GrantScope, JenkinsJobScope, ProgramEffectKey, ProgramRule,
+    ProgramTarget, ProxmoxVmScope, Refusal, RemoteCommandRule, RemoteTarget, RuleProposal,
+    StatementClass, TerminalCommandRule, TerminalHost, TerminalTarget, ToolServerEndpoint,
+    ToolsError, effect_keys,
 };
 
 use crate::ceiling::Ceiling;
@@ -265,7 +266,8 @@ fn takes_full_access(access: &Access) -> bool {
         | Access::ExternalTool { .. }
         | Access::TerminalCommand { .. }
         | Access::NetworkRequest { .. }
-        | Access::ProxmoxVm { .. } => true,
+        | Access::ProxmoxVm { .. }
+        | Access::JenkinsJob { .. } => true,
     }
 }
 
@@ -416,6 +418,7 @@ fn decide_under_ceiling(
         }
         Access::NetworkRequest { .. } => Err(Hold::Refuse(Refusal::NoNetworkRequests)),
         Access::ProxmoxVm { .. } => Err(Hold::Refuse(Refusal::NoProxmox)),
+        Access::JenkinsJob { .. } => Err(Hold::Refuse(Refusal::NoJenkins)),
         Access::AppConfig { .. } => Err(Hold::Refuse(Refusal::NoAppConfig)),
     }
 }
@@ -563,6 +566,7 @@ fn decide_access(access: &Access, inputs: &PolicyInputs<'_>) -> Result<Decision,
         Access::BrowserControl { .. } => Err(ApprovalReason::BrowserControl),
         Access::NetworkRequest { .. } => decide_network_request(access, inputs),
         Access::ProxmoxVm { .. } => decide_proxmox_vm(access, inputs),
+        Access::JenkinsJob { .. } => decide_jenkins_job(access, inputs),
         Access::AppConfig {
             security_sensitive, ..
         } => {
@@ -689,7 +693,8 @@ fn covers_database(grant: &GrantScope, plugin: &str, key: &DatabaseKey, statemen
         | GrantScope::BrowserSite { .. }
         | GrantScope::BrowserCredential { .. }
         | GrantScope::NetworkRequest { .. }
-        | GrantScope::ProxmoxVm { .. } => false,
+        | GrantScope::ProxmoxVm { .. }
+        | GrantScope::JenkinsJob { .. } => false,
     }
 }
 
@@ -863,6 +868,58 @@ impl<'a> ProxmoxVmKey<'a> {
             endpoint,
             identity,
             vmid: *vmid,
+            scope: *scope,
+        })
+    }
+}
+
+/// What allows a side-effect operation on a Jenkins job, or why it asks: a
+/// grant covering the same plugin, server, canonical endpoint, transport trust
+/// identity, job path and scope. Neither the workspace nor saved rules apply
+/// (ADR-0084, decision 2).
+fn decide_jenkins_job(
+    access: &Access,
+    inputs: &PolicyInputs<'_>,
+) -> Result<Decision, ApprovalReason> {
+    let Some(job) = JenkinsJobKey::of(access) else {
+        return Err(ApprovalReason::JenkinsJob);
+    };
+    granted(&inputs.grants, |grant| covers_jenkins_job(grant, &job))
+        .ok_or(ApprovalReason::JenkinsJob)
+}
+
+/// The parts of a Jenkins job access that a grant binds to: plugin, server
+/// key, canonical endpoint, transport trust identity, canonical job path and
+/// scope, never display labels or action parameters (ADR-0084, decision 2).
+struct JenkinsJobKey<'a> {
+    plugin: &'a str,
+    server_id: &'a str,
+    endpoint: &'a str,
+    identity: &'a str,
+    job_path: &'a str,
+    scope: JenkinsJobScope,
+}
+
+impl<'a> JenkinsJobKey<'a> {
+    fn of(access: &'a Access) -> Option<Self> {
+        let Access::JenkinsJob {
+            plugin,
+            server_id,
+            endpoint,
+            identity,
+            job_path,
+            scope,
+            ..
+        } = access
+        else {
+            return None;
+        };
+        Some(Self {
+            plugin,
+            server_id,
+            endpoint,
+            identity,
+            job_path,
             scope: *scope,
         })
     }
@@ -1047,7 +1104,8 @@ fn covers_path(grant: &GrantScope, path: &Path, mode: AccessMode) -> bool {
         | GrantScope::BrowserSite { .. }
         | GrantScope::BrowserCredential { .. }
         | GrantScope::NetworkRequest { .. }
-        | GrantScope::ProxmoxVm { .. } => false,
+        | GrantScope::ProxmoxVm { .. }
+        | GrantScope::JenkinsJob { .. } => false,
     }
 }
 
@@ -1081,7 +1139,8 @@ fn covers_command(grant: &GrantScope, command: &str, directory: &Path, backgroun
         | GrantScope::BrowserSite { .. }
         | GrantScope::BrowserCredential { .. }
         | GrantScope::NetworkRequest { .. }
-        | GrantScope::ProxmoxVm { .. } => false,
+        | GrantScope::ProxmoxVm { .. }
+        | GrantScope::JenkinsJob { .. } => false,
     }
 }
 
@@ -1116,7 +1175,8 @@ fn covers_remote_command(
         | GrantScope::BrowserSite { .. }
         | GrantScope::BrowserCredential { .. }
         | GrantScope::NetworkRequest { .. }
-        | GrantScope::ProxmoxVm { .. } => false,
+        | GrantScope::ProxmoxVm { .. }
+        | GrantScope::JenkinsJob { .. } => false,
     }
 }
 
@@ -1148,7 +1208,8 @@ fn covers_terminal_command(
         | GrantScope::BrowserSite { .. }
         | GrantScope::BrowserCredential { .. }
         | GrantScope::NetworkRequest { .. }
-        | GrantScope::ProxmoxVm { .. } => false,
+        | GrantScope::ProxmoxVm { .. }
+        | GrantScope::JenkinsJob { .. } => false,
     }
 }
 
@@ -1185,7 +1246,8 @@ fn covers_external_tool(
         | GrantScope::BrowserSite { .. }
         | GrantScope::BrowserCredential { .. }
         | GrantScope::NetworkRequest { .. }
-        | GrantScope::ProxmoxVm { .. } => false,
+        | GrantScope::ProxmoxVm { .. }
+        | GrantScope::JenkinsJob { .. } => false,
     }
 }
 
@@ -1220,7 +1282,8 @@ fn covers_network_request(grant: &GrantScope, endpoint: &NetworkEndpointKey<'_>)
         | GrantScope::Database { .. }
         | GrantScope::BrowserSite { .. }
         | GrantScope::BrowserCredential { .. }
-        | GrantScope::ProxmoxVm { .. } => false,
+        | GrantScope::ProxmoxVm { .. }
+        | GrantScope::JenkinsJob { .. } => false,
     }
 }
 
@@ -1254,7 +1317,43 @@ fn covers_proxmox_vm(grant: &GrantScope, vm: &ProxmoxVmKey<'_>) -> bool {
         | GrantScope::Database { .. }
         | GrantScope::BrowserSite { .. }
         | GrantScope::BrowserCredential { .. }
-        | GrantScope::NetworkRequest { .. } => false,
+        | GrantScope::NetworkRequest { .. }
+        | GrantScope::JenkinsJob { .. } => false,
+    }
+}
+
+/// Whether a grant covers a side-effect operation on a Jenkins job: the same
+/// plugin, server, canonical endpoint, transport trust identity, job path and
+/// scope (ADR-0084, decision 2).
+fn covers_jenkins_job(grant: &GrantScope, job: &JenkinsJobKey<'_>) -> bool {
+    match grant {
+        GrantScope::JenkinsJob {
+            plugin,
+            server_id,
+            endpoint,
+            identity,
+            job_path,
+            scope,
+            ..
+        } => {
+            let same_server = plugin == job.plugin
+                && server_id == job.server_id
+                && endpoint == job.endpoint
+                && identity == job.identity;
+            let same_job = job_path == job.job_path && *scope == job.scope;
+            same_server && same_job
+        }
+        GrantScope::Path { .. }
+        | GrantScope::Command { .. }
+        | GrantScope::RemoteCommand { .. }
+        | GrantScope::Program { .. }
+        | GrantScope::ExternalTool { .. }
+        | GrantScope::TerminalCommand { .. }
+        | GrantScope::Database { .. }
+        | GrantScope::BrowserSite { .. }
+        | GrantScope::BrowserCredential { .. }
+        | GrantScope::NetworkRequest { .. }
+        | GrantScope::ProxmoxVm { .. } => false,
     }
 }
 
@@ -1291,7 +1390,8 @@ fn covers_program(grant: &GrantScope, run: &RunKey<'_>) -> bool {
         | GrantScope::BrowserSite { .. }
         | GrantScope::BrowserCredential { .. }
         | GrantScope::NetworkRequest { .. }
-        | GrantScope::ProxmoxVm { .. } => false,
+        | GrantScope::ProxmoxVm { .. }
+        | GrantScope::JenkinsJob { .. } => false,
     }
 }
 
@@ -1427,7 +1527,33 @@ fn grant_scope(access: &Access) -> Option<GrantScope> {
         Access::Database { .. } => database_grant(access),
         Access::NetworkRequest { .. } => network_request_grant(access),
         Access::ProxmoxVm { .. } => proxmox_vm_grant(access),
+        Access::JenkinsJob { .. } => jenkins_job_grant(access),
     }
+}
+
+fn jenkins_job_grant(access: &Access) -> Option<GrantScope> {
+    let Access::JenkinsJob {
+        plugin,
+        server_id,
+        server_label,
+        endpoint,
+        identity,
+        job_path,
+        scope,
+        ..
+    } = access
+    else {
+        return None;
+    };
+    Some(GrantScope::JenkinsJob {
+        plugin: plugin.clone(),
+        server_id: server_id.clone(),
+        server_label: server_label.clone(),
+        endpoint: endpoint.clone(),
+        identity: identity.clone(),
+        job_path: job_path.clone(),
+        scope: *scope,
+    })
 }
 
 fn proxmox_vm_grant(access: &Access) -> Option<GrantScope> {
@@ -1664,8 +1790,37 @@ fn plugin_scope_covers(wider: &GrantScope, narrower: &GrantScope) -> bool {
         (GrantScope::ProxmoxVm { .. }, GrantScope::ProxmoxVm { .. }) => {
             covers_proxmox_scope(wider, narrower)
         }
+        (GrantScope::JenkinsJob { .. }, GrantScope::JenkinsJob { .. }) => {
+            covers_jenkins_scope(wider, narrower)
+        }
         _ => false,
     }
+}
+
+fn covers_jenkins_scope(wider: &GrantScope, narrower: &GrantScope) -> bool {
+    let GrantScope::JenkinsJob {
+        plugin,
+        server_id,
+        endpoint,
+        identity,
+        job_path,
+        scope,
+        ..
+    } = narrower
+    else {
+        return false;
+    };
+    covers_jenkins_job(
+        wider,
+        &JenkinsJobKey {
+            plugin,
+            server_id,
+            endpoint,
+            identity,
+            job_path,
+            scope: *scope,
+        },
+    )
 }
 
 fn covers_proxmox_scope(wider: &GrantScope, narrower: &GrantScope) -> bool {

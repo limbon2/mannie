@@ -429,6 +429,18 @@ pub(crate) fn mentions(call: &ToolCallView, needle: &str) -> bool {
                 || action.contains(needle)
                 || summary.contains(needle)
         }
+        Access::JenkinsJob {
+            server_label,
+            job_path,
+            action,
+            summary,
+            ..
+        } => {
+            server_label.contains(needle)
+                || job_path.contains(needle)
+                || action.contains(needle)
+                || summary.contains(needle)
+        }
         Access::AppConfig {
             owner,
             domain,
@@ -735,6 +747,7 @@ fn owner_choice(task: &Task, call: &ToolCallView) -> ApprovalChoice {
             | Access::BrowserAction { .. }
             | Access::NetworkRequest { .. }
             | Access::ProxmoxVm { .. }
+            | Access::JenkinsJob { .. }
             | Access::AppConfig { .. } => false,
         });
 

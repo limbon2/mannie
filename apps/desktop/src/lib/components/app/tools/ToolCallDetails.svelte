@@ -73,6 +73,7 @@
       case 'app_config':
       case 'browser_action':
       case 'browser_control':
+      case 'jenkins_job':
       case 'network_request':
       case 'path':
       case 'project':

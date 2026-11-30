@@ -304,7 +304,8 @@ fn program_of(execution: &ToolExecution) -> ProgramAccess {
             | ToolAccess::BrowserAction(_)
             | ToolAccess::Database(_)
             | ToolAccess::NetworkRequest(_)
-            | ToolAccess::ProxmoxVm(_) => None,
+            | ToolAccess::ProxmoxVm(_)
+            | ToolAccess::JenkinsJob(_) => None,
         })
         .expect("the execution names its program's run")
 }

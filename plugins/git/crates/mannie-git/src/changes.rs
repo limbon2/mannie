@@ -541,7 +541,8 @@ fn normalized(access: &ToolAccess) -> ToolAccess {
         | ToolAccess::BrowserAction(_)
         | ToolAccess::Database(_)
         | ToolAccess::NetworkRequest(_)
-        | ToolAccess::ProxmoxVm(_) => access.clone(),
+        | ToolAccess::ProxmoxVm(_)
+        | ToolAccess::JenkinsJob(_) => access.clone(),
     }
 }
 
@@ -605,7 +606,8 @@ pub(crate) mod testing {
                     | ToolAccess::BrowserAction(_)
                     | ToolAccess::Database(_)
                     | ToolAccess::NetworkRequest(_)
-                    | ToolAccess::ProxmoxVm(_) => None,
+                    | ToolAccess::ProxmoxVm(_)
+                    | ToolAccess::JenkinsJob(_) => None,
                 })
                 .flatten()
                 .collect()

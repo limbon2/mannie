@@ -13,6 +13,7 @@ import type {
   EntryCount,
   GrantScope,
   Interruption,
+  JenkinsJobScope,
   NotRunReason,
   PathRefusal,
   ProgramEffect,
@@ -354,6 +355,9 @@ export function refusalMessage(refusal: Refusal): string {
     case 'no_proxmox': {
       return m.tools_refusal_no_proxmox();
     }
+    case 'no_jenkins': {
+      return m.tools_refusal_no_jenkins();
+    }
     case 'no_projects_on_host': {
       return m.tools_refusal_no_projects_on_host();
     }
@@ -431,6 +435,9 @@ export function approvalReasonMessage(reason: ApprovalReason): string {
     }
     case 'proxmox_vnc': {
       return m.tools_reason_proxmox_vnc();
+    }
+    case 'jenkins_job': {
+      return m.tools_reason_jenkins_job();
     }
     case 'remote_command': {
       return m.tools_reason_remote_command();
@@ -780,6 +787,29 @@ export function proxmoxIdentityText(identity: string): string {
   return identity === 'os_trust' ? m.tools_access_proxmox_identity_os_trust() : identity;
 }
 
+/** Label for a Jenkins job permission scope shown in approvals and tool details. */
+export function jenkinsJobScopeLabel(scope: JenkinsJobScope): string {
+  switch (scope) {
+    case 'build': {
+      return m.tools_access_jenkins_scope_build();
+    }
+    case 'stop': {
+      return m.tools_access_jenkins_scope_stop();
+    }
+  }
+}
+
+/** Label for a Jenkins server transport trust identity shown in approvals. */
+export function jenkinsIdentityText(identity: string): string {
+  if (identity === 'os_trust') {
+    return m.tools_access_jenkins_identity_os_trust();
+  }
+  if (identity === 'http_local') {
+    return m.tools_access_jenkins_identity_http_local();
+  }
+  return identity;
+}
+
 /** What a grant allows, such as "Changing files in D:\Projects\app". */
 export function grantScopeMessage(scope: GrantScope): string {
   if (scope.kind === 'browser_credential') {
@@ -826,6 +856,21 @@ export function grantScopeMessage(scope: GrantScope): string {
       }
       case 'vnc': {
         return m.tools_grant_proxmox_vm_vnc(args);
+      }
+    }
+  }
+  if (scope.kind === 'jenkins_job') {
+    const args = {
+      endpoint: scope.endpoint,
+      job: scope.jobPath,
+      server: scope.serverLabel,
+    };
+    switch (scope.scope) {
+      case 'build': {
+        return m.tools_grant_jenkins_job_build(args);
+      }
+      case 'stop': {
+        return m.tools_grant_jenkins_job_stop(args);
       }
     }
   }

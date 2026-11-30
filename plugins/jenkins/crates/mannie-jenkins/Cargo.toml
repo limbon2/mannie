@@ -1,0 +1,52 @@
+[package]
+name = "mannie-jenkins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The Jenkins plugin: inspects Jenkins servers, folders, jobs, build history and live console output, and triggers or stops builds under the master's policy and journal (ADR-0084)."
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Basic authentication header encoding and token scrubbing.
+base64 = { workspace = true }
+# Streams for server state and live progressive build console channels.
+futures-util = { workspace = true }
+# The plugin SDK: tools, sections, mentions, management, IPC, store and secrets.
+mannie-plugin-sdk = { workspace = true }
+# HTTP/HTTPS client for Jenkins REST API requests over rustls (ring).
+reqwest = { workspace = true, features = ["http2", "rustls-no-provider"] }
+# Signature verification for pinned leaf certificates.
+ring = { workspace = true }
+# Custom TLS configuration for OS trust and leaf SHA-256 pinning.
+rustls = { workspace = true }
+# OS trust verification for HTTPS Jenkins servers without a pinned leaf certificate.
+rustls-platform-verifier = { workspace = true }
+# Leaf certificate validity and TLS handshake verification.
+rustls-webpki = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# SHA-256 leaf certificate fingerprints.
+sha2 = { workspace = true }
+specta = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+# Async TLS transport for TLS-only certificate inspection.
+tokio-rustls = { workspace = true }
+tracing = { workspace = true }
+# Canonical base URL parsing and per-segment job path percent-encoding.
+url = { workspace = true }
+# UUIDv7 identifiers for registered Jenkins servers.
+uuid = { workspace = true }
+# Zeroizes sensitive auth strings and crumb tokens on drop.
+zeroize = { workspace = true }
+
+[dev-dependencies]
+# Real plugin host on the core's test runtime, plus SDK conformance checks.
+mannie-plugin-harness = { workspace = true }
+# Manifest parsing and in-memory secrets test doubles.
+mannie-plugin-sdk = { workspace = true, features = ["manifest", "testing"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

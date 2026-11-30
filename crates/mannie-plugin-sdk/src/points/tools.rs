@@ -40,8 +40,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 use crate::contracts::{
-    AccessMode, ArchiveId, ConversationId, DatabaseKey, ImageBytes, ProgramEffect, ProxmoxVmScope,
-    RunId, StatementClass, ToolHint, ToolServerEndpoint,
+    AccessMode, ArchiveId, ConversationId, DatabaseKey, ImageBytes, JenkinsJobScope, ProgramEffect,
+    ProxmoxVmScope, RunId, StatementClass, ToolHint, ToolServerEndpoint,
 };
 use crate::contributions::{ExtensionPoint, IdRule};
 use crate::points::context::ContextItem;
@@ -210,6 +210,68 @@ pub enum ToolAccess {
     /// An operation on an explicitly allowed QEMU VM on an owner-configured
     /// Proxmox server (ADR-0080, decision 5).
     ProxmoxVm(ProxmoxVmAccess),
+    /// A side-effect operation on a job of an owner-configured Jenkins server
+    /// (ADR-0084, decision 2).
+    JenkinsJob(JenkinsJobAccess),
+}
+
+/// A side-effect operation on a job of an owner-configured Jenkins server, as
+/// a plugin's tool prepares it (ADR-0084, decision 2). The core adds the
+/// plugin, checks every field and decides on every field: an approval covers
+/// this exact prepared action, a grant covers operations of the same scope on
+/// the same job at the same canonical endpoint and transport trust identity,
+/// and a changed endpoint or pinned certificate identity sends the call back to
+/// policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct JenkinsJobAccess {
+    /// The plugin's immutable key for the Jenkins server.
+    pub server_id: String,
+    /// The server's name, as the owner gave it, for display only.
+    pub server_label: String,
+    /// Canonical `http(s)://host[:port][/base-path]` without userinfo, query,
+    /// fragment or trailing slash.
+    pub endpoint: String,
+    /// Transport trust identity (`os_trust`, `sha256:<64 lowercase hex>`, or `http_local`).
+    pub identity: String,
+    /// Canonical Jenkins job full path (for example `team/service/main`).
+    pub job_path: String,
+    /// The operation scope: build or stop.
+    pub scope: JenkinsJobScope,
+    /// Specific lower-case action tag (`trigger_build`, `stop_build` or `cancel_queue`).
+    pub action: String,
+    /// Sanitized JSON or plain-text summary of the operation without secrets.
+    pub summary: String,
+}
+
+impl JenkinsJobAccess {
+    /// A prepared Jenkins job operation.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each field of a prepared Jenkins job operation is required and checked by the core"
+    )]
+    pub fn new(
+        server_id: String,
+        server_label: String,
+        endpoint: String,
+        identity: String,
+        job_path: String,
+        scope: JenkinsJobScope,
+        action: String,
+        summary: String,
+    ) -> Self {
+        Self {
+            server_id,
+            server_label,
+            endpoint,
+            identity,
+            job_path,
+            scope,
+            action,
+            summary,
+        }
+    }
 }
 
 /// An operation on an explicitly allowed QEMU virtual machine on a configured

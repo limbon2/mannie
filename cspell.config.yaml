@@ -75,6 +75,7 @@ words:
   - htpasswd
   - huntabyte
   - inlang
+  - inspectable
   - IPTC
   - isos
   - itoa
@@ -127,6 +128,7 @@ words:
   - mmap
   - modelcontextprotocol
   - msvc
+  - multibranch
   - netrc
   - nextest
   - nohup
@@ -244,6 +246,7 @@ words:
   - WCAG
   - webgl
   - webpki
+  - wfapi
   - winapi
   - windir
   - winget

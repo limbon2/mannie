@@ -129,7 +129,8 @@ impl Tool for ServerTools {
                 | ToolAccess::BrowserAction(_)
                 | ToolAccess::Database(_)
                 | ToolAccess::NetworkRequest(_)
-                | ToolAccess::ProxmoxVm(_) => None,
+                | ToolAccess::ProxmoxVm(_)
+                | ToolAccess::JenkinsJob(_) => None,
             })
             .collect();
         self.executions.lock().unwrap().push(execution);
