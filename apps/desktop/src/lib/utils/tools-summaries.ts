@@ -217,6 +217,24 @@ function accessProxmoxVm(accesses: readonly Access[]): ProxmoxVmSummary | null {
     : null;
 }
 
+/** The Jenkins job operation that a plugin's call runs (ADR-0084). */
+interface JenkinsJobSummary {
+  readonly action: string;
+  readonly job: string;
+  readonly server: string;
+}
+
+function accessJenkinsJob(accesses: readonly Access[]): JenkinsJobSummary | null {
+  const access = accesses.find((candidate) => candidate.kind === 'jenkins_job');
+  return access?.kind === 'jenkins_job'
+    ? {
+        action: access.action,
+        job: access.jobPath,
+        server: access.serverLabel,
+      }
+    : null;
+}
+
 /**
  * How a call on a registered database is named, by the strongest of its
  * statements, with the database's name (ADR-0056, decision 7).
@@ -460,7 +478,11 @@ function intentSummary(call: ToolCallView): string {
         return m.tools_call_network_request(network);
       }
       const proxmox = accessProxmoxVm(call.accesses);
-      return proxmox === null ? toolLabel(call.tool) : m.tools_call_proxmox_vm(proxmox);
+      if (proxmox !== null) {
+        return m.tools_call_proxmox_vm(proxmox);
+      }
+      const jenkins = accessJenkinsJob(call.accesses);
+      return jenkins === null ? toolLabel(call.tool) : m.tools_call_jenkins_job(jenkins);
     }
   }
 }

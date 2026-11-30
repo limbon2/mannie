@@ -8,6 +8,8 @@
     browserActionLabel,
     databaseHomeText,
     entryCountMessage,
+    jenkinsIdentityText,
+    jenkinsJobScopeLabel,
     keepsSnapshot,
     programEffectItems,
     programEffectMessage,
@@ -330,6 +332,34 @@
           <AccessText {copyable} label={m.tools_access_proxmox_details()} text={access.summary} />
           {#if access.summaryCut ?? false}
             <p class="text-xs text-muted-foreground">{m.tools_access_proxmox_summary_cut()}</p>
+          {/if}
+        {/if}
+      {:else if access.kind === 'jenkins_job'}
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          <Badge variant="outline">{jenkinsJobScopeLabel(access.scope)}</Badge>
+          <Badge data-content variant="secondary">{access.action}</Badge>
+          <span class="min-w-0 font-mono text-sm wrap-anywhere" data-content>{access.jobPath}</span>
+        </div>
+
+        <dl class="flex flex-wrap gap-x-4 gap-y-1 text-xs" data-jenkins-job="">
+          <div class="flex min-w-0 items-baseline gap-1.5">
+            <dt class="shrink-0 text-muted-foreground">{m.tools_access_jenkins_server()}</dt>
+            <dd class="min-w-0 wrap-anywhere" data-content dir="auto">{access.serverLabel}</dd>
+          </div>
+          <div class="flex min-w-0 items-baseline gap-1.5">
+            <dt class="shrink-0 text-muted-foreground">{m.tools_access_jenkins_endpoint()}</dt>
+            <dd class="min-w-0 font-mono wrap-anywhere" data-content>{access.endpoint}</dd>
+          </div>
+          <div class="flex min-w-0 items-baseline gap-1.5">
+            <dt class="shrink-0 text-muted-foreground">{m.tools_access_jenkins_identity()}</dt>
+            <dd class="min-w-0 font-mono wrap-anywhere" data-content>{jenkinsIdentityText(access.identity)}</dd>
+          </div>
+        </dl>
+
+        {#if access.summary !== ''}
+          <AccessText {copyable} label={m.tools_access_jenkins_details()} text={access.summary} />
+          {#if access.summaryCut ?? false}
+            <p class="text-xs text-muted-foreground">{m.tools_access_jenkins_summary_cut()}</p>
           {/if}
         {/if}
       {:else if access.kind === 'app_config'}

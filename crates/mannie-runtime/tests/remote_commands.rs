@@ -149,7 +149,8 @@ impl Tool for RemoteShell {
                 | ToolAccess::BrowserAction(_)
                 | ToolAccess::Database(_)
                 | ToolAccess::NetworkRequest(_)
-                | ToolAccess::ProxmoxVm(_) => None,
+                | ToolAccess::ProxmoxVm(_)
+                | ToolAccess::JenkinsJob(_) => None,
             })
             .collect::<Vec<_>>()
             .join(" ");

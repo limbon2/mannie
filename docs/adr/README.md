@@ -3,7 +3,7 @@
 |              |                                                                                                                                                                                           |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Status       | Living index                                                                                                                                                                              |
-| Last updated | 2026-11-27                                                                                                                                                                                |
+| Last updated | 2026-11-30                                                                                                                                                                                |
 | Related      | [ADR-0001](0001-record-architecture-decisions.md), [Template](0000-template.md), [Decisions](../roadmap/milestones.md#5-decisions), [Validations](../roadmap/milestones.md#4-validations) |
 
 [ADR-0001](0001-record-architecture-decisions.md) describes the process, and new ADRs start from the [template](0000-template.md).
@@ -99,3 +99,4 @@ Each ADR has exactly one of these statuses:
 | [0081](0081-let-agents-inspect-and-configure-mannie.md)                                | Let agents inspect and configure Mannie from chat                                             | Accepted (D75)         | V17        |
 | [0082](0082-soften-browser-certificate-pinning-and-inspect-rejected-certificates.md)   | Soften Browser certificate pinning and inspect rejected certificates                          | Accepted (D76)         | V13        |
 | [0083](0083-compact-conversations-on-step-boundaries.md)                               | Compact conversations on step boundaries with calibrated budgets and visible markers          | Accepted (D77)         | Tests      |
+| [0084](0084-let-plugins-inspect-and-run-jenkins-builds.md)                             | Let plugins inspect and run Jenkins builds                                                    | Accepted (D78)         | V18        |

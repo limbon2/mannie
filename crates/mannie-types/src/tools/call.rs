@@ -171,6 +171,9 @@ pub enum Refusal {
     /// A worker performs no Proxmox VM or VNC operations, for the same reason
     /// (ADR-0080, decision 5).
     NoProxmox,
+    /// A worker performs no Jenkins job operations, for the same reason
+    /// (ADR-0084, decision 2).
+    NoJenkins,
     /// A worker cannot inspect or mutate Mannie's master configuration
     /// (ADR-0081).
     NoAppConfig,
@@ -427,6 +430,11 @@ fn view_access(access: &Access) -> Access {
             ..
         }
         | Access::ProxmoxVm {
+            summary,
+            summary_cut,
+            ..
+        }
+        | Access::JenkinsJob {
             summary,
             summary_cut,
             ..

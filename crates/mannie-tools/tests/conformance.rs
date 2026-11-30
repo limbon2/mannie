@@ -899,6 +899,7 @@ fn path_accesses(accesses: &[Access]) -> Vec<(String, AccessMode, bool)> {
             | Access::Database { .. }
             | Access::NetworkRequest { .. }
             | Access::ProxmoxVm { .. }
+            | Access::JenkinsJob { .. }
             | Access::AppConfig { .. } => {
                 panic!("not a path access: {access:?}")
             }

@@ -1,0 +1,30 @@
+#:schema ../../crates/mannie-plugin-sdk/plugin.schema.json
+# The Jenkins plugin (ADR-0084; plugins/jenkins/docs/README.md):
+# inspects owner-configured Jenkins servers, nested folders, multibranch
+# pipelines, build history and live progressive console output, and triggers
+# or stops builds under the master's policy and journal, alongside a dedicated
+# Jenkins activity in Mannie's activity bar.
+
+id = "jenkins"
+sdk = 1
+# After Workers, Images, SSH, Git, MCP, Notebooks, Terminal, Browser, Network Client and Proxmox.
+order = 110
+
+[rust]
+entry = "mannie-jenkins"
+
+[services]
+# Each registered Jenkins server's API token lives in the master's OS
+# credential store under `jenkins/server/<server-id>`.
+secrets = 1
+# Tables of registered Jenkins servers and recently browsed jobs for `@` mentions.
+store = 1
+
+[secrets]
+# One secret entry per registered server: `jenkins/server/<server-id>`.
+keyed = ["server"]
+
+# Direct outbound HTTP/HTTPS connections of the plugin's library crate (ADR-0035,
+# decision 6; ADR-0084). The SDK has no network service.
+[native]
+sockets = "The Jenkins plugin opens outbound HTTP and HTTPS connections to owner-registered Jenkins servers when the owner inspects certificates, tests connectivity, browses jobs and live console logs, triggers or stops builds in the Jenkins activity, or runs an authorized agent tool call."

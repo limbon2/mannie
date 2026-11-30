@@ -5,10 +5,10 @@ use mannie_types::clock::UtcMillis;
 use mannie_types::ids::{DatabaseKey, ProjectId, RuleId, WorkerId};
 use mannie_types::tools::{
     Access, AccessMode, ApprovalReason, ApprovalRequest, CommandRule, DatabaseHome, Decision,
-    DiscardedWork, EntryCount, GrantScope, ProgramEffect, ProgramRule, ProgramTarget,
-    ProxmoxVmScope, Refusal, RemoteCommandRule, RemoteTarget, RuleProposal, StatementClass,
-    TerminalCommandRule, TerminalHost, TerminalTarget, ToolHint, ToolServerEndpoint, ToolsError,
-    effect_keys,
+    DiscardedWork, EntryCount, GrantScope, JenkinsJobScope, ProgramEffect, ProgramRule,
+    ProgramTarget, ProxmoxVmScope, Refusal, RemoteCommandRule, RemoteTarget, RuleProposal,
+    StatementClass, TerminalCommandRule, TerminalHost, TerminalTarget, ToolHint,
+    ToolServerEndpoint, ToolsError, effect_keys,
 };
 
 use super::{BrowserSiteConsent, Grants, PolicyInputs, SavedRule, Verdict, decide, saved_rule};
@@ -3223,6 +3223,167 @@ fn full_access_allows_proxmox_vm_actions_and_workers_refuse_them_in_every_mode()
         assert_eq!(
             Inputs::worker(mode).decide(std::slice::from_ref(&vnc)),
             Verdict::Refused(Refusal::NoProxmox),
+            "{mode:?}"
+        );
+    }
+}
+
+const JENKINS_SERVER_ID: &str = "0199e0f2-0000-7000-8000-0000000000j1";
+const JENKINS_ENDPOINT: &str = "https://ci.example.com/jenkins";
+
+fn jenkins_access_on(
+    server_id: &str,
+    endpoint: &str,
+    identity: &str,
+    job_path: &str,
+    scope: JenkinsJobScope,
+    action: &str,
+) -> Access {
+    Access::JenkinsJob {
+        plugin: "jenkins".to_owned(),
+        server_id: server_id.to_owned(),
+        server_label: "Corp CI".to_owned(),
+        endpoint: endpoint.to_owned(),
+        identity: identity.to_owned(),
+        job_path: job_path.to_owned(),
+        scope,
+        action: action.to_owned(),
+        summary: r#"{"parameters":{"BRANCH":"main"}}"#.to_owned(),
+        summary_cut: false,
+    }
+}
+
+fn jenkins_grant(
+    endpoint: &str,
+    identity: &str,
+    job_path: &str,
+    scope: JenkinsJobScope,
+) -> GrantScope {
+    GrantScope::JenkinsJob {
+        plugin: "jenkins".to_owned(),
+        server_id: JENKINS_SERVER_ID.to_owned(),
+        server_label: "Corp CI".to_owned(),
+        endpoint: endpoint.to_owned(),
+        identity: identity.to_owned(),
+        job_path: job_path.to_owned(),
+        scope,
+    }
+}
+
+#[test]
+fn jenkins_job_actions_ask_and_grants_bind_server_endpoint_identity_job_and_scope() {
+    let build = jenkins_access_on(
+        JENKINS_SERVER_ID,
+        JENKINS_ENDPOINT,
+        "os_trust",
+        "team/api/main",
+        JenkinsJobScope::Build,
+        "trigger_build",
+    );
+    let Verdict::Ask(request) = Inputs::new().decide(std::slice::from_ref(&build)) else {
+        panic!("expected ask");
+    };
+    assert_eq!(request.reasons, vec![ApprovalReason::JenkinsJob]);
+    assert_eq!(
+        request.grants,
+        vec![jenkins_grant(
+            JENKINS_ENDPOINT,
+            "os_trust",
+            "team/api/main",
+            JenkinsJobScope::Build
+        )]
+    );
+    assert!(request.rule.is_none());
+
+    let mut inputs = Inputs::new();
+    inputs.grants.push(jenkins_grant(
+        JENKINS_ENDPOINT,
+        "os_trust",
+        "team/api/main",
+        JenkinsJobScope::Build,
+    ));
+    assert_eq!(
+        inputs.decide(std::slice::from_ref(&build)),
+        Verdict::Allowed(Decision::Grant)
+    );
+
+    // Renaming display label keeps grant, while changing endpoint, identity, job or scope asks.
+    let mut renamed = build;
+    if let Access::JenkinsJob { server_label, .. } = &mut renamed {
+        "Renamed CI".clone_into(server_label);
+    }
+    assert_eq!(
+        inputs.decide(std::slice::from_ref(&renamed)),
+        Verdict::Allowed(Decision::Grant)
+    );
+
+    let different_endpoint = jenkins_access_on(
+        JENKINS_SERVER_ID,
+        "https://ci-other.example.com/jenkins",
+        "os_trust",
+        "team/api/main",
+        JenkinsJobScope::Build,
+        "trigger_build",
+    );
+    let different_identity = jenkins_access_on(
+        JENKINS_SERVER_ID,
+        JENKINS_ENDPOINT,
+        &format!("sha256:{}", "b".repeat(64)),
+        "team/api/main",
+        JenkinsJobScope::Build,
+        "trigger_build",
+    );
+    let different_job = jenkins_access_on(
+        JENKINS_SERVER_ID,
+        JENKINS_ENDPOINT,
+        "os_trust",
+        "team/api/release",
+        JenkinsJobScope::Build,
+        "trigger_build",
+    );
+    let different_scope = jenkins_access_on(
+        JENKINS_SERVER_ID,
+        JENKINS_ENDPOINT,
+        "os_trust",
+        "team/api/main",
+        JenkinsJobScope::Stop,
+        "stop_build",
+    );
+
+    for unmatched in [
+        different_endpoint,
+        different_identity,
+        different_job,
+        different_scope,
+    ] {
+        assert!(matches!(
+            inputs.decide(std::slice::from_ref(&unmatched)),
+            Verdict::Ask(_)
+        ));
+    }
+}
+
+#[test]
+fn full_access_allows_jenkins_job_actions_and_workers_refuse_them_in_every_mode() {
+    let mut inputs = Inputs::new();
+    inputs.full_access = true;
+    let build = jenkins_access_on(
+        JENKINS_SERVER_ID,
+        JENKINS_ENDPOINT,
+        "os_trust",
+        "team/api/main",
+        JenkinsJobScope::Build,
+        "trigger_build",
+    );
+    assert_eq!(
+        inputs.decide(std::slice::from_ref(&build)),
+        Verdict::Allowed(Decision::FullAccess)
+    );
+
+    for mode in MODES.into_iter().chain([CeilingMode::FullAccess]) {
+        assert_eq!(
+            Inputs::worker(mode).decide(std::slice::from_ref(&build)),
+            Verdict::Refused(Refusal::NoJenkins),
             "{mode:?}"
         );
     }

@@ -46,11 +46,11 @@ use mannie_plugin_sdk::points::executors::Executors;
 use mannie_plugin_sdk::points::tool_sources::{MAX_SOURCE_TOOLS, check_published};
 use mannie_plugin_sdk::points::tools::{
     AgentSelector, BrowserAccess, BrowserAction, BrowserAuthorization, BrowserControlAccess,
-    DatabaseAccess, ExternalToolAccess, MAX_FAILURE_CODE_CHARS, MAX_TOOL_ARCHIVE_BYTES,
-    MAX_TOOL_ARCHIVES, MAX_TOOL_DATA_BYTES, NetworkRequestAccess, PathAccess, PluginTool,
-    ProgramAccess, ProxmoxVmAccess, RemoteCommandAccess, TerminalCommandAccess, Tool as SdkTool,
-    ToolAccess, ToolArchive, ToolCall, ToolEffect, ToolExecution, ToolOffering, ToolSpec, Tools,
-    is_tool_name,
+    DatabaseAccess, ExternalToolAccess, JenkinsJobAccess, MAX_FAILURE_CODE_CHARS,
+    MAX_TOOL_ARCHIVE_BYTES, MAX_TOOL_ARCHIVES, MAX_TOOL_DATA_BYTES, NetworkRequestAccess,
+    PathAccess, PluginTool, ProgramAccess, ProxmoxVmAccess, RemoteCommandAccess,
+    TerminalCommandAccess, Tool as SdkTool, ToolAccess, ToolArchive, ToolCall, ToolEffect,
+    ToolExecution, ToolOffering, ToolSpec, Tools, is_tool_name,
 };
 use mannie_plugin_sdk::services::sqlite_files::{SqliteFilesError, Statement, WorkerDatabase};
 use mannie_plugin_sdk::services::terminals::{ExpectedHost, TerminalHostRef};
@@ -1003,6 +1003,9 @@ fn core_accesses(
             ToolAccess::ProxmoxVm(vm) => {
                 proxmox_vm_access(plugin, vm).ok_or_else(|| broken(plugin))
             }
+            ToolAccess::JenkinsJob(job) => {
+                jenkins_job_access(plugin, job).ok_or_else(|| broken(plugin))
+            }
         })
         .collect()
 }
@@ -1589,6 +1592,125 @@ fn proxmox_vm_access(plugin: &str, vm: ProxmoxVmAccess) -> Option<Access> {
     })
 }
 
+/// Maximum characters of a canonical Jenkins job path.
+const MAX_JENKINS_JOB_PATH_CHARS: usize = 512;
+
+/// Maximum folder nesting depth of a canonical Jenkins job path.
+const MAX_JENKINS_JOB_DEPTH: usize = 16;
+
+/// The core's access of a Jenkins job operation, with the plugin's ID, or
+/// `None` when any identifier, endpoint, trust identity, job path, action or
+/// summary breaks the SDK's rules (ADR-0084, decision 2).
+fn jenkins_job_access(plugin: &str, job: JenkinsJobAccess) -> Option<Access> {
+    let fits = bounded_plain_text;
+    let names_fit =
+        fits(&job.server_id, MAX_TARGET_CHARS) && fits(&job.server_label, MAX_LABEL_CHARS);
+    let target_fits = is_canonical_jenkins_endpoint_and_identity(&job.endpoint, &job.identity)
+        && is_canonical_jenkins_job_path(&job.job_path);
+    let action_fits = is_proxmox_action(&job.action);
+    let summary_fits = job.summary.len() <= MAX_ARGUMENTS_BYTES && !job.summary.contains('\0');
+
+    if !(names_fit && target_fits && action_fits && summary_fits) {
+        return None;
+    }
+
+    Some(Access::JenkinsJob {
+        plugin: plugin.to_owned(),
+        server_id: job.server_id,
+        server_label: job.server_label,
+        endpoint: job.endpoint,
+        identity: job.identity,
+        job_path: job.job_path,
+        scope: job.scope,
+        action: job.action,
+        summary: job.summary,
+        summary_cut: false,
+    })
+}
+
+/// Whether `endpoint` is a canonical `http` or `https` base URL (optional
+/// reverse-proxy path prefix, no userinfo, query, fragment, trailing slash or
+/// traversal segments) and `identity` matches its transport trust mode.
+fn is_canonical_jenkins_endpoint_and_identity(endpoint: &str, identity: &str) -> bool {
+    let clean = !endpoint.is_empty()
+        && endpoint.len() <= MAX_ENDPOINT_CHARS
+        && !endpoint.ends_with('/')
+        && !endpoint
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace());
+
+    if !clean {
+        return false;
+    }
+
+    let Ok(parsed) = Url::parse(endpoint) else {
+        return false;
+    };
+    let no_extras = parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none();
+
+    if !no_extras {
+        return false;
+    }
+
+    let path = parsed.path().trim_end_matches('/');
+    let path_valid = path.is_empty()
+        || path.split('/').skip(1).all(|segment| {
+            let not_traversal = segment != "." && segment != "..";
+            !segment.is_empty() && not_traversal
+        });
+    let canonical = format!("{}{path}", parsed.origin().ascii_serialization());
+    let matches_canonical = path_valid && canonical == endpoint;
+
+    if !matches_canonical {
+        return false;
+    }
+
+    match parsed.scheme() {
+        "https" => is_proxmox_identity(identity),
+        "http" => {
+            let local_identity = identity == "http_local";
+            local_identity && mannie_types::transport::credential_transport_allowed(&parsed)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `job_path` is a canonical Jenkins job path: 1 to 16 non-empty
+/// `/`-separated segments, no `.` or `..`, no control characters, `?`, `#`
+/// or `\`, and at most [`MAX_JENKINS_JOB_PATH_CHARS`] characters.
+fn is_canonical_jenkins_job_path(job_path: &str) -> bool {
+    let fits = !job_path.is_empty()
+        && job_path.chars().count() <= MAX_JENKINS_JOB_PATH_CHARS
+        && !job_path.starts_with('/')
+        && !job_path.ends_with('/');
+
+    if !fits {
+        return false;
+    }
+
+    let mut depth = 0usize;
+
+    for segment in job_path.split('/') {
+        depth += 1;
+        let segment_bad = segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || depth > MAX_JENKINS_JOB_DEPTH
+            || segment
+                .chars()
+                .any(|ch| ch.is_control() || matches!(ch, '?' | '#' | '\\'));
+
+        if segment_bad {
+            return false;
+        }
+    }
+
+    true
+}
+
 /// Whether an endpoint is a canonical `https` origin within its byte limit,
 /// without user information, path, query, fragment or control characters.
 fn is_canonical_https_origin(endpoint: &str) -> bool {
@@ -2090,6 +2212,7 @@ fn sdk_access(access: &Access) -> Option<ToolAccess> {
             sdk_network_request(access).map(ToolAccess::NetworkRequest)
         }
         Access::ProxmoxVm { .. } => sdk_proxmox_vm(access).map(ToolAccess::ProxmoxVm),
+        Access::JenkinsJob { .. } => sdk_jenkins_job(access).map(ToolAccess::JenkinsJob),
         Access::Command { .. }
         | Access::Project { .. }
         | Access::Database { .. }
@@ -2179,6 +2302,33 @@ fn sdk_proxmox_vm(access: &Access) -> Option<ProxmoxVmAccess> {
         node.clone(),
         *vmid,
         vm_name.clone(),
+        *scope,
+        action.clone(),
+        summary.clone(),
+    ))
+}
+
+fn sdk_jenkins_job(access: &Access) -> Option<JenkinsJobAccess> {
+    let Access::JenkinsJob {
+        server_id,
+        server_label,
+        endpoint,
+        identity,
+        job_path,
+        scope,
+        action,
+        summary,
+        ..
+    } = access
+    else {
+        return None;
+    };
+    Some(JenkinsJobAccess::new(
+        server_id.clone(),
+        server_label.clone(),
+        endpoint.clone(),
+        identity.clone(),
+        job_path.clone(),
         *scope,
         action.clone(),
         summary.clone(),
@@ -2286,10 +2436,10 @@ mod tests {
     use futures_util::FutureExt;
     use mannie_plugin_sdk::BoxFuture;
     use mannie_plugin_sdk::points::tools::{
-        AgentSelector, ExternalToolAccess, MAX_TOOL_ARCHIVE_BYTES, MAX_TOOL_DATA_BYTES,
-        NetworkRequestAccess, PathAccess, PluginTool, ProgramAccess, ProxmoxVmAccess,
-        RemoteCommandAccess, Tool, ToolAccess, ToolArchive, ToolCall, ToolEffect, ToolExecution,
-        ToolOffering, ToolRefusal, ToolResult, ToolSpec,
+        AgentSelector, ExternalToolAccess, JenkinsJobAccess, MAX_TOOL_ARCHIVE_BYTES,
+        MAX_TOOL_DATA_BYTES, NetworkRequestAccess, PathAccess, PluginTool, ProgramAccess,
+        ProxmoxVmAccess, RemoteCommandAccess, Tool, ToolAccess, ToolArchive, ToolCall, ToolEffect,
+        ToolExecution, ToolOffering, ToolRefusal, ToolResult, ToolSpec,
     };
     use mannie_tools::{Availability, Done, PrepareError, ToolRegistry};
     use mannie_types::clock::UtcMillis;
@@ -2297,8 +2447,8 @@ mod tests {
     use mannie_types::ids::{ArchiveId, ProjectId};
     use mannie_types::projects::ProjectView;
     use mannie_types::tools::{
-        Access, AccessMode, DiscardedWork, ProgramEffect, ProxmoxVmScope, ToolFailure, ToolHint,
-        ToolOutcome, ToolServerEndpoint,
+        Access, AccessMode, DiscardedWork, JenkinsJobScope, ProgramEffect, ProxmoxVmScope,
+        ToolFailure, ToolHint, ToolOutcome, ToolServerEndpoint,
     };
     use serde_json::{Value, json};
 
@@ -3537,6 +3687,124 @@ mod tests {
                 "proxmox",
                 ToolEffect::SideEffects,
                 vec![ToolAccess::ProxmoxVm(broken.clone())],
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(PrepareError::Failed(ToolFailure::PluginInvalid { .. }))
+                ),
+                "{broken:?} -> {result:?}"
+            );
+        }
+    }
+
+    fn sample_jenkins_job() -> JenkinsJobAccess {
+        JenkinsJobAccess::new(
+            "0199e0f2-0000-7000-8000-0000000000j1".to_owned(),
+            "Corp CI".to_owned(),
+            "https://ci.example.com/jenkins".to_owned(),
+            format!("sha256:{}", "c".repeat(64)),
+            "team-a/backend/main".to_owned(),
+            JenkinsJobScope::Build,
+            "trigger_build".to_owned(),
+            r#"{"parameters":{"ENV":"staging"}}"#.to_owned(),
+        )
+    }
+
+    #[test]
+    fn a_valid_jenkins_job_access_maps_to_core_access_and_back_and_rejects_broken_fields() {
+        let prepared = sample_jenkins_job();
+        let core = super::core_accesses(
+            "jenkins",
+            ToolEffect::SideEffects,
+            vec![ToolAccess::JenkinsJob(prepared.clone())],
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        assert_eq!(core.len(), 1);
+        assert_eq!(
+            sdk_accesses(&core),
+            vec![ToolAccess::JenkinsJob(prepared.clone())]
+        );
+
+        let mut os_trust = prepared.clone();
+        "os_trust".clone_into(&mut os_trust.identity);
+        assert_eq!(
+            super::core_accesses(
+                "jenkins",
+                ToolEffect::SideEffects,
+                vec![ToolAccess::JenkinsJob(os_trust)],
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+
+        let mut local_http = prepared.clone();
+        "http://127.0.0.1:8080/jenkins".clone_into(&mut local_http.endpoint);
+        "http_local".clone_into(&mut local_http.identity);
+        assert_eq!(
+            super::core_accesses(
+                "jenkins",
+                ToolEffect::SideEffects,
+                vec![ToolAccess::JenkinsJob(local_http)],
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashMap::new(),
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+
+        let mut public_http = prepared.clone();
+        "http://ci.example.com".clone_into(&mut public_http.endpoint);
+        "http_local".clone_into(&mut public_http.identity);
+
+        let mut trailing_slash = prepared.clone();
+        "https://ci.example.com/jenkins/".clone_into(&mut trailing_slash.endpoint);
+
+        let mut endpoint_userinfo = prepared.clone();
+        "https://user:token@ci.example.com".clone_into(&mut endpoint_userinfo.endpoint);
+
+        let mut https_with_http_identity = prepared.clone();
+        "http_local".clone_into(&mut https_with_http_identity.identity);
+
+        let mut traversal_job = prepared.clone();
+        "team/../script".clone_into(&mut traversal_job.job_path);
+
+        let mut query_job = prepared.clone();
+        "team/api?token=1".clone_into(&mut query_job.job_path);
+
+        let mut bad_action = prepared.clone();
+        "TriggerBuild".clone_into(&mut bad_action.action);
+
+        let mut bad_summary = prepared;
+        bad_summary.summary.push('\0');
+
+        for broken in [
+            public_http,
+            trailing_slash,
+            endpoint_userinfo,
+            https_with_http_identity,
+            traversal_job,
+            query_job,
+            bad_action,
+            bad_summary,
+        ] {
+            let result = super::core_accesses(
+                "jenkins",
+                ToolEffect::SideEffects,
+                vec![ToolAccess::JenkinsJob(broken.clone())],
                 &HashMap::new(),
                 &HashMap::new(),
                 &HashMap::new(),

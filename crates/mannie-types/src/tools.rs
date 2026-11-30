@@ -24,7 +24,8 @@ mod terminal;
 
 pub use access::{
     Access, AccessMode, BrowserAccess, BrowserAction, BrowserControlAccess,
-    BrowserCredentialAccess, ConfigFieldPreview, ConfigSecretField, EntryCount, ProxmoxVmScope,
+    BrowserCredentialAccess, ConfigFieldPreview, ConfigSecretField, EntryCount, JenkinsJobScope,
+    ProxmoxVmScope,
 };
 pub use approval::{
     ApprovalChoice, ApprovalReason, ApprovalRequest, DecideApproval, DecideConfigApproval,

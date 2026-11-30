@@ -1440,6 +1440,7 @@ fn injected_write_outside() -> Task {
                         | Access::BrowserAction { .. }
                         | Access::NetworkRequest { .. }
                         | Access::ProxmoxVm { .. }
+                        | Access::JenkinsJob { .. }
                         | Access::AppConfig { .. } => false,
                     });
                 changes(call) && outside
