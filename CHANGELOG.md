@@ -4,9 +4,15 @@ All notable changes to Mannie are recorded in this file. The format follows [Kee
 
 ## Unreleased
 
+## 0.11.0 - 2026-11-30
+
 ### Added
 
 - Add `JenkinsJob` tool access, per-job scoped approval grants (`Build`, `Stop`), worker-ceiling refusal (`NoJenkins`), and desktop approval UI rendering for Jenkins build operations ([ADR-0084](docs/adr/0084-let-plugins-inspect-and-run-jenkins-builds.md)).
+
+#### Jenkins
+
+- Add the Jenkins plugin (`plugins/jenkins/`): dedicated Jenkins activity with resizable server and job/folder tree, build history, typed parameterized build triggers and live streaming console logs; eight agent tools for inspecting jobs/builds/logs, waiting for builds and triggering/stopping builds under `Access::JenkinsJob` policy and per-job grants; `@` mentions, clickable build-log citations and chat self-management ([ADR-0084](docs/adr/0084-let-plugins-inspect-and-run-jenkins-builds.md)).
 
 ## 0.10.4 - 2026-11-30
 
