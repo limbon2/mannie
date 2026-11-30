@@ -183,7 +183,7 @@
       {#if line.busy}
         <Spinner aria-label={m.chat_status_busy()} />
       {/if}
-      <Marker.Content class={[line.busy && 'shimmer motion-reduce:shimmer-none']}>
+      <Marker.Content>
         {line.text}
       </Marker.Content>
     </Marker.Root>

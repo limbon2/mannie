@@ -7,6 +7,8 @@
    patterns name the files: a pattern of the UI folders alone matched none. */
 @source "../../../plugins/*/ui/**/*.{svelte,ts}";
 @source "../../../tests/fixtures/plugins/*/ui/**/*.{svelte,ts}";
+/* Keep documentation Markdown under src/ (such as PATCHES.md) out of Tailwind's class scanner. */
+@source not "./**/*.md";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -387,6 +389,25 @@
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
+
+  /* Override tw-animate-css enter/exit keyframes to drop filter: blur(0), which forces a GPU filter render pass on overlays and dialogs. */
+  @keyframes enter {
+    from {
+      transform: translate3d(var(--tw-enter-translate-x, 0), var(--tw-enter-translate-y, 0), 0)
+        scale3d(var(--tw-enter-scale, 1), var(--tw-enter-scale, 1), var(--tw-enter-scale, 1))
+        rotate(var(--tw-enter-rotate, 0));
+      opacity: var(--tw-enter-opacity, 1);
+    }
+  }
+
+  @keyframes exit {
+    to {
+      transform: translate3d(var(--tw-exit-translate-x, 0), var(--tw-exit-translate-y, 0), 0)
+        scale3d(var(--tw-exit-scale, 1), var(--tw-exit-scale, 1), var(--tw-exit-scale, 1))
+        rotate(var(--tw-exit-rotate, 0));
+      opacity: var(--tw-exit-opacity, 1);
+    }
+  }
 }
 
 @layer base {
@@ -447,9 +468,11 @@
   }
 }
 
-/* Disable the sidebar's 200ms collapse transition while dragging its handle so width tracks the pointer 1:1 (ADR-0077). */
+/* Disable the sidebar's 200ms collapse transition while dragging its handle or switching between widths so layout snaps instead of reflowing across frames (ADR-0077). */
 :root[data-shell-sidebar-resizing] [data-slot="sidebar-gap"],
-:root[data-shell-sidebar-resizing] [data-slot="sidebar-container"] {
+:root[data-shell-sidebar-resizing] [data-slot="sidebar-container"],
+:root[data-shell-sidebar-switching] [data-slot="sidebar-gap"],
+:root[data-shell-sidebar-switching] [data-slot="sidebar-container"] {
   transition: none !important;
 }
 
@@ -485,6 +508,25 @@
 @source not inline("group-has-data-[slot=code-block-header]/code-block:pt-2");
 @source not inline("group-has-data-[slot=code-block-footer]/code-block:pb-2");
 @source not inline("group-data-[size=sm]/code-block:group-has-data-[slot=code-block-header]/code-block:pt-1.5");
+/* Keep universal-subject `*:has-[...]` utilities out of the build so Blink does not place them in its universal rule bucket. */
+@source not inline("*:has-[>[data-slot=code-block-title]]:min-w-0");
+@source not inline("*:has-[>[data-slot=trace-line]]:flex");
+@source not inline("*:has-[>[data-slot=trace-line]]:w-fit");
+@source not inline("*:has-[>[data-slot=trace-line]]:max-w-full");
+@source not inline("*:has-[>[data-slot=trace-line]]:min-w-0");
+@source not inline("*:has-[>[data-slot=trace-line]]:rounded-md");
+@source not inline("*:has-[>[data-slot=trace-line]]:text-left");
+@source not inline("*:has-[>[data-slot=trace-line]]:outline-none");
+@source not inline("*:has-[>[data-slot=trace-line]]:focus-visible:ring-3");
+@source not inline("*:has-[>[data-slot=trace-line]]:focus-visible:ring-ring/50");
+/* Keep non-composited `shimmer` and scroll-driven mask fades out of the build for low-end integrated GPUs (PATCHES.md). */
+@source not inline("shimmer");
+@source not inline("motion-reduce:shimmer-none");
+@source not inline("data-[status=running]:*:data-[slot=trace-title]:shimmer");
+@source not inline("group-data-[state=processing]/attachment:shimmer");
+@source not inline("group-data-[state=uploading]/attachment:shimmer");
+@source not inline("scroll-fade-x");
+@source not inline("data-wrap:scroll-fade-y");
 
 @layer utilities {
   /* A menu button leaves room for its item's action, on the right, where the action sits. */
@@ -523,6 +565,21 @@
 
   [data-slot="code-block-content"][data-numbered] {
     counter-reset: line 0;
+  }
+
+  /* Interactive direct children of Trace wrapping a TraceLine keep the same layout and focus ring without a universal `:has()` selector. */
+  [data-slot="trace"] > :is(a, button):has(> [data-slot="trace-line"]) {
+    display: flex;
+    width: fit-content;
+    min-width: 0;
+    max-width: 100%;
+    border-radius: var(--radius-md);
+    outline-style: none;
+    text-align: left;
+  }
+
+  [data-slot="trace"] > :is(a, button):has(> [data-slot="trace-line"]):focus-visible {
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
   }
 
   /* Shiki token classes (ADR-0079). */

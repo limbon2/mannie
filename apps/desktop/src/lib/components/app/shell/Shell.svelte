@@ -53,6 +53,7 @@
   // show the resize cursor on the whole page (src/app.css).
   const RESIZING_MARK = 'data-side-panel-resizing';
   const SIDEBAR_RESIZING_MARK = 'data-shell-sidebar-resizing';
+  const SIDEBAR_SWITCHING_MARK = 'data-shell-sidebar-switching';
 
   let paletteOpen = $state(false);
   /** The main view's search parameters as the owner last saw them, where the settings lead back to. */
@@ -61,6 +62,10 @@
   let areaWidth = $state(0);
   /** The window width in CSS pixels, used to clamp resizable sidebars cleanly. */
   let windowWidth = $state(0);
+
+  let previousSidebarStyle: string | null = null;
+  let sidebarSwitchFirstFrame: number | null = null;
+  let sidebarSwitchSecondFrame: number | null = null;
 
   const slots = getShellSlots();
   activities.attach(slots.navigation);
@@ -214,11 +219,52 @@
     document.documentElement.toggleAttribute(SIDEBAR_RESIZING_MARK, dragging);
   }
 
+  function cancelSidebarSwitch(): void {
+    if (sidebarSwitchFirstFrame !== null) {
+      cancelAnimationFrame(sidebarSwitchFirstFrame);
+      sidebarSwitchFirstFrame = null;
+    }
+    if (sidebarSwitchSecondFrame !== null) {
+      cancelAnimationFrame(sidebarSwitchSecondFrame);
+      sidebarSwitchSecondFrame = null;
+    }
+  }
+
+  function clearSidebarSwitching(): void {
+    cancelSidebarSwitch();
+    if (typeof document !== 'undefined') {
+      document.documentElement.removeAttribute(SIDEBAR_SWITCHING_MARK);
+    }
+  }
+
+  function finishSidebarSwitch(): void {
+    sidebarSwitchSecondFrame = null;
+    document.documentElement.removeAttribute(SIDEBAR_SWITCHING_MARK);
+  }
+
+  function scheduleSidebarSwitchClear(): void {
+    sidebarSwitchFirstFrame = null;
+    sidebarSwitchSecondFrame = requestAnimationFrame(finishSidebarSwitch);
+  }
+
+  function suppressSidebarWidthTransition(): void {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    cancelSidebarSwitch();
+    document.documentElement.setAttribute(SIDEBAR_SWITCHING_MARK, '');
+    sidebarSwitchFirstFrame = requestAnimationFrame(scheduleSidebarSwitchClear);
+  }
+
   // The slots show a plugin's entries while the core reports the plugin as
   // on, so the window follows the plugins' states from its start (ADR-0030,
   // decision 11).
   onMount(() => {
     pluginStates.start();
+
+    return () => {
+      clearSidebarSwitching();
+    };
   });
 
   // The settings are a page of their own with their own sidebar, which leads
@@ -274,6 +320,19 @@
     return () => {
       document.documentElement.removeAttribute(SIDEBAR_RESIZING_MARK);
     };
+  });
+
+  // Changing `--sidebar-width` on route or activity switches would otherwise
+  // animate layout width across the whole viewport for 200 ms. Keep the mark
+  // for two frames so the new width commits without starting a transition,
+  // while Ctrl+B collapse/expand keeps its transition (ADR-0077, decision 6).
+  $effect.pre(() => {
+    const nextStyle = sidebarStyle;
+    const changed = previousSidebarStyle !== null && previousSidebarStyle !== nextStyle;
+    if (changed) {
+      suppressSidebarWidthTransition();
+    }
+    previousSidebarStyle = nextStyle;
   });
 </script>
 

@@ -24,7 +24,7 @@
   let { field, id, text }: Props = $props();
 </script>
 
-<Tooltip.Provider delayDuration={0}>
+<Tooltip.Provider delayDuration={300}>
   <Tooltip.Root>
     <Tooltip.Trigger>
       {#snippet child({ props })}
