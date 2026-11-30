@@ -4,6 +4,8 @@ All notable changes to Mannie are recorded in this file. The format follows [Kee
 
 ## Unreleased
 
+## 0.10.4 - 2026-11-30
+
 ### Changed
 
 - Overhaul context compaction with step-boundary intra-turn checkpoints, calibrated token estimation that excludes encrypted reasoning payload bytes, preserved calibration across checkpoints, capped ChatGPT plan output reserve, richer head-and-tail summaries with an `In progress` live-state heading, fail-soft proactive compaction, cache-friendly epoch tool-result pruning with factual stubs, visible markers for every checkpoint and pruned-context state in the context meter ([ADR-0083](docs/adr/0083-compact-conversations-on-step-boundaries.md)).
@@ -13,6 +15,10 @@ All notable changes to Mannie are recorded in this file. The format follows [Kee
 - Classify HTTP 413 and additional token-limit provider errors as context overflows, log redacted provider refusal metadata at `warn` level, and run manual compaction with the conversation's configured agent and reasoning effort.
 - Prevent a background command wake-up from being lost when an active reply releases the conversation while the wake-up check is rescheduling after finding it busy.
 - Reduce desktop GPU usage and frame drops on integrated graphics by removing `filter: blur(...)` from dialog and popup enter/exit keyframes, excluding non-composited `shimmer` repaints, `scroll-fade` masks and universal-subject `*:has-[...]` selectors from the stylesheet, snapping sidebar width changes during page navigation without animating layout width, adding a 300 ms hover delay to `FieldHelp` tooltips, and guarding these CSS invariants in `scripts/check-css.mjs`.
+
+#### Browser
+
+- Add a `browser` system-prompt section, update `browser_observe`, `browser_interact`, `browser_navigate`, `BrowserFillValue::Credential` schema docs, `mannie_inspect` target hints and the Browser management guide so models know to check saved site credentials and pass their 36-character UUID references, and return specific guidance instead of `navigation_denied` when a model tries plain-text `fill` on a password field or passes a credential label instead of a UUID.
 
 ## 0.10.3 - 2026-11-27
 
