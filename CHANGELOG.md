@@ -4,6 +4,14 @@ All notable changes to Mannie are recorded in this file. The format follows [Kee
 
 ## Unreleased
 
+## 0.11.1 - 2026-12-01
+
+### Fixed
+
+#### Jenkins
+
+- Load dynamic Jenkins parameter choices (Active Choices, Extended Choice, Extensible Choice and Git Parameter form-fill endpoints) in the Build with Parameters dialog, fall back to a text input when a choice parameter has no options, and keep the Cancel and Start build buttons pinned while long parameter lists scroll.
+
 ## 0.11.0 - 2026-11-30
 
 ### Added
