@@ -139,6 +139,78 @@ describe('Jenkins', () => {
 
     await $('[data-jenkins-run-build]').click();
     await $('[data-jenkins-trigger-dialog]').waitForDisplayed();
+
+    // Long parameter lists scroll inside the fields region while keeping Cancel and Start build pinned in view.
+    const layoutMetrics = await browser.execute(() => {
+      const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]');
+      const fields = document.querySelector<HTMLElement>('[data-jenkins-trigger-fields]');
+      const cancel = document.querySelector<HTMLElement>('[data-jenkins-trigger-cancel]');
+      const submit = document.querySelector<HTMLElement>('[data-jenkins-trigger-submit]');
+      if (!dialog || !fields || !cancel || !submit) {
+        return null;
+      }
+
+      const dialogRect = dialog.getBoundingClientRect();
+      const cancelRect = cancel.getBoundingClientRect();
+      const submitRect = submit.getBoundingClientRect();
+      return {
+        cancelInsideDialog: cancelRect.top >= dialogRect.top && cancelRect.bottom <= dialogRect.bottom + 2,
+        cancelInViewport: cancelRect.bottom <= window.innerHeight && cancelRect.height > 0,
+        fieldsScrolls: fields.scrollHeight > fields.clientHeight,
+        submitInsideDialog: submitRect.top >= dialogRect.top && submitRect.bottom <= dialogRect.bottom + 2,
+        submitInViewport: submitRect.bottom <= window.innerHeight && submitRect.height > 0,
+      };
+    });
+    expect(layoutMetrics).toEqual({
+      cancelInsideDialog: true,
+      cancelInViewport: true,
+      fieldsScrolls: true,
+      submitInsideDialog: true,
+      submitInViewport: true,
+    });
+
+    // Dynamic Active Choices parameter (`REGION`, no `choices` in /api/json) shows all options visibly.
+    await $('[data-jenkins-param="REGION"]').click();
+    await $('[data-slot="select-content"][data-state="open"]').waitForDisplayed();
+    const regionDropdown = await browser.execute(() => {
+      const content = document.querySelector<HTMLElement>('[data-slot="select-content"][data-state="open"]');
+      const items = content ? [...content.querySelectorAll<HTMLElement>('[data-slot="select-item"]')] : [];
+      const contentRect = content?.getBoundingClientRect();
+      return {
+        contentHeight: contentRect?.height ?? 0,
+        values: items.map((item) => item.dataset.value ?? ''),
+        visibleItems: items.filter((item) => {
+          if (contentRect === undefined) {
+            return false;
+          }
+
+          const rect = item.getBoundingClientRect();
+          const hasHeight = rect.height > 0;
+          const withinVerticalBounds = rect.top >= contentRect.top - 2 && rect.bottom <= contentRect.bottom + 2;
+          return hasHeight && withinVerticalBounds;
+        }).length,
+      };
+    });
+    expect(regionDropdown.values).toEqual(['us-east-1', 'eu-west-1', 'ap-south-1', 'sa-east-1']);
+    expect(regionDropdown.contentHeight).toBeGreaterThan(80);
+    expect(regionDropdown.visibleItems).toBe(4);
+    await $('[data-slot="select-item"][data-value="eu-west-1"]').click();
+    await waitForGone('[data-slot="select-content"]');
+    await waitForShownText($('[data-jenkins-param="REGION"]'), 'eu-west-1');
+
+    // Static ChoiceParameterDefinition (`ENV`) also shows all 4 options and applies selection.
+    await $('[data-jenkins-param="ENV"]').click();
+    await $('[data-slot="select-content"][data-state="open"]').waitForDisplayed();
+    const envOptions = await browser.execute(() => {
+      const content = document.querySelector<HTMLElement>('[data-slot="select-content"][data-state="open"]');
+      const items = content ? [...content.querySelectorAll<HTMLElement>('[data-slot="select-item"]')] : [];
+      return items.map((item) => item.dataset.value ?? '');
+    });
+    expect(envOptions).toEqual(['dev', 'staging', 'production', 'canary']);
+    await $('[data-slot="select-item"][data-value="production"]').click();
+    await waitForGone('[data-slot="select-content"]');
+    await waitForShownText($('[data-jenkins-param="ENV"]'), 'production');
+
     await fill('[data-jenkins-param="DEPLOY_SECRET"]', jenkins.ownerPasswordValue);
     await axeInBothThemes();
     await $('[data-jenkins-trigger-submit]').click();
@@ -148,12 +220,14 @@ describe('Jenkins', () => {
     await waitForShownText($('[data-jenkins-console-output]'), /Finished: SUCCESS/u);
     await axeInBothThemes();
 
-    const triggeredWithPassword = jenkins.triggers.some((item) => {
+    const triggeredWithExpectedParams = jenkins.triggers.some((item) => {
       const matchesJob = item.jobPath === 'team-a/deploy';
+      const matchesEnv = item.parameters.ENV === 'production';
+      const matchesRegion = item.parameters.REGION === 'eu-west-1';
       const matchesSecret = item.parameters.DEPLOY_SECRET === jenkins.ownerPasswordValue;
-      return matchesJob && matchesSecret;
+      return matchesJob && matchesEnv && matchesRegion && matchesSecret;
     });
-    expect(triggeredWithPassword).toBe(true);
+    expect(triggeredWithExpectedParams).toBe(true);
 
     // Inspect running build `smoke-tests #5` and stop it gracefully.
     await $(`[data-jenkins-sidebar-server="${SERVER_NAME}"]`).click();
