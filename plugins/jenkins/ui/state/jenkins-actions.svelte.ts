@@ -325,8 +325,10 @@ export class JenkinsActions {
         parameters[param.name] = param.defaultValue === 'true' ? 'true' : 'false';
       } else if (param.kind === 'choice') {
         const firstChoice = param.choices.at(0) ?? '';
+        const hasUsableDefault =
+          param.defaultValue !== null && (param.defaultValue !== '' || param.choices.includes(''));
 
-        parameters[param.name] = param.defaultValue ?? firstChoice;
+        parameters[param.name] = hasUsableDefault ? (param.defaultValue ?? firstChoice) : firstChoice;
       } else {
         parameters[param.name] = param.defaultValue ?? '';
       }

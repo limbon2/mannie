@@ -202,6 +202,12 @@ export class FakeJenkinsE2eServer {
     const isDeployJobApi = method === 'GET' && relPath === '/job/team-a/job/deploy/api/json';
     if (isDeployJobApi) {
       const builds = this.#builds.get('team-a/deploy') ?? [];
+      const extraStringParams = Array.from({ length: 10 }, (_, idx) => ({
+        _class: 'hudson.model.StringParameterDefinition',
+        defaultParameterValue: { value: `value-${String(idx + 1)}` },
+        description: `Extra deployment parameter ${String(idx + 1)}`,
+        name: `EXTRA_PARAM_${String(idx + 1)}`,
+      }));
       sendJson(res, 200, {
         _class: 'org.jenkinsci.plugins.workflow.job.WorkflowJob',
         buildable: true,
@@ -226,10 +232,16 @@ export class FakeJenkinsE2eServer {
             parameterDefinitions: [
               {
                 _class: 'hudson.model.ChoiceParameterDefinition',
-                choices: ['staging', 'production'],
+                choices: ['dev', 'staging', 'production', 'canary'],
                 defaultParameterValue: { value: 'staging' },
                 description: 'Target environment',
                 name: 'ENV',
+              },
+              {
+                _class: 'org.biouno.unochoice.ChoiceParameter',
+                defaultParameterValue: { value: 'us-east-1' },
+                description: 'Target cloud region (Active Choices)',
+                name: 'REGION',
               },
               {
                 _class: 'hudson.model.BooleanParameterDefinition',
@@ -243,10 +255,37 @@ export class FakeJenkinsE2eServer {
                 description: 'Deploy secret',
                 name: 'DEPLOY_SECRET',
               },
+              ...extraStringParams,
             ],
           },
         ],
       });
+      return;
+    }
+
+    const isDeployBuildForm = method === 'GET' && relPath === '/job/team-a/job/deploy/build';
+    if (isDeployBuildForm) {
+      const html = [
+        '<!doctype html><html><body>',
+        '<form method="post" action="build?delay=0sec">',
+        '<div name="parameter"><input name="name" type="hidden" value="REGION">',
+        '<select name="value">',
+        '<option value="us-east-1" selected="selected">us-east-1</option>',
+        '<option value="eu-west-1">eu-west-1</option>',
+        '<option value="ap-south-1">ap-south-1</option>',
+        '<option value="sa-east-1">sa-east-1</option>',
+        '</select></div>',
+        '<div name="parameter"><input name="name" type="hidden" value="DEPLOY_SECRET">',
+        `<input type="password" name="value" value="${this.passwordDefaultValue}">`,
+        '</div>',
+        '</form></body></html>',
+      ].join('');
+      const bytes = Buffer.from(html, 'utf8');
+      res.writeHead(200, {
+        'Content-Length': String(bytes.length),
+        'Content-Type': 'text/html; charset=utf-8',
+      });
+      res.end(bytes);
       return;
     }
 

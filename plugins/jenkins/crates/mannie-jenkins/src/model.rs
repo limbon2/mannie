@@ -1105,21 +1105,29 @@ pub enum ParameterKind {
 impl ParameterKind {
     /// Classifies a Jenkins parameter definition `_class` or `type` string.
     pub fn from_jenkins_type(type_name: Option<&str>, class_name: Option<&str>) -> Self {
-        let candidate = class_name.or(type_name).unwrap_or("");
+        let candidates = [class_name.unwrap_or(""), type_name.unwrap_or("")];
 
-        if candidate.contains("PasswordParameter") {
+        if candidates.iter().any(|c| c.contains("PasswordParameter")) {
             return Self::Password;
         }
-        if candidate.contains("BooleanParameter") {
+
+        if candidates.iter().any(|c| c.contains("BooleanParameter")) {
             return Self::Boolean;
         }
-        if candidate.contains("ChoiceParameter") {
+
+        if candidates.iter().any(|c| {
+            c.contains("ChoiceParameter")
+                || c.contains("ActiveChoice")
+                || matches!(*c, "PT_SINGLE_SELECT" | "PT_MULTI_SELECT" | "PT_RADIO")
+        }) {
             return Self::Choice;
         }
-        if candidate.contains("TextParameter") {
+
+        if candidates.iter().any(|c| c.contains("TextParameter")) {
             return Self::Text;
         }
-        if candidate.contains("StringParameter") {
+
+        if candidates.iter().any(|c| c.contains("StringParameter")) {
             return Self::String;
         }
 

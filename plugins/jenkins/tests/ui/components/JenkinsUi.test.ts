@@ -8,9 +8,11 @@ import JenkinsSettingsSection from '../../../ui/components/JenkinsSettingsSectio
 import JenkinsStatusBadge from '../../../ui/components/JenkinsStatusBadge.svelte';
 import JenkinsToolDetails from '../../../ui/components/JenkinsToolDetails.svelte';
 import JenkinsView from '../../../ui/components/JenkinsView.svelte';
-import type { BuildStatus, ServerView } from '../../../ui/generated/bindings.js';
+import type { BuildStatus, ParameterDefinition, ServerView } from '../../../ui/generated/bindings.js';
 import { BuildLogSession } from '../../../ui/state/build-log.svelte.js';
+import { jenkinsActions } from '../../../ui/state/jenkins-actions.svelte.js';
 import { serverList } from '../../../ui/state/servers.svelte.js';
+import { buildChoiceOptions } from '../../../ui/utils/jenkins-parameters.js';
 
 const parameters = vi.hoisted(() => ({ search: new URLSearchParams() }));
 
@@ -46,6 +48,7 @@ beforeEach(() => {
   serverList.expanded.clear();
   serverList.status = 'ready';
   serverList.failure = null;
+  jenkinsActions.closeAll();
 });
 
 describe('Jenkins UI components', () => {
@@ -154,5 +157,53 @@ describe('Jenkins UI components', () => {
     expect(body).toContain('#12');
     expect(body).toContain('3 of 120');
     expect(body).toContain('Open in Jenkins');
+  });
+
+  it('normalizes choice options with deduplication, empty-choice sentinel, default prepending, and empty fallback', () => {
+    const dedupParam: ParameterDefinition = {
+      choices: ['', 'staging', 'production', 'staging'],
+      defaultValue: 'canary',
+      description: 'Target environment',
+      hasDefault: true,
+      kind: 'choice',
+      name: 'ENV',
+      rawType: 'hudson.model.ChoiceParameterDefinition',
+    };
+    const options = buildChoiceOptions(dedupParam, 'canary', '(Empty)');
+    expect(options.map((opt) => opt.rawValue)).toEqual(['canary', '', 'staging', 'production']);
+    expect(options[1]?.isEmpty).toBe(true);
+    expect(options[1]?.label).toBe('(Empty)');
+    expect(options[1]?.selectValue).not.toBe('');
+
+    const emptyParam: ParameterDefinition = {
+      choices: [],
+      defaultValue: 'us-east-1',
+      description: 'Dynamic choice without options',
+      hasDefault: true,
+      kind: 'choice',
+      name: 'DYNAMIC_EMPTY',
+      rawType: 'org.biouno.unochoice.CascadeChoiceParameter',
+    };
+    expect(buildChoiceOptions(emptyParam, 'us-east-1', '(Empty)')).toEqual([]);
+
+    // startTriggerBuild picks the first choice when Jenkins sends an empty default not in choices.
+    jenkinsActions.startTriggerBuild({
+      displayName: 'Backend Deploy',
+      jobPath: 'team-a/deploy',
+      parameters: [
+        {
+          choices: ['dev', 'staging'],
+          defaultValue: '',
+          description: '',
+          hasDefault: false,
+          kind: 'choice',
+          name: 'TARGET',
+          rawType: 'hudson.model.ChoiceParameterDefinition',
+        },
+      ],
+      serverId: 'srv-1',
+      serverName: 'Main CI',
+    });
+    expect(jenkinsActions.trigger?.parameters.TARGET).toBe('dev');
   });
 });

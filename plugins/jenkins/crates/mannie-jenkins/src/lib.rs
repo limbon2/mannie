@@ -4,6 +4,7 @@
 //! policy and journal (ADR-0084).
 
 mod api;
+mod build_form;
 pub mod commands;
 mod management;
 mod mentions;

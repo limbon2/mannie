@@ -154,6 +154,7 @@
   "jenkins_trigger_password_keep": "Leave blank to keep Jenkins's configured default",
   "jenkins_trigger_password_placeholder": "Enter password value",
   "jenkins_trigger_select_choice": "Select a choice",
+  "jenkins_trigger_empty_choice": "(Empty)",
   "jenkins_trigger_starting": "Starting build…",
   "jenkins_trigger_failed_title": "The build could not be started",
   "jenkins_trigger_submit": "Start build",

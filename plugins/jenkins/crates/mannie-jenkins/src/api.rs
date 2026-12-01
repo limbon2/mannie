@@ -10,7 +10,7 @@
 //! - Secret scrubbing (raw API token, URL-encoded token and Basic auth base64)
 //!   across console logs and error details.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -23,6 +23,10 @@ use reqwest::header::{
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+use crate::build_form::{
+    dedup_preserving_order, is_core_static_choice, is_file_parameter_type, parse_build_form_html,
+    parse_fill_items_json, resolve_same_origin_fill_url,
+};
 use crate::model::{
     AuthMode, BuildDetail, BuildLogChunk, BuildParameterValue, BuildSelector, BuildStatus,
     BuildSummary, JenkinsError, JobDetail, JobKind, JobSummary, ParameterDefinition, ParameterKind,
@@ -32,6 +36,15 @@ use crate::tls::{build_tls_config, classify_error_chain};
 
 /// Maximum JSON response body downloaded from Jenkins API endpoints (4 MiB).
 pub(crate) const MAX_API_JSON_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum HTML response body downloaded from Jenkins's read-only build form (2 MiB).
+const MAX_BUILD_FORM_HTML_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum JSON response body downloaded from one `fill*Items` form endpoint (512 KiB).
+const MAX_FILL_URL_BYTES: usize = 512 * 1024;
+
+/// Maximum number of same-origin `fill*Items` requests issued for one `get_job` call.
+const MAX_FILL_URL_REQUESTS: usize = 10;
 
 /// Maximum console log bytes downloaded in one progressive read (4 MiB).
 pub(crate) const MAX_LOG_CHUNK_BYTES: usize = 4 * 1024 * 1024;
@@ -55,10 +68,13 @@ const SERVER_INFO_TREE: &str = "mode,jobs[name]";
 /// Tree projection for detailed job inspection (parameters, recent builds and child jobs).
 fn job_detail_tree(builds_limit: u32) -> String {
     let limit = builds_limit.clamp(1, 100);
+    let param_fields = "_class,name,type,description,choices,choiceList,\
+        choiceListProvider[choiceList,choiceListText,defaultChoice],\
+        value,multiSelectDelimiter,delimiter,defaultParameterValue[value]";
     format!(
         "_class,name,fullName,displayName,description,buildable,inQueue,color,url,\
-        property[_class,parameterDefinitions[_class,name,type,description,choices,defaultParameterValue[value]]],\
-        actions[_class,parameterDefinitions[_class,name,type,description,choices,defaultParameterValue[value]]],\
+        property[_class,parameterDefinitions[{param_fields}]],\
+        actions[_class,parameterDefinitions[{param_fields}]],\
         builds[number,displayName,result,building,timestamp,duration,estimatedDuration,url,actions[_class,causes[shortDescription]]]{{0,{limit}}},\
         jobs[_class,name,fullName,displayName,buildable,color,url,lastBuild[number]]"
     )
@@ -235,13 +251,126 @@ impl JenkinsClient {
         let tree = job_detail_tree(builds_limit);
         let url = format!("{job_url}/api/json?tree={tree}");
         let body = self.get_json_for_job(&url).await?;
-        Ok(parse_job_detail(
-            &self.base_url,
-            server_id,
-            &canonical_path,
-            &job_url,
-            &body,
-        ))
+        let mut detail =
+            parse_job_detail(&self.base_url, server_id, &canonical_path, &job_url, &body);
+
+        if should_fetch_build_form_options(&detail) {
+            self.enrich_parameters_from_build_form(&job_url, &mut detail.parameters)
+                .await;
+        }
+
+        Ok(detail)
+    }
+
+    /// Best-effort read-only fallback to Jenkins's "Build with Parameters" HTML
+    /// page (`GET <job_url>/build?delay=0sec`) and same-origin `fill*Items`
+    /// endpoints for dynamic choice parameter plugins that omit choices from
+    /// `/api/json`. Errors degrade silently so `get_job` never fails.
+    async fn enrich_parameters_from_build_form(
+        &self,
+        job_url: &str,
+        parameters: &mut [ParameterDefinition],
+    ) {
+        let form_url = format!("{job_url}/build?delay=0sec");
+        let Ok(response) = self.send_get(&form_url).await else {
+            return;
+        };
+
+        if !response.status().is_success() {
+            return;
+        }
+
+        let Ok((bytes, _truncated)) = read_bounded_bytes(response, MAX_BUILD_FORM_HTML_BYTES).await
+        else {
+            return;
+        };
+        let html = String::from_utf8_lossy(&bytes);
+        let parsed = parse_build_form_html(&html);
+        let mut fill_requests = 0usize;
+
+        for param in parameters {
+            if !param_needs_form_options(param) {
+                continue;
+            }
+
+            let Some(entry) = parsed.get(&param.name) else {
+                continue;
+            };
+            let mut choices = entry.choices.clone();
+            let mut selected = entry.selected_default.clone();
+
+            if choices.is_empty()
+                && fill_requests < MAX_FILL_URL_REQUESTS
+                && let Some(raw_fill_url) = entry.fill_url.as_deref()
+                && let Some(resolved_url) = resolve_same_origin_fill_url(
+                    &self.base_url,
+                    job_url,
+                    raw_fill_url,
+                    entry.fill_depends_on.as_deref(),
+                    &param.name,
+                )
+            {
+                fill_requests += 1;
+
+                if let Some((fill_choices, fill_selected)) =
+                    self.fetch_fill_url_options(&resolved_url).await
+                {
+                    choices = fill_choices;
+                    selected = fill_selected.or(selected);
+                }
+            }
+
+            let deduped = dedup_preserving_order(choices);
+
+            if deduped.is_empty() {
+                continue;
+            }
+
+            if param.choices.is_empty() || deduped.len() > param.choices.len() {
+                param.choices = deduped;
+            }
+
+            param.kind = ParameterKind::Choice;
+
+            if param.default_value.is_none() {
+                let fallback_default = selected.or_else(|| param.choices.first().cloned());
+
+                if let Some(val) = fallback_default {
+                    param.has_default = !val.is_empty();
+                    param.default_value = Some(val);
+                }
+            }
+        }
+    }
+
+    async fn fetch_fill_url_options(
+        &self,
+        resolved_url: &str,
+    ) -> Option<(Vec<String>, Option<String>)> {
+        let initial = self.send_get(resolved_url).await.ok()?;
+        let response = if initial.status() == StatusCode::METHOD_NOT_ALLOWED {
+            // Modern Jenkins form-fill descriptors such as GitParameterDefinition
+            // annotate read-only `doFill*Items` with `@POST` for CSRF protection.
+            self.send_post(resolved_url, Some(""), &[]).await.ok()?
+        } else {
+            initial
+        };
+
+        if !response.status().is_success() {
+            return None;
+        }
+
+        let (bytes, truncated) = read_bounded_bytes(response, MAX_FILL_URL_BYTES)
+            .await
+            .ok()?;
+
+        if truncated {
+            return None;
+        }
+
+        let body = serde_json::from_slice::<Value>(&bytes).ok()?;
+        let (choices, selected) = parse_fill_items_json(&body);
+        (!choices.is_empty()).then_some((choices, selected))
     }
 
     /// Fetches detailed metadata and parameters of a single build.
@@ -1026,8 +1155,35 @@ fn parse_job_detail(
     }
 }
 
+fn should_fetch_build_form_options(detail: &JobDetail) -> bool {
+    if !detail.buildable || detail.parameters.is_empty() {
+        return false;
+    }
+
+    detail.parameters.iter().any(param_needs_form_options)
+}
+
+fn param_needs_form_options(param: &ParameterDefinition) -> bool {
+    if param.kind == ParameterKind::Password || looks_like_secret(&param.name) {
+        return false;
+    }
+
+    match param.kind {
+        ParameterKind::Choice => {
+            param.choices.is_empty()
+                || (param.choices.len() == 1 && !is_core_static_choice(&param.raw_type))
+        }
+        ParameterKind::Other => !is_file_parameter_type(&param.raw_type),
+        ParameterKind::String
+        | ParameterKind::Text
+        | ParameterKind::Boolean
+        | ParameterKind::Password => false,
+    }
+}
+
 fn parse_parameter_definitions(job_value: &Value) -> Vec<ParameterDefinition> {
-    let mut seen = BTreeMap::new();
+    let mut params: Vec<ParameterDefinition> = Vec::new();
+    let mut index_by_name: HashMap<String, usize> = HashMap::new();
 
     for container_key in ["property", "actions"] {
         let Some(entries) = job_value.get(container_key).and_then(Value::as_array) else {
@@ -1044,15 +1200,15 @@ fn parse_parameter_definitions(job_value: &Value) -> Vec<ParameterDefinition> {
                     continue;
                 };
 
-                if name.is_empty() || seen.contains_key(name) {
+                if name.is_empty() {
                     continue;
                 }
 
                 let type_name = def.get("type").and_then(Value::as_str);
                 let class_name = def.get("_class").and_then(Value::as_str);
-                let kind = ParameterKind::from_jenkins_type(type_name, class_name);
-                let raw_type = type_name
-                    .or(class_name)
+                let mut kind = ParameterKind::from_jenkins_type(type_name, class_name);
+                let raw_type = class_name
+                    .or(type_name)
                     .unwrap_or("StringParameterDefinition")
                     .to_owned();
                 let description = def
@@ -1063,37 +1219,169 @@ fn parse_parameter_definitions(job_value: &Value) -> Vec<ParameterDefinition> {
                 let raw_default = def
                     .get("defaultParameterValue")
                     .and_then(|d| d.get("value"))
-                    .and_then(json_scalar_to_string);
+                    .and_then(json_scalar_to_string)
+                    .or_else(|| {
+                        def.get("choiceListProvider")
+                            .and_then(|provider| provider.get("defaultChoice"))
+                            .and_then(json_scalar_to_string)
+                    });
                 let is_secret = kind == ParameterKind::Password || looks_like_secret(name);
                 let has_default = raw_default.as_deref().is_some_and(|text| !text.is_empty());
                 let default_value = if is_secret { None } else { raw_default };
-                let choices = def
-                    .get("choices")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(json_scalar_to_string)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
+                let choices = if is_secret {
+                    Vec::new()
+                } else {
+                    extract_json_choices(def, type_name, class_name)
+                };
 
-                seen.insert(
-                    name.to_owned(),
-                    ParameterDefinition {
-                        name: name.to_owned(),
-                        kind,
-                        raw_type,
+                if !choices.is_empty() && kind == ParameterKind::Other && !is_secret {
+                    kind = ParameterKind::Choice;
+                }
+
+                if let Some(&idx) = index_by_name.get(name) {
+                    merge_parameter_definition(
+                        &mut params[idx],
                         description,
                         default_value,
                         has_default,
                         choices,
-                    },
-                );
+                    );
+                    continue;
+                }
+
+                let idx = params.len();
+                index_by_name.insert(name.to_owned(), idx);
+                params.push(ParameterDefinition {
+                    name: name.to_owned(),
+                    kind,
+                    raw_type,
+                    description,
+                    default_value,
+                    has_default,
+                    choices,
+                });
             }
         }
     }
 
-    seen.into_values().collect()
+    params
+}
+
+fn merge_parameter_definition(
+    existing: &mut ParameterDefinition,
+    description: String,
+    default_value: Option<String>,
+    has_default: bool,
+    choices: Vec<String>,
+) {
+    if existing.description.is_empty() && !description.is_empty() {
+        existing.description = description;
+    }
+
+    if existing.kind == ParameterKind::Password || looks_like_secret(&existing.name) {
+        return;
+    }
+
+    if existing.default_value.is_none() && default_value.is_some() {
+        existing.default_value = default_value;
+        existing.has_default = existing.has_default || has_default;
+    }
+
+    if choices.len() > existing.choices.len() {
+        existing.choices = choices;
+    }
+
+    if !existing.choices.is_empty() && existing.kind == ParameterKind::Other {
+        existing.kind = ParameterKind::Choice;
+    }
+}
+
+fn extract_json_choices(
+    def: &Value,
+    type_name: Option<&str>,
+    class_name: Option<&str>,
+) -> Vec<String> {
+    let direct_candidates = [
+        def.get("choices"),
+        def.get("choiceList"),
+        def.get("choiceListProvider")
+            .and_then(|provider| provider.get("choiceList")),
+        def.get("choiceListProvider")
+            .and_then(|provider| provider.get("choiceListText")),
+    ];
+
+    for candidate in direct_candidates.into_iter().flatten() {
+        let parsed = parse_choices_value(candidate);
+
+        if !parsed.is_empty() {
+            return dedup_preserving_order(parsed);
+        }
+    }
+
+    if is_extended_choice(type_name, class_name)
+        && !is_non_list_extended_type(type_name)
+        && let Some(raw_value) = def.get("value").and_then(Value::as_str)
+        && !raw_value.is_empty()
+    {
+        let delimiter = def
+            .get("multiSelectDelimiter")
+            .or_else(|| def.get("delimiter"))
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(",");
+        let items = raw_value.split(delimiter).map(str::to_owned).collect();
+        return dedup_preserving_order(items);
+    }
+
+    Vec::new()
+}
+
+fn parse_choices_value(value: &Value) -> Vec<String> {
+    match value {
+        Value::Array(arr) => arr
+            .iter()
+            .filter_map(|item| match item {
+                Value::Object(obj) => obj
+                    .get("value")
+                    .or_else(|| obj.get("key"))
+                    .or_else(|| obj.get("name"))
+                    .and_then(json_scalar_to_string),
+                other => json_scalar_to_string(other),
+            })
+            .collect(),
+        Value::String(text) => {
+            if text.is_empty() {
+                return Vec::new();
+            }
+
+            let trimmed_trailing = text
+                .strip_suffix("\r\n")
+                .or_else(|| text.strip_suffix('\n'))
+                .unwrap_or(text);
+            trimmed_trailing
+                .split('\n')
+                .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
+                .collect()
+        }
+        Value::Object(map) => map.keys().cloned().collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => Vec::new(),
+    }
+}
+
+fn is_extended_choice(type_name: Option<&str>, class_name: Option<&str>) -> bool {
+    [class_name.unwrap_or(""), type_name.unwrap_or("")]
+        .iter()
+        .any(|candidate| {
+            candidate.contains("ExtendedChoiceParameter")
+                || matches!(
+                    *candidate,
+                    "PT_SINGLE_SELECT" | "PT_MULTI_SELECT" | "PT_RADIO" | "PT_CHECKBOX"
+                )
+        })
+}
+
+fn is_non_list_extended_type(type_name: Option<&str>) -> bool {
+    matches!(type_name, Some("PT_JSON" | "PT_HIDDEN" | "PT_TEXTBOX"))
 }
 
 fn parse_build_summary(job_url: &str, value: &Value) -> Option<BuildSummary> {
@@ -1330,7 +1618,13 @@ fn json_scalar_to_string(value: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_job_url, parse_queue_id_from_location};
+    use serde_json::json;
+
+    use super::{
+        build_job_url, param_needs_form_options, parse_parameter_definitions,
+        parse_queue_id_from_location,
+    };
+    use crate::model::ParameterKind;
 
     #[test]
     fn builds_percent_encoded_nested_job_urls() {
@@ -1357,5 +1651,140 @@ mod tests {
             parse_queue_id_from_location("https://ci.example.com/"),
             None
         );
+    }
+
+    #[test]
+    fn preserves_parameter_order_and_parses_plugin_choice_shapes() {
+        let job = json!({
+            "property": [
+                {
+                    "_class": "hudson.model.ParametersDefinitionProperty",
+                    "parameterDefinitions": [
+                        {
+                            "_class": "hudson.model.ChoiceParameterDefinition",
+                            "name": "Z_FIRST",
+                            "choices": "alpha\r\nbeta\r\nalpha\r\n",
+                            "defaultParameterValue": { "value": "alpha" }
+                        },
+                        {
+                            "_class": "com.cwctravel.hudson.plugins.extended_choice_parameter.ExtendedChoiceParameterDefinition",
+                            "type": "PT_SINGLE_SELECT",
+                            "name": "EXTENDED",
+                            "value": "dev|staging|prod|dev",
+                            "multiSelectDelimiter": "|",
+                            "defaultParameterValue": { "value": "staging" }
+                        },
+                        {
+                            "_class": "jp.ikedam.jenkins.plugins.extensible_choice_parameter.ExtensibleChoiceParameterDefinition",
+                            "name": "EXTENSIBLE",
+                            "choiceListProvider": {
+                                "choiceListText": "canary\nblue\ngreen",
+                                "defaultChoice": "blue"
+                            }
+                        },
+                        {
+                            "_class": "com.cwctravel.hudson.plugins.extended_choice_parameter.ExtendedChoiceParameterDefinition",
+                            "type": "PT_JSON",
+                            "name": "JSON_SPEC",
+                            "value": "{\"type\":\"object\"}"
+                        },
+                        {
+                            "_class": "org.biouno.unochoice.ChoiceParameter",
+                            "name": "ACTIVE_CHOICE",
+                            "defaultParameterValue": { "value": "only-default" }
+                        },
+                        {
+                            "_class": "net.uaznia.lukanus.hudson.plugins.gitparameter.GitParameterDefinition",
+                            "name": "GIT_BRANCH"
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let params = parse_parameter_definitions(&job);
+        let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Z_FIRST",
+                "EXTENDED",
+                "EXTENSIBLE",
+                "JSON_SPEC",
+                "ACTIVE_CHOICE",
+                "GIT_BRANCH"
+            ]
+        );
+
+        assert_eq!(params[0].kind, ParameterKind::Choice);
+        assert_eq!(params[0].choices, vec!["alpha", "beta"]);
+        assert!(!param_needs_form_options(&params[0]));
+
+        assert_eq!(params[1].kind, ParameterKind::Choice);
+        assert_eq!(params[1].choices, vec!["dev", "staging", "prod"]);
+        assert!(!param_needs_form_options(&params[1]));
+
+        assert_eq!(params[2].kind, ParameterKind::Choice);
+        assert_eq!(params[2].choices, vec!["canary", "blue", "green"]);
+        assert_eq!(params[2].default_value.as_deref(), Some("blue"));
+        assert!(!param_needs_form_options(&params[2]));
+
+        assert_eq!(params[3].choices, Vec::<String>::new());
+
+        assert_eq!(params[4].kind, ParameterKind::Choice);
+        assert_eq!(params[4].choices, Vec::<String>::new());
+        assert!(param_needs_form_options(&params[4]));
+
+        assert_eq!(params[5].kind, ParameterKind::Other);
+        assert!(param_needs_form_options(&params[5]));
+    }
+
+    #[test]
+    fn merges_property_and_actions_definitions_and_keeps_passwords_empty() {
+        let job = json!({
+            "property": [
+                {
+                    "_class": "hudson.model.ParametersDefinitionProperty",
+                    "parameterDefinitions": [
+                        {
+                            "_class": "hudson.model.ChoiceParameterDefinition",
+                            "name": "MERGED_CHOICE"
+                        },
+                        {
+                            "_class": "hudson.model.PasswordParameterDefinition",
+                            "name": "API_SECRET",
+                            "choices": ["never-exposed"],
+                            "defaultParameterValue": { "value": "hidden-default" }
+                        }
+                    ]
+                }
+            ],
+            "actions": [
+                {
+                    "_class": "hudson.model.ParametersDefinitionProperty",
+                    "parameterDefinitions": [
+                        {
+                            "_class": "hudson.model.ChoiceParameterDefinition",
+                            "name": "MERGED_CHOICE",
+                            "description": "From actions",
+                            "choices": [{ "value": "one" }, { "value": "two" }],
+                            "defaultParameterValue": { "value": "one" }
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let params = parse_parameter_definitions(&job);
+        assert_eq!(params.len(), 2);
+
+        assert_eq!(params[0].description, "From actions");
+        assert_eq!(params[0].choices, vec!["one", "two"]);
+        assert_eq!(params[0].default_value.as_deref(), Some("one"));
+
+        assert_eq!(params[1].kind, ParameterKind::Password);
+        assert_eq!(params[1].choices, Vec::<String>::new());
+        assert!(params[1].default_value.is_none());
+        assert!(!param_needs_form_options(&params[1]));
     }
 }

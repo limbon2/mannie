@@ -658,6 +658,16 @@ impl HttpResponse {
             drop_connection: false,
         }
     }
+
+    fn html(status: u16, body: String) -> Self {
+        Self {
+            status,
+            content_type: "text/html; charset=utf-8",
+            headers: vec![("X-Jenkins".to_owned(), "2.492.1".to_owned())],
+            body: body.into_bytes(),
+            drop_connection: false,
+        }
+    }
 }
 
 async fn handle_connection<S>(
@@ -752,6 +762,7 @@ async fn write_http_response<S: AsyncWrite + Unpin>(
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         _ => "Error",
     };
     let mut head = format!(
@@ -1052,6 +1063,110 @@ fn route_request(req: &HttpRequest, state: &Arc<Mutex<FakeJenkinsState>>) -> Htt
                 "builds": builds_json
             }),
         );
+    }
+
+    if req.method == "GET" && rel_path == "/job/dynamic-deploy/api/json" {
+        return HttpResponse::json(
+            200,
+            &json!({
+                "_class": "org.jenkinsci.plugins.workflow.job.WorkflowJob",
+                "name": "dynamic-deploy",
+                "fullName": "dynamic-deploy",
+                "displayName": "Dynamic Deploy",
+                "description": "Uses Active Choices, Extended Choice and Git Parameter",
+                "color": "blue",
+                "buildable": true,
+                "inQueue": false,
+                "nextBuildNumber": 1,
+                "property": [
+                    {
+                        "_class": "hudson.model.ParametersDefinitionProperty",
+                        "parameterDefinitions": [
+                            {
+                                "_class": "org.biouno.unochoice.ChoiceParameter",
+                                "name": "REGION",
+                                "description": "Active Choices target region",
+                                "defaultParameterValue": { "value": "us-east-1" }
+                            },
+                            {
+                                "_class": "com.cwctravel.hudson.plugins.extended_choice_parameter.ExtendedChoiceParameterDefinition",
+                                "type": "PT_SINGLE_SELECT",
+                                "name": "STRATEGY",
+                                "description": "Deployment strategy",
+                                "value": "rolling,blue-green,canary",
+                                "multiSelectDelimiter": ",",
+                                "defaultParameterValue": { "value": "rolling" }
+                            },
+                            {
+                                "_class": "net.uaznia.lukanus.hudson.plugins.gitparameter.GitParameterDefinition",
+                                "name": "BRANCH",
+                                "description": "Git branch to deploy"
+                            },
+                            {
+                                "_class": "hudson.model.PasswordParameterDefinition",
+                                "name": "DEPLOY_TOKEN",
+                                "description": "Secret deploy credential",
+                                "defaultParameterValue": { "value": PASSWORD_DEFAULT }
+                            }
+                        ]
+                    }
+                ],
+                "builds": []
+            }),
+        );
+    }
+
+    if req.method == "GET" && rel_path == "/job/dynamic-deploy/build" {
+        let fill_url = format!(
+            "{}/job/dynamic-deploy/descriptorByName/net.uaznia.lukanus.hudson.plugins.gitparameter.GitParameterDefinition/fillValueItems",
+            guard.prefix
+        );
+        let html = format!(
+            r#"<!doctype html><html><body>
+            <form method="post" action="build?delay=0sec">
+              <div name="parameter">
+                <input name="name" type="hidden" value="REGION">
+                <select name="value">
+                  <option value="us-east-1" selected="selected">us-east-1</option>
+                  <option value="eu-west-1">eu-west-1</option>
+                  <option value="ap-south-1">ap-south-1</option>
+                </select>
+              </div>
+              <div name="parameter">
+                <input name="name" type="hidden" value="BRANCH">
+                <select name="value" fillUrl="{fill_url}" fillDependsOn="param"></select>
+              </div>
+              <div name="parameter">
+                <input name="name" type="hidden" value="DEPLOY_TOKEN">
+                <input type="password" name="value" value="{PASSWORD_DEFAULT}">
+                <select name="value"><option value="must-not-leak">must-not-leak</option></select>
+              </div>
+            </form>
+            </body></html>"#
+        );
+        return HttpResponse::html(200, html);
+    }
+
+    if rel_path
+        == "/job/dynamic-deploy/descriptorByName/net.uaznia.lukanus.hudson.plugins.gitparameter.GitParameterDefinition/fillValueItems"
+    {
+        if req.method == "GET" {
+            return HttpResponse::text(405, "POST is required".to_owned());
+        }
+
+        if req.method == "POST" && req.query.contains("param=BRANCH") {
+            return HttpResponse::json(
+                200,
+                &json!({
+                    "values": [
+                        { "name": "origin/main", "value": "origin/main", "selected": true },
+                        { "name": "origin/release-2", "value": "origin/release-2", "selected": false }
+                    ]
+                }),
+            );
+        }
+
+        return HttpResponse::text(400, "missing param query".to_owned());
     }
 
     if req.method == "GET"

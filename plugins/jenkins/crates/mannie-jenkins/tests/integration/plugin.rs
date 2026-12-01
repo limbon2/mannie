@@ -515,3 +515,51 @@ async fn pinned_https_server_works_with_reverse_proxy_prefix() {
         .expect("list_jobs over prefixed HTTPS");
     assert_eq!(jobs.as_array().unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn get_job_discovers_dynamic_active_choice_extended_and_git_parameter_options() {
+    let secrets = FakeSecrets::new();
+    let hosted = hosted_plugin(&secrets, false).await;
+    let fake = FakeJenkinsServer::start_http("/jenkins", false, true).await;
+    let server = register_http_server(&hosted, "DynamicCI", &fake, true).await;
+    let server_id = server["id"].as_str().unwrap();
+
+    let job = hosted
+        .invoke(
+            "get_job",
+            json!({ "serverId": server_id, "jobPath": "dynamic-deploy" }),
+        )
+        .await
+        .expect("get_job dynamic-deploy");
+
+    assert!(!job.to_string().contains(PASSWORD_DEFAULT));
+
+    let params = job["parameters"].as_array().unwrap();
+    let names: Vec<&str> = params.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["REGION", "STRATEGY", "BRANCH", "DEPLOY_TOKEN"]);
+
+    assert_eq!(params[0]["kind"], "choice");
+    assert_eq!(
+        params[0]["choices"],
+        json!(["us-east-1", "eu-west-1", "ap-south-1"])
+    );
+    assert_eq!(params[0]["defaultValue"], "us-east-1");
+
+    assert_eq!(params[1]["kind"], "choice");
+    assert_eq!(
+        params[1]["choices"],
+        json!(["rolling", "blue-green", "canary"])
+    );
+    assert_eq!(params[1]["defaultValue"], "rolling");
+
+    assert_eq!(params[2]["kind"], "choice");
+    assert_eq!(
+        params[2]["choices"],
+        json!(["origin/main", "origin/release-2"])
+    );
+    assert_eq!(params[2]["defaultValue"], "origin/main");
+
+    assert_eq!(params[3]["kind"], "password");
+    assert_eq!(params[3]["choices"], json!([]));
+    assert!(params[3]["defaultValue"].is_null());
+}
