@@ -2463,4 +2463,103 @@ describe('adding multiple rectangles', () => {
     expect(session.confirmed?.elements[1]?.y).toBe(224);
     expect(session.guideCount).toBe(0);
   });
+
+  it('aligns selected elements across all six directions, leaves unselected untouched, skips no-ops and undoes in one step', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 600, width: 800, x: 0, y: 0 };
+    session.place({ bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true });
+
+    // Single selection cannot align.
+    expect(session.canAlign).toBe(false);
+
+    // Add second and third rectangles so we can align 2 while leaving the 3rd unselected.
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    session.changeGeometry('x', '220');
+    session.commitGeometry('x');
+    session.changeGeometry('y', '140');
+    session.commitGeometry('y');
+    session.changeGeometry('width', '100');
+    session.commitGeometry('width');
+    session.changeGeometry('height', '80');
+    session.commitGeometry('height');
+    await vi.waitFor(() => expect(session.confirmed?.elements[1]?.height).toBe(80));
+
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(3));
+    session.changeGeometry('x', '400');
+    session.commitGeometry('x');
+    session.changeGeometry('y', '300');
+    session.commitGeometry('y');
+    await vi.waitFor(() => expect(session.confirmed?.elements[2]?.y).toBe(300));
+
+    const firstId = session.confirmed?.elements[0]?.id ?? '';
+    const secondId = session.confirmed?.elements[1]?.id ?? '';
+    const thirdId = session.confirmed?.elements[2]?.id ?? '';
+
+    // Select first (64, 64, 240x160) and second (220, 140, 100x80). Third stays unselected at (400, 300).
+    session.selectById(firstId);
+    session.selectById(secondId, { toggle: true });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual([firstId, secondId]));
+    expect(session.canAlign).toBe(true);
+
+    const revStart = session.confirmed?.revision ?? 0;
+    const commitsBefore = core.commitViewportTransforms.mock.calls.length;
+
+    // Align left: aggregate x is 64 -> second moves to x=64, third untouched.
+    session.alignSelected('left');
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 1));
+    expect(session.elementById(firstId)?.x).toBe(64);
+    expect(session.elementById(secondId)?.x).toBe(64);
+    expect(session.elementById(thirdId)?.x).toBe(400);
+    expect(session.elementById(thirdId)?.y).toBe(300);
+
+    // Repeating align left is a no-op (writes nothing and adds no history entry).
+    session.alignSelected('left');
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(core.commitViewportTransforms.mock.calls.length).toBe(commitsBefore + 1);
+    expect(session.confirmed?.revision).toBe(revStart + 1);
+
+    // One undo restores second back to x=220.
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 2));
+    expect(session.elementById(secondId)?.x).toBe(220);
+
+    // Align horizontal center: aggregate x=[64, 320], center=192 -> first x=72, second x=142.
+    session.alignSelected('center-x');
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 3));
+    expect(session.elementById(firstId)?.x).toBe(72);
+    expect(session.elementById(secondId)?.x).toBe(142);
+
+    // Undo restores both simultaneously.
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 4));
+    expect(session.elementById(firstId)?.x).toBe(64);
+    expect(session.elementById(secondId)?.x).toBe(220);
+
+    // Align right, top, center-y, bottom all commit cleanly while third stays untouched.
+    session.alignSelected('right');
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 5));
+    expect(session.elementById(firstId)?.x).toBe(80);
+    expect(session.elementById(secondId)?.x).toBe(220);
+
+    session.alignSelected('top');
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 6));
+    expect(session.elementById(firstId)?.y).toBe(64);
+    expect(session.elementById(secondId)?.y).toBe(64);
+
+    session.alignSelected('bottom');
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 7));
+    expect(session.elementById(firstId)?.y).toBe(64);
+    expect(session.elementById(secondId)?.y).toBe(144);
+
+    session.alignSelected('center-y');
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 8));
+    expect(session.elementById(firstId)?.y).toBe(64);
+    expect(session.elementById(secondId)?.y).toBe(104);
+    expect(session.elementById(thirdId)?.x).toBe(400);
+    expect(session.elementById(thirdId)?.y).toBe(300);
+  });
 });

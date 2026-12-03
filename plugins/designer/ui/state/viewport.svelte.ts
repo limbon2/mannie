@@ -19,6 +19,7 @@ import {
   type ViewportError,
 } from '../generated/bindings.js';
 import { m } from '../generated/messages.js';
+import { alignElements, type AlignKind } from '../utils/canvas-align.js';
 import { DEFAULT_FILL, parseHexFill } from '../utils/canvas-color.js';
 import {
   type CanvasTool,
@@ -884,6 +885,27 @@ export class ProjectViewport {
     this.#cancelFill();
     this.#fields.cancelDrafts();
     this.#commits.push({ field: 'order', order: nextOrder });
+    this.#update();
+  }
+
+  get canAlign(): boolean {
+    const hasAtLeastTwo = this.#activeEditElements().length >= 2;
+    return this.canSelect && !this.dragActive && hasAtLeastTwo;
+  }
+
+  alignSelected(kind: AlignKind): void {
+    if (!this.canAlign) {
+      return;
+    }
+    this.flushNudge();
+    this.cancelDrag();
+    this.#cancelFill();
+    this.#fields.cancelDrafts();
+    const aligned = alignElements(this.#latestSelectedTransforms(), kind);
+    if (aligned === null) {
+      return;
+    }
+    this.#commits.push({ field: 'transforms', transforms: aligned });
     this.#update();
   }
 

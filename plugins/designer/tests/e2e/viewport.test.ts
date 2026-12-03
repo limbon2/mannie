@@ -2608,6 +2608,66 @@ describe('Designer native viewport', () => {
     await browser.waitUntil(async () => (await $(CANVAS).getAttribute('data-designer-guides')) === null);
     await undoButton.click();
     await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 8);
+
+    // Row 28 (Align a selection): disabled with 1 element, aligns 2 selected leaving 3rd untouched,
+    // works via toolbar button and keyboard shortcut, and restores with one undo.
+    const alignLeftBtn = $('[data-designer-align="left"]');
+    await expect(alignLeftBtn).toBeDisabled();
+    await expect(alignLeftBtn).toHaveAttribute('aria-label', expect.stringContaining('select at least 2'));
+
+    await $('[data-designer-add-rectangle]').click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 3);
+    const existingIds = [baseId, topDupId];
+    const alignThirdRow = storedElements(MULTI_PROJECT).find((row) => !existingIds.includes(String(row.id)));
+    if (!alignThirdRow) {
+      throw new Error('third element was not added for alignment');
+    }
+    const alignThirdId = String(alignThirdRow.id);
+    const revBeforeAlign = Number(storedElements(MULTI_PROJECT)[0]?.revision);
+
+    async function shiftClickLayer(id: string): Promise<void> {
+      try {
+        await browser.performActions([
+          { actions: [{ type: 'keyDown', value: Key.Shift }], id: 'designer-shift-layer', type: 'key' },
+        ]);
+        await $(`[data-designer-layer="${id}"]`).click();
+      } finally {
+        await browser.releaseActions();
+      }
+    }
+
+    // Select baseId and topDupId while leaving alignThirdId unselected.
+    await $(`[data-designer-layer="${baseId}"]`).click();
+    await shiftClickLayer(topDupId);
+    await browser.waitUntil(
+      async () =>
+        (await browser.execute(() => document.querySelectorAll('[data-designer-layer-selected]').length)) === 2,
+    );
+    await expect(alignLeftBtn).toBeEnabled();
+
+    await alignLeftBtn.click();
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeAlign + 1);
+    const alignedLeftRows = storedElements(MULTI_PROJECT);
+    expect(alignedLeftRows.find((row) => row.id === baseId)?.x).toBe(baseX);
+    expect(alignedLeftRows.find((row) => row.id === topDupId)?.x).toBe(baseX);
+    expect(alignedLeftRows.find((row) => row.id === alignThirdId)?.x).toBe(alignThirdRow.x);
+    expect(alignedLeftRows.find((row) => row.id === alignThirdId)?.y).toBe(alignThirdRow.y);
+
+    // Keyboard shortcut Alt+S aligns bottom.
+    await browser.keys([Key.Alt, 's']);
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeAlign + 2);
+    const alignedBottomRows = storedElements(MULTI_PROJECT);
+    expect(alignedBottomRows.find((row) => row.id === baseId)?.y).toBe(baseY + 24);
+    expect(alignedBottomRows.find((row) => row.id === topDupId)?.y).toBe(baseY + 24);
+    expect(alignedBottomRows.find((row) => row.id === alignThirdId)?.y).toBe(alignThirdRow.y);
+
+    // Undo restores both alignment actions cleanly.
+    await undoButton.click();
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeAlign + 3);
+    expect(storedElements(MULTI_PROJECT).find((row) => row.id === baseId)?.y).toBe(baseY);
+    await undoButton.click();
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeAlign + 4);
+    expect(storedElements(MULTI_PROJECT).find((row) => row.id === topDupId)?.x).toBe(baseX + 24);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

@@ -2,6 +2,12 @@
   import * as Alert from '@mannie/plugin-sdk/components/alert';
   import { Button } from '@mannie/plugin-sdk/components/button';
   import { formatCount } from '@mannie/plugin-sdk/format';
+  import AlignCenterHorizontalIcon from '@mannie/plugin-sdk/icons/align-center-horizontal';
+  import AlignCenterVerticalIcon from '@mannie/plugin-sdk/icons/align-center-vertical';
+  import AlignEndHorizontalIcon from '@mannie/plugin-sdk/icons/align-end-horizontal';
+  import AlignEndVerticalIcon from '@mannie/plugin-sdk/icons/align-end-vertical';
+  import AlignStartHorizontalIcon from '@mannie/plugin-sdk/icons/align-start-horizontal';
+  import AlignStartVerticalIcon from '@mannie/plugin-sdk/icons/align-start-vertical';
   import CopyIcon from '@mannie/plugin-sdk/icons/copy';
   import Maximize2Icon from '@mannie/plugin-sdk/icons/maximize-2';
   import MousePointer2Icon from '@mannie/plugin-sdk/icons/mouse-pointer-2';
@@ -18,6 +24,7 @@
   import { m } from '../generated/messages.js';
   import { activeCanvas } from '../state/active-canvas.svelte.js';
   import { ProjectViewport } from '../state/viewport.svelte.js';
+  import { alignShortcutOf } from '../utils/canvas-align.js';
   import { toolShortcutOf } from '../utils/canvas-draw.js';
   import { addRectangleShortcutOf, deleteShortcutOf, duplicateShortcutOf } from '../utils/canvas-elements.js';
   import { formatGeometryValue } from '../utils/canvas-geometry.js';
@@ -241,6 +248,13 @@
     if (hasOrderShortcut && outsideTextInput) {
       event.preventDefault();
       viewport.reorderSelected(orderAction);
+      return;
+    }
+    const alignKind = alignShortcutOf(event);
+    const hasAlignShortcut = alignKind !== null;
+    if (hasAlignShortcut && outsideTextInput && viewport.canAlign) {
+      event.preventDefault();
+      viewport.alignSelected(alignKind);
     }
   }
 
@@ -565,6 +579,78 @@
         onclick={deleteSelectionAndKeepFocus}
       >
         <TrashIcon class="size-4" />
+      </Button>
+
+      <Button
+        aria-label={viewport.canAlign ? m.designer_align_left() : m.designer_align_left_disabled()}
+        data-designer-align="left"
+        disabled={!viewport.canAlign}
+        size="icon-sm"
+        title={viewport.canAlign ? m.designer_align_left() : m.designer_align_left_disabled()}
+        variant="outline"
+        onclick={() => viewport.alignSelected('left')}
+      >
+        <AlignStartVerticalIcon class="size-4" />
+      </Button>
+
+      <Button
+        aria-label={viewport.canAlign ? m.designer_align_center_x() : m.designer_align_center_x_disabled()}
+        data-designer-align="center-x"
+        disabled={!viewport.canAlign}
+        size="icon-sm"
+        title={viewport.canAlign ? m.designer_align_center_x() : m.designer_align_center_x_disabled()}
+        variant="outline"
+        onclick={() => viewport.alignSelected('center-x')}
+      >
+        <AlignCenterVerticalIcon class="size-4" />
+      </Button>
+
+      <Button
+        aria-label={viewport.canAlign ? m.designer_align_right() : m.designer_align_right_disabled()}
+        data-designer-align="right"
+        disabled={!viewport.canAlign}
+        size="icon-sm"
+        title={viewport.canAlign ? m.designer_align_right() : m.designer_align_right_disabled()}
+        variant="outline"
+        onclick={() => viewport.alignSelected('right')}
+      >
+        <AlignEndVerticalIcon class="size-4" />
+      </Button>
+
+      <Button
+        aria-label={viewport.canAlign ? m.designer_align_top() : m.designer_align_top_disabled()}
+        data-designer-align="top"
+        disabled={!viewport.canAlign}
+        size="icon-sm"
+        title={viewport.canAlign ? m.designer_align_top() : m.designer_align_top_disabled()}
+        variant="outline"
+        onclick={() => viewport.alignSelected('top')}
+      >
+        <AlignStartHorizontalIcon class="size-4" />
+      </Button>
+
+      <Button
+        aria-label={viewport.canAlign ? m.designer_align_center_y() : m.designer_align_center_y_disabled()}
+        data-designer-align="center-y"
+        disabled={!viewport.canAlign}
+        size="icon-sm"
+        title={viewport.canAlign ? m.designer_align_center_y() : m.designer_align_center_y_disabled()}
+        variant="outline"
+        onclick={() => viewport.alignSelected('center-y')}
+      >
+        <AlignCenterHorizontalIcon class="size-4" />
+      </Button>
+
+      <Button
+        aria-label={viewport.canAlign ? m.designer_align_bottom() : m.designer_align_bottom_disabled()}
+        data-designer-align="bottom"
+        disabled={!viewport.canAlign}
+        size="icon-sm"
+        title={viewport.canAlign ? m.designer_align_bottom() : m.designer_align_bottom_disabled()}
+        variant="outline"
+        onclick={() => viewport.alignSelected('bottom')}
+      >
+        <AlignEndHorizontalIcon class="size-4" />
       </Button>
 
       <Button
