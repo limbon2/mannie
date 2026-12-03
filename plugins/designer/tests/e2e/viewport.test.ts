@@ -884,7 +884,13 @@ describe('Designer native viewport', () => {
       );
     }
 
-    async function startPointerDrag(startX: number, startY: number, moveX: number, moveY: number): Promise<void> {
+    async function startPointerDrag(
+      startX: number,
+      startY: number,
+      moveX: number,
+      moveY: number,
+      bypassSnap = false,
+    ): Promise<void> {
       await browser.waitUntil(
         () =>
           browser.execute(
@@ -902,11 +908,21 @@ describe('Designer native viewport', () => {
         { timeoutMsg: 'the canvas did not become the pointer target before dragging' },
       );
       await browser.performActions([
+        ...(bypassSnap
+          ? [
+              {
+                actions: [{ type: 'keyDown' as const, value: Key.Control }],
+                id: 'designer-move-key',
+                type: 'key' as const,
+              },
+            ]
+          : []),
         {
           type: 'pointer',
           id: 'designer-move',
           parameters: { pointerType: 'mouse' },
           actions: [
+            ...(bypassSnap ? [{ duration: 0, type: 'pause' as const }] : []),
             {
               type: 'pointerMove',
               duration: 0,
@@ -952,7 +968,7 @@ describe('Designer native viewport', () => {
     expect(storedElement(MOVE_PROJECT)).toEqual(original);
 
     // 2. Escape during a drag restores the starting position without writing.
-    const previewOffset = { dx: 36, dy: 24 };
+    const previewOffset = { dx: 36, dy: 12 };
     const escapedPreview = { ...SEED, x: SEED.x + previewOffset.dx, y: SEED.y + previewOffset.dy };
     try {
       await startPointerDrag(grab.x, grab.y, grab.x + previewOffset.dx, grab.y + previewOffset.dy);
@@ -1040,7 +1056,7 @@ describe('Designer native viewport', () => {
     // 5. Dragging live and releasing commits once and updates the native pixels and announcement.
     const dragged = { ...SEED, x: SEED.x + 28, y: SEED.y + 18 };
     try {
-      await startPointerDrag(grab.x, grab.y, grab.x + 28, grab.y + 18);
+      await startPointerDrag(grab.x, grab.y, grab.x + 28, grab.y + 18, true);
       await expect(xField).toHaveValue(String(dragged.x));
       await expect(yField).toHaveValue(String(dragged.y));
       await checkSelectionEdge(true, dragged);
@@ -1068,7 +1084,7 @@ describe('Designer native viewport', () => {
     const outsideDx = outsideX - secondGrab.x;
     const outsideMoved = { ...dragged, x: dragged.x + outsideDx, y: dragged.y + 10 };
     try {
-      await startPointerDrag(secondGrab.x, secondGrab.y, outsideX, secondGrab.y + 10);
+      await startPointerDrag(secondGrab.x, secondGrab.y, outsideX, secondGrab.y + 10, true);
       await expect(xField).toHaveValue(String(outsideMoved.x));
       await expect(yField).toHaveValue(String(outsideMoved.y));
       expect(storedElement(MOVE_PROJECT).revision).toBe(baseRevision + 1);
@@ -1185,6 +1201,7 @@ describe('Designer native viewport', () => {
 
     interface ResizeKeyModifiers {
       alt?: boolean;
+      ctrl?: boolean;
       shift?: boolean;
     }
 
@@ -1214,6 +1231,7 @@ describe('Designer native viewport', () => {
       modifiers: ResizeKeyModifiers = {},
     ): Promise<void> {
       const keyDowns = [
+        ...(modifiers.ctrl ? [{ type: 'keyDown' as const, value: Key.Control }] : []),
         ...(modifiers.shift ? [{ type: 'keyDown' as const, value: Key.Shift }] : []),
         ...(modifiers.alt ? [{ type: 'keyDown' as const, value: Key.Alt }] : []),
       ];
@@ -1318,7 +1336,7 @@ describe('Designer native viewport', () => {
     await checkSelectionEdge(true, SEED);
     expect(storedElement(RESIZE_PROJECT)).toEqual(original);
 
-    // 2. Corner resize from SE keeps NW anchored and commits once.
+    // 2. Corner resize from SE keeps NW anchored and commits once (Ctrl bypasses canvas-center snapping).
     const afterSe = {
       height: 180,
       width: 280,
@@ -1326,7 +1344,7 @@ describe('Designer native viewport', () => {
       y: 64,
     };
     try {
-      await dragHandle(seStart.x, seStart.y, seStart.x + 40, seStart.y + 20);
+      await dragHandle(seStart.x, seStart.y, seStart.x + 40, seStart.y + 20, { ctrl: true });
       await expect(widthField).toHaveValue(String(afterSe.width));
       await expect(heightField).toHaveValue(String(afterSe.height));
       await checkSelectionEdge(true, afterSe);
@@ -2569,22 +2587,23 @@ describe('Designer native viewport', () => {
     expect(unrotatedRows.find((row) => row.id === baseId)?.rotation).toBe(0);
     expect(unrotatedRows.find((row) => row.id === topDupId)?.rotation).toBe(0);
 
-    // Row 27 (Snapping and guides): select topDupId alone and drag it near baseId's left edge (baseX)
-    // within 3px -> snaps cleanly to baseX with a guide, commits snapped x, and clears guides after release.
+    // Row 27 (Snapping and guides): grab topDupId in its exposed bottom-right strip (outside baseId on top)
+    // and drag its right edge near baseId's left edge (baseX) within 2px -> snaps cleanly to baseX - 240
+    // with a guide, commits snapped x, and clears guides after release.
     await $(`[data-designer-layer="${topDupId}"]`).click();
     await browser.waitUntil(
       async () =>
         (await browser.execute(() => document.querySelectorAll('[data-designer-layer-selected]').length)) === 1,
     );
-    const snapStart = await multiCanvasPoint(baseX + 24 + 60, baseY + 24 + 60);
-    const snapNearBaseX = await multiCanvasPoint(baseX + 3 + 60, baseY + 24 + 60);
+    const snapStart = await multiCanvasPoint(baseX + 250, baseY + 170);
+    const snapNearBaseLeft = await multiCanvasPoint(baseX - 12, baseY + 170);
     try {
       await browser.performActions([
         {
           actions: [
             { duration: 0, type: 'pointerMove', x: snapStart.x, y: snapStart.y },
             { button: 0, type: 'pointerDown' },
-            { duration: 0, type: 'pointerMove', x: snapNearBaseX.x, y: snapNearBaseX.y },
+            { duration: 0, type: 'pointerMove', x: snapNearBaseLeft.x, y: snapNearBaseLeft.y },
           ],
           id: 'designer-snap-move',
           parameters: { pointerType: 'mouse' },
@@ -2604,10 +2623,35 @@ describe('Designer native viewport', () => {
       await browser.releaseActions();
     }
     await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 7);
-    expect(storedElements(MULTI_PROJECT).find((row) => row.id === topDupId)?.x).toBe(baseX);
+    expect(storedElements(MULTI_PROJECT).find((row) => row.id === topDupId)?.x).toBe(baseX - 240);
     await browser.waitUntil(async () => (await $(CANVAS).getAttribute('data-designer-guides')) === null);
     await undoButton.click();
     await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 8);
+
+    // Holding Ctrl bypasses snapping for the exact same drag, landing unsnapped at baseX - 238 with no guides.
+    try {
+      await browser.performActions([
+        { actions: [{ type: 'keyDown', value: Key.Control }], id: 'designer-snap-bypass-key', type: 'key' },
+        {
+          actions: [
+            { duration: 0, type: 'pause' },
+            { duration: 0, type: 'pointerMove', x: snapStart.x, y: snapStart.y },
+            { button: 0, type: 'pointerDown' },
+            { duration: 0, type: 'pointerMove', x: snapNearBaseLeft.x, y: snapNearBaseLeft.y },
+            { button: 0, type: 'pointerUp' },
+          ],
+          id: 'designer-snap-bypass-ptr',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 9);
+    expect(storedElements(MULTI_PROJECT).find((row) => row.id === topDupId)?.x).toBe(baseX - 238);
+    await undoButton.click();
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 10);
 
     // Row 28 (Align a selection): disabled with 1 element, aligns 2 selected leaving 3rd untouched,
     // works via toolbar button and keyboard shortcut, and restores with one undo.
