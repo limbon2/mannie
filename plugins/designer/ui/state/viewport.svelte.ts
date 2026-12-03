@@ -1318,6 +1318,30 @@ export class ProjectViewport {
     this.#suppressClick = false;
   }
 
+  selectById(elementId: string | null): void {
+    if (!this.canSelect || !this.confirmed) {
+      return;
+    }
+    const missingTarget = elementId !== null && this.elementById(elementId) === null;
+    if (missingTarget) {
+      return;
+    }
+    this.flushNudge();
+    this.cancelDrag();
+    const changed = elementId !== this.#wantedSelection;
+    this.#wantedSelection = elementId;
+    if (changed) {
+      this.#hoverHandle = null;
+      this.#hoverRotate = false;
+      this.#cancelHue();
+      this.#fields.cancelDrafts();
+      const nextElement = this.elementById(elementId);
+      this.#syncActiveTarget(nextElement);
+      this.#syncHueTarget(this.#hueTarget());
+    }
+    this.#update();
+  }
+
   select(input: SelectionInput): void {
     if (!this.canSelect || !this.confirmed || !this.#placement) {
       return;

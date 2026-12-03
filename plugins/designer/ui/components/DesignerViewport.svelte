@@ -16,6 +16,7 @@
 
   import type { ProjectView } from '../generated/bindings.js';
   import { m } from '../generated/messages.js';
+  import { activeCanvas } from '../state/active-canvas.svelte.js';
   import { ProjectViewport } from '../state/viewport.svelte.js';
   import { toolShortcutOf } from '../utils/canvas-draw.js';
   import { addRectangleShortcutOf } from '../utils/canvas-elements.js';
@@ -412,9 +413,13 @@
   });
 
   onMount(() => {
+    activeCanvas.attach(viewport);
     void viewport.open();
 
-    return () => viewport.dispose();
+    return () => {
+      activeCanvas.detach(viewport);
+      viewport.dispose();
+    };
   });
 </script>
 

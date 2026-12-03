@@ -1642,5 +1642,14 @@ describe('adding multiple rectangles', () => {
       y: 100,
     });
     await vi.waitFor(() => expect(session.selectedId).toBe('created-1'));
+
+    // Selecting by ID from the layers list syncs selection and geometry fields both ways.
+    session.selectById('rectangle');
+    await vi.waitFor(() => expect(session.selectedId).toBe('rectangle'));
+    expect(session.geometryText('x')).toBe('64');
+    session.selectById('does-not-exist');
+    expect(session.selectedId).toBe('rectangle');
+    session.selectById(null);
+    await vi.waitFor(() => expect(session.selectedId).toBeNull());
   });
 });

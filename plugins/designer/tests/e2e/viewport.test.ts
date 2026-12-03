@@ -2095,6 +2095,28 @@ describe('Designer native viewport', () => {
     await expect(selectTool).toHaveAttribute('aria-pressed', 'true');
     await expect(xField).toHaveValue('360');
     await expect(yField).toHaveValue('40');
+
+    // Row 16: Layers list shows all 3 elements frontmost-first, agrees with canvas and works from keyboard.
+    const layerOrder = await browser.execute(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('[data-designer-layer]'), (el) => el.dataset.designerLayer),
+    );
+    expect(layerOrder).toEqual([String(drawnRows[2]?.id), secondId, firstId]);
+    await expect($(`[data-designer-layer="${String(drawnRows[2]?.id)}"]`)).toHaveAttribute(
+      'data-designer-layer-selected',
+      '',
+    );
+
+    // Clicking the bottom layer in the sidebar selects it on the canvas and updates geometry fields.
+    const firstLayer = $(`[data-designer-layer="${firstId}"]`);
+    await firstLayer.click();
+    await expect(firstLayer).toHaveAttribute('data-designer-layer-selected', '');
+    await expect(xField).toHaveValue('64');
+    await expect(yField).toHaveValue('64');
+
+    // Pressing ArrowUp in the Layers list moves selection to the middle layer (secondId).
+    await browser.keys(Key.ArrowUp);
+    await expect($(`[data-designer-layer="${secondId}"]`)).toHaveAttribute('data-designer-layer-selected', '');
+    await expect(xField).toHaveValue('88');
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

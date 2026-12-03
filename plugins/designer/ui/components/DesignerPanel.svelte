@@ -8,6 +8,7 @@
   import { projectLibrary } from '../state/projects.svelte.js';
   import { designerFailureMessage } from '../utils/designer-messages.js';
 
+  import LayersList from './LayersList.svelte';
   import ProjectRow from './ProjectRow.svelte';
 
   // The plugin's group of the sidebar (ADR-0045, decision 3; plugins/designer/
@@ -53,3 +54,5 @@
     {/if}
   </Sidebar.GroupContent>
 </Sidebar.Group>
+
+<LayersList />
