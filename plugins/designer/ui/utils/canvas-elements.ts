@@ -2,6 +2,7 @@ import type { LayerRect } from '@mannie/plugin-sdk/surface';
 
 import type { DocumentElement } from '../generated/bindings.js';
 
+import { DEFAULT_FILL } from './canvas-color.js';
 import { DOCUMENT_LIMIT } from './canvas-geometry.js';
 import type { ShortcutKeyInput } from './canvas-history.js';
 import { normalizeRotation } from './canvas-rotate.js';
@@ -13,12 +14,12 @@ export const ADD_OFFSET = 24;
 export const DEFAULT_RECT_WIDTH = 240;
 /** Default height of a newly added rectangle in document units. */
 export const DEFAULT_RECT_HEIGHT = 160;
-/** Default fill hue of a newly added rectangle. */
-export const DEFAULT_RECT_HUE = 0;
+/** Default fill color of a newly added rectangle. */
+export const DEFAULT_RECT_FILL = DEFAULT_FILL;
 
 export interface NewElementSpec {
+  fill: string;
   height: number;
-  hue: number;
   rotation: number;
   width: number;
   x: number;
@@ -97,7 +98,7 @@ export function nextAddedElement(
     if (intersectsVisibleView(candidate, bounds, view)) {
       return {
         ...candidate,
-        hue: DEFAULT_RECT_HUE,
+        fill: DEFAULT_RECT_FILL,
         rotation: 0,
       };
     }
@@ -112,8 +113,8 @@ export function nextAddedElement(
     DEFAULT_RECT_HEIGHT,
   );
   return {
+    fill: DEFAULT_RECT_FILL,
     height: DEFAULT_RECT_HEIGHT,
-    hue: DEFAULT_RECT_HUE,
     rotation: 0,
     width: DEFAULT_RECT_WIDTH,
     x: centered.x,
@@ -142,8 +143,8 @@ export function duplicatedElement(source: DocumentElement): NewElementSpec | nul
   }
   const position = clampElementPosition(source.x + ADD_OFFSET, source.y + ADD_OFFSET, source.width, source.height);
   return {
+    fill: source.fill,
     height: source.height,
-    hue: source.hue,
     rotation: normalizeRotation(source.rotation ?? 0),
     width: source.width,
     x: position.x,

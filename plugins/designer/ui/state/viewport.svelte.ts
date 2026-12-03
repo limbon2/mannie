@@ -19,6 +19,7 @@ import {
   type ViewportError,
 } from '../generated/bindings.js';
 import { m } from '../generated/messages.js';
+import { DEFAULT_FILL, parseHexFill } from '../utils/canvas-color.js';
 import {
   type CanvasTool,
   type DrawState,
@@ -27,7 +28,7 @@ import {
   reduceDrawRectangle,
 } from '../utils/canvas-draw.js';
 import {
-  DEFAULT_RECT_HUE,
+  DEFAULT_RECT_FILL,
   duplicatedElement,
   type NewElementSpec,
   nextAddedElement,
@@ -149,10 +150,20 @@ interface RectangleEdit {
   rect: LayerRect;
 }
 
-interface HueEdit {
+interface FillEdit {
   elementId: string;
-  field: 'hue';
-  value: number;
+  field: 'fill';
+  value: string;
+}
+
+interface FillDraft {
+  invalid: boolean;
+  text: string;
+}
+
+interface PresentedFill {
+  elementId: string;
+  fill: string;
 }
 
 interface RotationEdit {
@@ -182,7 +193,7 @@ interface HistoryEdit {
 }
 
 type Edit =
-  AxisEdit | CreateEdit | DeleteEdit | HistoryEdit | HueEdit | OrderEdit | PositionEdit | RectangleEdit | RotationEdit;
+  AxisEdit | CreateEdit | DeleteEdit | FillEdit | HistoryEdit | OrderEdit | PositionEdit | RectangleEdit | RotationEdit;
 
 interface FailedEdit {
   edit: Edit;
@@ -207,7 +218,7 @@ function snapshotElementOf(element: DocumentElement): SnapshotElement | null {
   }
   return {
     ...geometry,
-    hue: element.hue,
+    fill: element.fill,
     id: element.id,
     rotation: normalizeRotation(element.rotation ?? 0),
   };
@@ -260,14 +271,12 @@ function sameNullableRect(left: LayerRect | null, right: LayerRect | null): bool
 
 /** The lifetime of a project's native surface is the lifetime of its status subscription. */
 export class ProjectViewport {
-  hue = $state(0);
   loading = $state(true);
   failure = $state.raw<ViewportFailure | null>(null);
   documentError = $state<string | null>(null);
   confirmed = $state.raw<DocumentSnapshot | null>(null);
   selectedId = $state<string | null>(null);
   tool = $state<CanvasTool>('select');
-  sliderGeneration = $state(0);
   dragActive = $state(false);
   dragging = $state(false);
   drawing = $state(false);
@@ -281,12 +290,15 @@ export class ProjectViewport {
   #lease: string | null = null;
   #placement: GraphicsPlacement | null = null;
   #appliedPlacement: GraphicsPlacement | null = null;
-  #sentHue: number | null = null;
-  #wantedSelection: string | null = null;
+  #wantedSelection = $state<string | null>(null);
   #visible = $state(false);
   #readRequested = false;
   #commits: Edit[] = [];
   readonly #fields = new GeometryFields();
+  #acceptedFill = $state<string | null>(null);
+  #fillDraft = $state<FillDraft | null>(null);
+  #fillPreview = $state<string | null>(null);
+  #presentedFill: PresentedFill | null = null;
   #presentedElementId: string | null = null;
   #presentedGeometry: LayerRect | null = null;
   #presentedRotation: number | null = null;
@@ -307,8 +319,6 @@ export class ProjectViewport {
   #suppressClick = false;
   #heldNudgeKeys: NudgeDirection[] = [];
   #nudgeTimer: ReturnType<typeof setTimeout> | null = null;
-  #draft = false;
-  #lastCommitHue: number | null = null;
   #retryEdit: FailedEdit | null = null;
   #updating = false;
   #committing = false;
@@ -339,48 +349,133 @@ export class ProjectViewport {
     return this.elementById(this.selectedId);
   }
 
-  #hueTarget(): DocumentElement | null {
-    return this.elementById(this.#wantedSelection) ?? this.elementById(this.selectedId) ?? this.elements.at(-1) ?? null;
-  }
-
   #activeEditElement(): DocumentElement | null {
-    return this.elementById(this.#wantedSelection) ?? this.elementById(this.selectedId);
+    return this.elementById(this.#wantedSelection);
   }
 
   #syncActiveTarget(element: DocumentElement | null): void {
     this.#presentedElementId = element?.id ?? null;
     this.#presentedGeometry = element ? geometryOf(element) : null;
     this.#presentedRotation = element ? normalizeRotation(element.rotation ?? 0) : null;
+    this.#acceptedFill = element?.fill ?? null;
+    this.#fillDraft = null;
+    this.#fillPreview = null;
     this.#fields.reset(this.#presentedGeometry, this.#presentedRotation ?? 0);
   }
 
-  #syncHueTarget(element: DocumentElement | null): void {
-    this.hue = element?.hue ?? 0;
-    this.#sentHue = this.hue;
-    this.#lastCommitHue = element?.hue ?? null;
+  fillText(): string {
+    if (this.selectedId === null) {
+      return '';
+    }
+    return this.#fillDraft?.text ?? this.#fillPreview ?? this.#acceptedFill ?? '';
   }
 
-  changeHue(hue: number): void {
-    const target = this.#hueTarget();
-    if (!this.canEdit || !target) {
+  fillColor(): string {
+    if (this.selectedId === null) {
+      return DEFAULT_FILL;
+    }
+    return this.#fillPreview ?? this.#acceptedFill ?? DEFAULT_FILL;
+  }
+
+  fillInvalid(): boolean {
+    const selected = this.selectedId !== null;
+    const draftInvalid = this.#fillDraft?.invalid === true;
+    return selected && draftInvalid;
+  }
+
+  changeFillText(text: string): void {
+    if (!this.canEditGeometry) {
       return;
     }
     this.flushNudge();
     this.cancelDrag();
     this.#fields.cancelDrafts(true);
-    this.#draft = true;
-    this.hue = hue;
+    const parsed = parseHexFill(text);
+    const invalid = this.fillInvalid() && parsed === null;
+    this.#fillDraft = { invalid, text };
+    this.#fillPreview = parsed;
     this.#update();
+  }
+
+  commitFillText(): void {
+    const element = this.selectedElement;
+    const draft = this.#fillDraft;
+    if (!this.canEditGeometry || !element || !draft) {
+      return;
+    }
+    const parsed = parseHexFill(draft.text);
+    if (parsed === null) {
+      this.#fillDraft = { invalid: true, text: draft.text };
+      this.#fillPreview = null;
+      this.#update();
+      return;
+    }
+    this.#fillDraft = null;
+    this.#fillPreview = null;
+    if (parsed !== this.#acceptedFill) {
+      this.#acceptedFill = parsed;
+      this.#commits.push({ elementId: element.id, field: 'fill', value: parsed });
+    }
+    this.#update();
+  }
+
+  cancelFillText(): void {
+    this.#fillDraft = null;
+    this.#fillPreview = null;
+    this.#update();
+  }
+
+  previewFillColor(value: string): void {
+    if (!this.canEditGeometry) {
+      return;
+    }
+    const parsed = parseHexFill(value);
+    if (parsed === null) {
+      return;
+    }
+    this.flushNudge();
+    this.cancelDrag();
+    this.#fields.cancelDrafts(true);
+    this.#fillDraft = null;
+    this.#fillPreview = parsed;
+    this.#update();
+  }
+
+  commitFillColor(value: string): void {
+    const element = this.selectedElement;
+    if (!this.canEditGeometry || !element) {
+      return;
+    }
+    const parsed = parseHexFill(value);
+    if (parsed === null) {
+      return;
+    }
+    this.flushNudge();
+    this.cancelDrag();
+    this.#fields.cancelDrafts();
+    this.#fillDraft = null;
+    this.#fillPreview = null;
+    if (parsed !== this.#acceptedFill) {
+      this.#acceptedFill = parsed;
+      this.#commits.push({ elementId: element.id, field: 'fill', value: parsed });
+    }
+    this.#update();
+  }
+
+  #cancelFill(keepErrors = false): void {
+    this.#fillPreview = null;
+    if (keepErrors) {
+      if (!this.#fillDraft?.invalid) {
+        this.#fillDraft = null;
+      }
+    } else {
+      this.#fillDraft = null;
+    }
   }
 
   get canEdit(): boolean {
     const ready = this.confirmed !== null && this.failure === null && this.documentError === null;
     return ready && !this.loading;
-  }
-
-  get canEditHue(): boolean {
-    const hasTarget = this.#hueTarget() !== null;
-    return this.canEdit && hasTarget;
   }
 
   get canSelect(): boolean {
@@ -428,7 +523,7 @@ export class ProjectViewport {
     }
     this.flushNudge();
     this.cancelDrag();
-    this.#cancelHue();
+    this.#cancelFill();
     this.#fields.cancelDrafts();
     this.#commits.push({ field: 'create', spec });
     this.#update();
@@ -441,7 +536,7 @@ export class ProjectViewport {
     }
     this.flushNudge();
     this.cancelDrag();
-    this.#cancelHue();
+    this.#cancelFill();
     this.#fields.cancelDrafts();
     this.#commits.push({ elementId: target.id, field: 'delete' });
     this.#update();
@@ -468,7 +563,7 @@ export class ProjectViewport {
     }
     this.flushNudge();
     this.cancelDrag();
-    this.#cancelHue();
+    this.#cancelFill();
     this.#fields.cancelDrafts();
     this.#commits.push({ field: 'order', order: nextOrder });
     this.#update();
@@ -494,7 +589,7 @@ export class ProjectViewport {
     }
     this.flushNudge();
     this.cancelDrag();
-    this.#cancelHue();
+    this.#cancelFill();
     this.#fields.cancelDrafts();
     const spec = nextAddedElement(this.elements, this.#wantedSelection, bounds, this.view);
     this.#commits.push({ field: 'create', spec });
@@ -505,7 +600,7 @@ export class ProjectViewport {
     if (!this.canUndo) {
       return;
     }
-    this.#cancelHue();
+    this.#cancelFill();
     this.#fields.cancelDrafts();
     this.flushNudge();
     this.#commits.push({ direction: 'undo', field: 'history' });
@@ -516,7 +611,7 @@ export class ProjectViewport {
     if (!this.canRedo) {
       return;
     }
-    this.#cancelHue();
+    this.#cancelFill();
     this.#fields.cancelDrafts();
     this.#commits.push({ direction: 'redo', field: 'history' });
     this.#update();
@@ -612,7 +707,7 @@ export class ProjectViewport {
       return false;
     }
     this.flushNudge();
-    this.#cancelHue();
+    this.#cancelFill();
     const transition = reducePan(IDLE_PAN, {
       client,
       kind: 'down',
@@ -711,7 +806,7 @@ export class ProjectViewport {
     }
     this.flushNudge();
     this.cancelDrag();
-    this.#cancelHue();
+    this.#cancelFill();
     this.#fields.change(field, text);
     this.#update();
   }
@@ -722,7 +817,7 @@ export class ProjectViewport {
     }
     this.flushNudge();
     this.cancelDrag();
-    this.#cancelHue();
+    this.#cancelFill();
     this.#fields.changeRotation(text);
     this.#update();
   }
@@ -836,7 +931,7 @@ export class ProjectViewport {
     this.flushNudge();
     const view = this.view;
     if (this.tool === 'rectangle') {
-      this.#cancelHue();
+      this.#cancelFill();
       this.#fields.cancelDrafts();
       const transition = reduceDrawRectangle(IDLE_DRAW, {
         bounds: input.bounds,
@@ -865,7 +960,7 @@ export class ProjectViewport {
             : normalizeRotation(selected.rotation ?? 0);
         const rotatable = { ...current, rotation };
         if (hitRotationHandle(input.client, input.bounds, rotatable, this.#placement.clip, view)) {
-          this.#cancelHue();
+          this.#cancelFill();
           const transition = reduceRotate(IDLE_ROTATE, {
             bounds: input.bounds,
             client: input.client,
@@ -884,7 +979,7 @@ export class ProjectViewport {
         }
         const handle = hitResizeHandle(input.client, input.bounds, rotatable, this.#placement.clip, view);
         if (handle !== null) {
-          this.#cancelHue();
+          this.#cancelFill();
           const transition = reduceResize(IDLE_RESIZE, {
             alt: input.alt,
             client: input.client,
@@ -914,12 +1009,11 @@ export class ProjectViewport {
     if (!rect) {
       return false;
     }
-    this.#cancelHue();
+    this.#cancelFill();
     if (this.#wantedSelection !== hit.id) {
       this.#wantedSelection = hit.id;
       const confirmedHit = this.elementById(hit.id);
       this.#syncActiveTarget(confirmedHit);
-      this.#syncHueTarget(confirmedHit);
     }
     const transition = reduceDrag(IDLE_DRAG, {
       client: input.client,
@@ -1187,7 +1281,7 @@ export class ProjectViewport {
         field: 'create',
         spec: {
           ...rect,
-          hue: DEFAULT_RECT_HUE,
+          fill: DEFAULT_RECT_FILL,
           rotation: 0,
         },
       });
@@ -1317,7 +1411,7 @@ export class ProjectViewport {
     if (!base) {
       return;
     }
-    this.#cancelHue();
+    this.#cancelFill();
     this.#fields.cancelDrafts();
     const transition = reduceNudge(this.#nudge, {
       direction,
@@ -1416,11 +1510,10 @@ export class ProjectViewport {
     if (changed) {
       this.#hoverHandle = null;
       this.#hoverRotate = false;
-      this.#cancelHue();
+      this.#cancelFill();
       this.#fields.cancelDrafts();
       const nextElement = this.elementById(elementId);
       this.#syncActiveTarget(nextElement);
-      this.#syncHueTarget(this.#hueTarget());
     }
     this.#update();
   }
@@ -1456,41 +1549,16 @@ export class ProjectViewport {
     if (selectionChanged) {
       this.#hoverHandle = null;
       this.#hoverRotate = false;
-      this.#cancelHue();
+      this.#cancelFill();
       this.#fields.cancelDrafts();
       const nextElement = this.elementById(nextId);
       this.#syncActiveTarget(nextElement);
-      this.#syncHueTarget(this.#hueTarget());
     }
     this.#update();
-  }
-
-  commitHue(hue: number): void {
-    const target = this.#hueTarget();
-    if (!this.canEdit || !target) {
-      return;
-    }
-    this.flushNudge();
-    this.#draft = false;
-    this.hue = hue;
-    this.#lastCommitHue = hue;
-    this.#commits.push({ elementId: target.id, field: 'hue', value: hue });
-    this.#update();
-  }
-
-  #cancelHue(): void {
-    const target = this.#hueTarget();
-    if (!this.#draft || !target) {
-      return;
-    }
-    this.#draft = false;
-    this.hue = this.#lastCommitHue ?? target.hue;
-    // Release the slider's document-level drag listeners when its gesture is interrupted.
-    this.sliderGeneration += 1;
   }
 
   cancelPreview(): void {
-    this.#cancelHue();
+    this.#cancelFill();
     this.#fields.cancelDrafts();
     this.cancelDrag();
     this.flushNudge();
@@ -1507,7 +1575,7 @@ export class ProjectViewport {
     const resized =
       previous?.bounds.width !== placement.bounds.width || previous.bounds.height !== placement.bounds.height;
     if (!placement.visible || resized) {
-      this.#cancelHue();
+      this.#cancelFill(placement.visible);
       this.#fields.cancelDrafts(placement.visible);
       this.cancelDrag();
       this.flushNudge();
@@ -1560,7 +1628,10 @@ export class ProjectViewport {
     this.#updating = false;
     this.#committing = false;
     this.#appliedPlacement = null;
-    this.#sentHue = null;
+    this.#acceptedFill = null;
+    this.#fillDraft = null;
+    this.#fillPreview = null;
+    this.#presentedFill = null;
     this.#presentedElementId = null;
     this.#presentedGeometry = null;
     this.#presentedRotation = null;
@@ -1574,9 +1645,7 @@ export class ProjectViewport {
     this.#visible = false;
     this.#readRequested = false;
     this.#commits = [];
-    this.#lastCommitHue = null;
     this.#retryEdit = null;
-    this.#draft = false;
     const subscription = this.#subscription;
 
     this.#subscription = null;
@@ -1678,17 +1747,13 @@ export class ProjectViewport {
     }
     this.#commits = [];
     this.#clearMove();
-    if (this.#draft) {
-      this.sliderGeneration += 1;
-    }
-    this.#draft = false;
+    this.#presentedFill = null;
     if (this.elementById(this.selectedId) === null) {
       this.selectedId = null;
     }
     if (this.elementById(this.#wantedSelection) === null) {
       this.#wantedSelection = null;
     }
-    this.#syncHueTarget(this.#hueTarget());
     this.#syncActiveTarget(this.#activeEditElement());
     this.loading = false;
   }
@@ -1712,7 +1777,7 @@ export class ProjectViewport {
     }
     this.#presentedView = this.#presentedView ?? IDENTITY_VIEW;
     this.#presentedDraft = null;
-    this.#syncHueTarget(this.#hueTarget());
+    this.#presentedFill = null;
     this.#syncActiveTarget(this.#activeEditElement());
 
     const retry = this.#retryEdit;
@@ -1728,8 +1793,9 @@ export class ProjectViewport {
         outcome.data.elements.some((element) => element.id === edit.elementId);
       if (targetValid) {
         this.#commits.push(edit);
-        if (edit.field === 'hue') {
-          this.hue = edit.value;
+        const retryingActiveFill = edit.field === 'fill' && edit.elementId === this.#wantedSelection;
+        if (retryingActiveFill) {
+          this.#acceptedFill = edit.value;
         }
       }
     }
@@ -1741,8 +1807,8 @@ export class ProjectViewport {
       commands.createViewportElement({
         ...target,
         elementId: null,
+        fill: edit.spec.fill,
         height: edit.spec.height,
-        hue: edit.spec.hue,
         revision,
         rotation: edit.spec.rotation,
         stackingPosition: null,
@@ -1762,6 +1828,7 @@ export class ProjectViewport {
     const newId = outcome.data.elementId;
     this.confirmed = saved;
     this.#presentedDraft = null;
+    this.#presentedFill = null;
     const index = saved.elements.findIndex((element) => element.id === newId);
     const created = index >= 0 ? saved.elements[index] : null;
     const snapshot = created ? snapshotElementOf(created) : null;
@@ -1773,7 +1840,6 @@ export class ProjectViewport {
     }
     this.#wantedSelection = newId;
     this.#syncActiveTarget(created ?? null);
-    this.#syncHueTarget(created ?? null);
   }
 
   async #commitDelete(target: ViewportTarget, document: DocumentSnapshot, edit: DeleteEdit): Promise<void> {
@@ -1800,6 +1866,7 @@ export class ProjectViewport {
     }
     this.confirmed = outcome.data;
     this.#presentedDraft = null;
+    this.#presentedFill = null;
     if (snapshot !== null) {
       projectHistory.push(this.projectId, {
         deleted: { element: snapshot, index },
@@ -1813,7 +1880,6 @@ export class ProjectViewport {
       this.#wantedSelection = null;
     }
     this.#syncActiveTarget(this.#activeEditElement());
-    this.#syncHueTarget(this.#hueTarget());
   }
 
   async #commitOrder(target: ViewportTarget, document: DocumentSnapshot, edit: OrderEdit): Promise<void> {
@@ -1835,6 +1901,7 @@ export class ProjectViewport {
     }
     this.confirmed = outcome.data;
     this.#presentedDraft = null;
+    this.#presentedFill = null;
     const after = outcome.data.elements.map((element) => element.id);
     if (outcome.data.revision !== revision) {
       projectHistory.push(this.projectId, {
@@ -1844,7 +1911,6 @@ export class ProjectViewport {
       });
     }
     this.#syncActiveTarget(this.#activeEditElement());
-    this.#syncHueTarget(this.#hueTarget());
   }
 
   async #commitHistory(target: ViewportTarget, document: DocumentSnapshot, edit: HistoryEdit): Promise<void> {
@@ -1886,6 +1952,7 @@ export class ProjectViewport {
           projectHistory.commitRedo(this.projectId);
         }
         this.confirmed = outcome.data;
+        this.#presentedFill = null;
         if (this.selectedId === targetRecord.element.id) {
           this.selectedId = null;
         }
@@ -1893,7 +1960,6 @@ export class ProjectViewport {
           this.#wantedSelection = null;
         }
         this.#syncActiveTarget(this.#activeEditElement());
-        this.#syncHueTarget(this.#hueTarget());
         return;
       }
 
@@ -1902,8 +1968,8 @@ export class ProjectViewport {
         commands.createViewportElement({
           ...target,
           elementId: element.id,
+          fill: element.fill,
           height: element.height,
-          hue: element.hue,
           revision,
           rotation: element.rotation,
           stackingPosition: index,
@@ -1925,10 +1991,10 @@ export class ProjectViewport {
         projectHistory.commitRedo(this.projectId);
       }
       this.confirmed = outcome.data.document;
+      this.#presentedFill = null;
       const restored = this.elementById(outcome.data.elementId);
       this.#wantedSelection = outcome.data.elementId;
       this.#syncActiveTarget(restored);
-      this.#syncHueTarget(restored);
       return;
     }
 
@@ -1954,8 +2020,8 @@ export class ProjectViewport {
         projectHistory.commitRedo(this.projectId);
       }
       this.confirmed = outcome.data;
+      this.#presentedFill = null;
       this.#syncActiveTarget(this.#activeEditElement());
-      this.#syncHueTarget(this.#hueTarget());
       return;
     }
 
@@ -1965,9 +2031,9 @@ export class ProjectViewport {
     }
     const scope = { ...target, elementId: element.id, revision };
     const outcome = await call(() => {
-      if (entry.kind === 'hue') {
-        const hue = edit.direction === 'undo' ? entry.before : entry.after;
-        return commands.commitViewportColor({ ...scope, hue });
+      if (entry.kind === 'fill') {
+        const fill = edit.direction === 'undo' ? entry.before : entry.after;
+        return commands.commitViewportColor({ ...scope, fill });
       }
       if (entry.kind === 'rotation') {
         const rotation = edit.direction === 'undo' ? entry.before : entry.after;
@@ -1989,12 +2055,7 @@ export class ProjectViewport {
       projectHistory.commitRedo(this.projectId);
     }
     this.confirmed = outcome.data;
-    const updatedHueTarget = this.#hueTarget();
-    if (!this.#draft) {
-      this.hue = updatedHueTarget?.hue ?? 0;
-    }
-    this.#lastCommitHue = updatedHueTarget?.hue ?? null;
-    this.#sentHue = updatedHueTarget?.hue ?? 0;
+    this.#presentedFill = null;
 
     const active = this.#activeEditElement();
     this.#presentedElementId = active?.id ?? null;
@@ -2006,6 +2067,9 @@ export class ProjectViewport {
     }
     if (!this.#commits.some((pending) => pending.field === 'rotation')) {
       this.#fields.acceptRotation(this.#presentedRotation ?? 0);
+    }
+    if (!this.#commits.some((pending) => pending.field === 'fill')) {
+      this.#acceptedFill = active?.fill ?? null;
     }
   }
 
@@ -2032,7 +2096,7 @@ export class ProjectViewport {
       return;
     }
     const previousGeometry = geometryOf(element);
-    const previousHue = element.hue;
+    const previousFill = element.fill;
     const previousRotation = normalizeRotation(element.rotation ?? 0);
     const scope = { ...target, elementId: element.id, revision };
     let targetGeometry: LayerRect | null = null;
@@ -2057,8 +2121,8 @@ export class ProjectViewport {
       return;
     }
     const outcome = await call(() => {
-      if (edit.field === 'hue') {
-        return commands.commitViewportColor({ ...scope, hue: edit.value });
+      if (edit.field === 'fill') {
+        return commands.commitViewportColor({ ...scope, fill: edit.value });
       }
       if (edit.field === 'rotation') {
         return commands.commitViewportRotation({ ...scope, rotation: edit.value });
@@ -2094,27 +2158,24 @@ export class ProjectViewport {
       return;
     }
     this.confirmed = outcome.data;
+    this.#presentedFill = null;
     const savedElement = outcome.data.elements.find((candidate) => candidate.id === element.id);
     const savedGeometry = savedElement ? geometryOf(savedElement) : null;
     const savedRotation = savedElement ? normalizeRotation(savedElement.rotation ?? 0) : 0;
-    const savedHue = savedElement?.hue ?? previousHue;
-
-    const hueTarget = this.#hueTarget();
-    this.#lastCommitHue = hueTarget?.hue ?? null;
-    this.#sentHue = hueTarget?.hue ?? 0;
+    const savedFill = savedElement?.fill ?? previousFill;
 
     const active = this.#activeEditElement();
     this.#presentedElementId = active?.id ?? null;
     this.#presentedGeometry = active ? geometryOf(active) : null;
     this.#presentedRotation = active ? normalizeRotation(active.rotation ?? 0) : null;
 
-    if (edit.field === 'hue') {
-      if (savedHue !== previousHue) {
+    if (edit.field === 'fill') {
+      if (savedFill !== previousFill) {
         projectHistory.push(this.projectId, {
-          after: savedHue,
-          before: previousHue,
+          after: savedFill,
+          before: previousFill,
           elementId: element.id,
-          kind: 'hue',
+          kind: 'fill',
         });
       }
     } else if (edit.field === 'rotation') {
@@ -2141,6 +2202,9 @@ export class ProjectViewport {
     if (!this.#commits.some((pending) => pending.field === 'rotation')) {
       this.#fields.acceptRotation(this.#presentedRotation ?? 0);
     }
+    if (!this.#commits.some((pending) => pending.field === 'fill')) {
+      this.#acceptedFill = active?.fill ?? null;
+    }
   }
 
   /** Read before showing the surface. Keep completed edits in order, coalescing only previews and placement. */
@@ -2152,6 +2216,38 @@ export class ProjectViewport {
     }
     this.#updating = true;
     this.#updates = this.#send({ lease, projectId: this.projectId });
+  }
+
+  #nextFillPreview(writable: boolean, active: DocumentElement | null): PresentedFill | null {
+    if (!writable) {
+      return null;
+    }
+    const presented = this.#presentedFill;
+    const sameElement = presented !== null && active !== null && active.id === presented.elementId;
+    const hasFillPreview = this.#fillPreview !== null;
+    const previewingSame = sameElement && hasFillPreview;
+    if (presented !== null) {
+      if (!previewingSame) {
+        const original = this.elementById(presented.elementId);
+        const stalePreview = original !== null && original.fill !== presented.fill;
+        if (stalePreview) {
+          return { elementId: original.id, fill: original.fill };
+        }
+        this.#presentedFill = null;
+      }
+    }
+    if (active === null) {
+      return null;
+    }
+    const preview = this.#fillPreview;
+    if (preview === null) {
+      return null;
+    }
+    const currentPresented = presented?.elementId === active.id ? presented.fill : active.fill;
+    if (preview !== currentPresented) {
+      return { elementId: active.id, fill: preview };
+    }
+    return null;
   }
 
   async #send(target: ViewportTarget): Promise<void> {
@@ -2175,12 +2271,11 @@ export class ProjectViewport {
         }
         continue;
       }
-      const hue = this.hue;
       const document = this.confirmed;
       const writable = document !== null && this.documentError === null;
-      const hueTarget = writable ? this.#hueTarget() : null;
-      const needHue = writable && hueTarget !== null && hue !== this.#sentHue;
       const active = writable ? this.#activeEditElement() : null;
+      const pendingFill = this.#nextFillPreview(writable, active);
+      const needFill = pendingFill !== null;
       const activeTracked = active !== null && active.id === this.#presentedElementId;
       const saved = activeTracked ? geometryOf(active) : null;
       const savedRotation = activeTracked ? normalizeRotation(active.rotation ?? 0) : null;
@@ -2205,7 +2300,7 @@ export class ProjectViewport {
       const needDraft = writable && !sameNullableRect(draft, this.#presentedDraft);
       const selection = this.#wantedSelection;
       const needSelection = this.canSelect && selection !== this.selectedId;
-      const previewsSettled = !needHue && !needGeometry && !needRotation && !needView && !needDraft;
+      const previewsSettled = !needFill && !needGeometry && !needRotation && !needView && !needDraft;
       const place = placement && needPlacement && (!placement.visible || previewsSettled);
       let update: () => ReturnType<typeof commands.placeViewport>;
       if (place) {
@@ -2222,10 +2317,11 @@ export class ProjectViewport {
         update = () =>
           commands.setViewportDraftRectangle({
             ...target,
-            draft: draft === null ? null : { ...draft, hue: DEFAULT_RECT_HUE },
+            draft: draft === null ? null : { ...draft, fill: DEFAULT_RECT_FILL },
           });
-      } else if (needHue) {
-        update = () => commands.setViewportColor({ ...target, elementId: hueTarget.id, hue });
+      } else if (needFill) {
+        update = () =>
+          commands.setViewportColor({ ...target, elementId: pendingFill.elementId, fill: pendingFill.fill });
       } else if (needSelection) {
         update = () => commands.setViewportSelection({ ...target, elementId: selection });
       } else if (needGeometry) {
@@ -2259,13 +2355,16 @@ export class ProjectViewport {
           this.#presentedGeometry = saved;
           this.#presentedRotation = savedRotation;
           this.#presentedDraft = null;
+          this.#presentedFill = null;
         }
       } else if (needView) {
         this.#presentedView = view;
       } else if (needDraft) {
         this.#presentedDraft = draft;
-      } else if (needHue) {
-        this.#sentHue = hue;
+      } else if (needFill) {
+        const original = this.elementById(pendingFill.elementId);
+        const restored = original !== null && original.fill === pendingFill.fill;
+        this.#presentedFill = restored ? null : pendingFill;
         this.#presentedGeometry = saved;
         this.#presentedRotation = savedRotation;
       } else if (needSelection) {
@@ -2277,9 +2376,11 @@ export class ProjectViewport {
       } else if (needGeometry) {
         this.#presentedGeometry = geometry;
         this.#presentedRotation = savedRotation;
+        this.#presentedFill = null;
       } else if (needRotation) {
         this.#presentedRotation = rotation;
         this.#presentedGeometry = saved;
+        this.#presentedFill = null;
       }
     }
   }

@@ -504,7 +504,7 @@ async fn creating_and_deleting_elements_preserves_stacking_order_and_validates_i
                 "width": 240.0,
                 "height": 160.0,
                 "rotation": 0.0,
-                "hue": 120,
+                "fill": "#00ff00",
                 "stackingPosition": null
             }),
         )
@@ -549,7 +549,7 @@ async fn creating_and_deleting_elements_preserves_stacking_order_and_validates_i
                 "width": 0.5,
                 "height": 100.0,
                 "rotation": 0.0,
-                "hue": 0,
+                "fill": "#ff0000",
                 "stackingPosition": null
             }),
         )
@@ -590,7 +590,7 @@ async fn draft_rectangle_previews_above_shapes_and_clears_cleanly() {
             json!({
                 "projectId": scope.project,
                 "lease": "lease-1",
-                "draft": { "x": 200.0, "y": 150.0, "width": 120.0, "height": 80.0, "hue": 0 }
+                "draft": { "x": 200.0, "y": 150.0, "width": 120.0, "height": 80.0, "fill": "#ff0000" }
             }),
         )
         .await
@@ -616,7 +616,7 @@ async fn draft_rectangle_previews_above_shapes_and_clears_cleanly() {
             json!({
                 "projectId": scope.project,
                 "lease": "lease-1",
-                "draft": { "x": 0.0, "y": 0.0, "width": 0.25, "height": 10.0, "hue": 0 }
+                "draft": { "x": 0.0, "y": 0.0, "width": 0.25, "height": 10.0, "fill": "#ff0000" }
             }),
         )
         .await
@@ -653,7 +653,7 @@ async fn reordering_elements_updates_paint_order_persists_and_rejects_invalid_or
                 "width": 240.0,
                 "height": 160.0,
                 "rotation": 0.0,
-                "hue": 240,
+                "fill": "#0000ff",
                 "stackingPosition": null
             }),
         )

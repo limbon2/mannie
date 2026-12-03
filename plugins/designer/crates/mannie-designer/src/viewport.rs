@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::document::{
-    CreatedElement, DocumentEdit, DocumentSnapshot, RectangleGeometry, valid_rotation,
+    CreatedElement, DocumentEdit, DocumentSnapshot, RectangleGeometry, valid_fill, valid_rotation,
 };
 use crate::plugin::Projects;
 
@@ -95,15 +95,15 @@ struct SetViewportColor {
     project_id: String,
     lease: String,
     element_id: String,
-    hue: u16,
+    fill: String,
 }
 
 impl Validate for SetViewportColor {
     fn validate(&self) -> Result<(), InputRefusal> {
         validate_target(&self.project_id, &self.lease)?;
         validate_element_id(&self.element_id)?;
-        if self.hue > 360 {
-            return Err(InputRefusal::new("hue"));
+        if !valid_fill(&self.fill) {
+            return Err(InputRefusal::new("fill"));
         }
 
         Ok(())
@@ -136,7 +136,7 @@ struct CommitViewportColor {
     lease: String,
     element_id: String,
     revision: u32,
-    hue: u16,
+    fill: String,
 }
 
 impl Validate for CommitViewportColor {
@@ -144,8 +144,8 @@ impl Validate for CommitViewportColor {
         validate_target(&self.project_id, &self.lease)?;
         validate_element_id(&self.element_id)?;
 
-        if self.hue > 360 {
-            return Err(InputRefusal::new("hue"));
+        if !valid_fill(&self.fill) {
+            return Err(InputRefusal::new("fill"));
         }
 
         Ok(())
@@ -224,7 +224,7 @@ struct CreateViewportElement {
     width: f64,
     height: f64,
     rotation: f64,
-    hue: u16,
+    fill: String,
     stacking_position: Option<u32>,
 }
 
@@ -251,8 +251,8 @@ impl Validate for CreateViewportElement {
         if !valid_rotation(self.rotation) {
             return Err(InputRefusal::new("rotation"));
         }
-        if self.hue > 360 {
-            return Err(InputRefusal::new("hue"));
+        if !valid_fill(&self.fill) {
+            return Err(InputRefusal::new("fill"));
         }
         if let Some(position) = self.stacking_position
             && usize::try_from(position).is_err_and(|_| true)
@@ -329,18 +329,18 @@ impl Validate for ReorderViewportElements {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DraftRectangle {
     x: f64,
     y: f64,
     width: f64,
     height: f64,
-    hue: u16,
+    fill: String,
 }
 
 impl DraftRectangle {
-    fn geometry(self) -> RectangleGeometry {
+    fn geometry(&self) -> RectangleGeometry {
         RectangleGeometry {
             x: self.x,
             y: self.y,
@@ -361,11 +361,11 @@ struct SetViewportDraftRectangle {
 impl Validate for SetViewportDraftRectangle {
     fn validate(&self) -> Result<(), InputRefusal> {
         validate_target(&self.project_id, &self.lease)?;
-        if let Some(draft) = self.draft {
+        if let Some(draft) = &self.draft {
             if !draft.geometry().valid() {
                 return Err(InputRefusal::new("draft"));
             }
-            if draft.hue > 360 {
+            if !valid_fill(&draft.fill) {
                 return Err(InputRefusal::new("draft"));
             }
         }
@@ -481,7 +481,7 @@ struct SetViewportColorCommand;
 
 impl CommandSpec for SetViewportColorCommand {
     const NAME: &'static str = "set_viewport_color";
-    const DOCS: &'static str = "Previews one rectangle's hue on the current viewport.";
+    const DOCS: &'static str = "Previews one rectangle's sRGB fill on the current viewport.";
     type Input = SetViewportColor;
     type Output = ();
     type Error = ViewportError;
@@ -649,7 +649,7 @@ fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handler
                     &input.lease,
                     &input.element_id,
                     input.revision,
-                    DocumentEdit::Hue(input.hue),
+                    DocumentEdit::Fill(input.fill),
                 )
                 .await
         }

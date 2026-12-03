@@ -9,7 +9,7 @@ import {
 } from '../../ui/utils/canvas-layers.js';
 
 function makeElement(id: string) {
-  return { height: 100, hue: 0, id, rotation: 0, width: 100, x: 0, y: 0 };
+  return { fill: '#ff0000', height: 100, id, rotation: 0, width: 100, x: 0, y: 0 };
 }
 
 describe('layers list ordering and keyboard navigation', () => {

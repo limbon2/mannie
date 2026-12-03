@@ -7,6 +7,9 @@ use uuid::Uuid;
 
 const DOCUMENT_LIMIT: f64 = 32_768.0;
 
+/// Default red sRGB hex fill matching the initial seeded rectangle.
+pub(crate) const DEFAULT_FILL: &str = "#ff0000";
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RectangleGeometry {
     pub(crate) x: f64,
@@ -31,17 +34,61 @@ pub(crate) fn valid_rotation(rotation: f64) -> bool {
     finite && in_range
 }
 
-#[derive(Debug, Clone, Copy)]
+/// Validates a canonical lowercase 6-digit sRGB hex string (`#rrggbb`).
+pub(crate) fn valid_fill(fill: &str) -> bool {
+    let bytes = fill.as_bytes();
+    if bytes.len() != 7 || bytes[0] != b'#' {
+        return false;
+    }
+
+    bytes[1..].iter().all(|byte| {
+        let digit = byte.is_ascii_digit();
+        let lower_hex = matches!(byte, b'a'..=b'f');
+        digit || lower_hex
+    })
+}
+
+/// Parses a validated `#rrggbb` fill string into `(red, green, blue)` bytes.
+pub(crate) fn parse_fill_rgb(fill: &str) -> Option<(u8, u8, u8)> {
+    if !valid_fill(fill) {
+        return None;
+    }
+
+    let red = u8::from_str_radix(&fill[1..3], 16).ok()?;
+    let green = u8::from_str_radix(&fill[3..5], 16).ok()?;
+    let blue = u8::from_str_radix(&fill[5..7], 16).ok()?;
+    Some((red, green, blue))
+}
+
+/// Converts a legacy Migration 2/3 integer hue (`0..=360`) into canonical `#rrggbb`.
+pub(crate) fn hue_to_fill(hue: u16) -> String {
+    let hue = hue % 360;
+    let rising = u8::try_from(((hue % 60) * 255 + 30) / 60)
+        .expect("a fraction of a color channel fits in a byte");
+    let falling = 255 - rising;
+    let (red, green, blue) = match hue / 60 {
+        0 => (255, rising, 0),
+        1 => (falling, 255, 0),
+        2 => (0, 255, rising),
+        3 => (0, falling, 255),
+        4 => (rising, 0, 255),
+        _ => (255, 0, falling),
+    };
+
+    format!("#{red:02x}{green:02x}{blue:02x}")
+}
+
+#[derive(Debug, Clone)]
 pub(crate) enum DocumentEdit {
-    Hue(u16),
+    Fill(String),
     Geometry(RectangleGeometry),
     Rotation(f64),
 }
 
 impl DocumentEdit {
-    pub(crate) fn apply(self, element: &mut DocumentElement) {
+    pub(crate) fn apply(&self, element: &mut DocumentElement) {
         match self {
-            Self::Hue(hue) => element.hue = hue,
+            Self::Fill(fill) => element.fill.clone_from(fill),
             Self::Geometry(geometry) => {
                 element.x = geometry.x;
                 element.y = geometry.y;
@@ -49,13 +96,13 @@ impl DocumentEdit {
                 element.height = geometry.height;
             }
             Self::Rotation(rotation) => {
-                element.rotation = if rotation == 0.0 { 0.0 } else { rotation };
+                element.rotation = if *rotation == 0.0 { 0.0 } else { *rotation };
             }
         }
     }
 }
 
-/// Geometry, rotation and hue that the plugin confirmed for one element.
+/// Geometry, rotation and sRGB hex fill that the plugin confirmed for one element.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DocumentElement {
@@ -65,7 +112,7 @@ pub(crate) struct DocumentElement {
     pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) rotation: f64,
-    pub(crate) hue: u16,
+    pub(crate) fill: String,
 }
 
 impl DocumentElement {
@@ -77,7 +124,7 @@ impl DocumentElement {
             width: 240.0,
             height: 160.0,
             rotation: 0.0,
-            hue: 0,
+            fill: DEFAULT_FILL.to_owned(),
         }
     }
 
@@ -93,9 +140,9 @@ impl DocumentElement {
     pub(crate) fn valid(&self) -> bool {
         let valid_geometry = self.geometry().valid();
         let valid_angle = valid_rotation(self.rotation);
-        let valid_hue = self.hue <= 360;
+        let valid_color = valid_fill(&self.fill);
         let valid_id = Uuid::try_parse(&self.id).is_ok();
-        valid_geometry && valid_angle && valid_hue && valid_id
+        valid_geometry && valid_angle && valid_color && valid_id
     }
 }
 

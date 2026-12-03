@@ -21,7 +21,7 @@ use super::{
 };
 use crate::document::{
     CreatedElement, DocumentEdit, DocumentElement, DocumentFailure, DocumentSnapshot,
-    RectangleGeometry,
+    RectangleGeometry, parse_fill_rgb,
 };
 use crate::plugin::{DESIGNER, Projects};
 
@@ -46,21 +46,9 @@ fn rotate_point(x: f64, y: f64, center_x: f64, center_y: f64, degrees: f64) -> (
     (rx, ry)
 }
 
-/// Full saturation and value, including both red endpoints of the slider.
-fn color(hue: u16) -> GraphicsColor {
-    let hue = hue % 360;
-    let rising = u8::try_from(((hue % 60) * 255 + 30) / 60)
-        .expect("a fraction of a color channel fits in a byte");
-    let falling = 255 - rising;
-    let (red, green, blue) = match hue / 60 {
-        0 => (255, rising, 0),
-        1 => (falling, 255, 0),
-        2 => (0, 255, rising),
-        3 => (0, falling, 255),
-        4 => (rising, 0, 255),
-        _ => (255, 0, falling),
-    };
-
+/// Converts a validated `#rrggbb` fill string into an opaque sRGB `GraphicsColor`.
+fn color(fill: &str) -> GraphicsColor {
+    let (red, green, blue) = parse_fill_rgb(fill).unwrap_or((255, 0, 0));
     GraphicsColor::new(red, green, blue)
 }
 
@@ -167,7 +155,7 @@ impl Canvas {
         Self::scene_for(
             self.document.as_ref(),
             preview,
-            self.draft_rectangle,
+            self.draft_rectangle.as_ref(),
             self.selected.as_deref(),
             self.view,
         )
@@ -181,7 +169,7 @@ impl Canvas {
         Self::scene_for(
             self.document.as_ref(),
             preview,
-            self.draft_rectangle,
+            self.draft_rectangle.as_ref(),
             selected,
             self.view,
         )
@@ -190,7 +178,7 @@ impl Canvas {
     fn scene_for(
         document: Option<&DocumentSnapshot>,
         preview: Option<&ElementPreview>,
-        draft_rectangle: Option<DraftRectangle>,
+        draft_rectangle: Option<&DraftRectangle>,
         selected: Option<&str>,
         view: GraphicsTransform,
     ) -> GraphicsScene {
@@ -205,21 +193,25 @@ impl Canvas {
         for element in &document.elements {
             let matching_edit = preview
                 .filter(|active| active.element_id == element.id)
-                .map(|active| active.edit);
-            let (geometry, hue, rotation) = match matching_edit {
-                Some(DocumentEdit::Geometry(geometry)) => (geometry, element.hue, element.rotation),
-                Some(DocumentEdit::Hue(hue)) => (element.geometry(), hue, element.rotation),
-                Some(DocumentEdit::Rotation(rotation)) => {
-                    (element.geometry(), element.hue, rotation)
+                .map(|active| &active.edit);
+            let (geometry, fill, rotation) = match matching_edit {
+                Some(DocumentEdit::Geometry(geometry)) => {
+                    (*geometry, element.fill.as_str(), element.rotation)
                 }
-                None => (element.geometry(), element.hue, element.rotation),
+                Some(DocumentEdit::Fill(fill)) => {
+                    (element.geometry(), fill.as_str(), element.rotation)
+                }
+                Some(DocumentEdit::Rotation(rotation)) => {
+                    (element.geometry(), element.fill.as_str(), *rotation)
+                }
+                None => (element.geometry(), element.fill.as_str(), element.rotation),
             };
             let rectangle = GraphicsRectangle::new(
                 geometry.x,
                 geometry.y,
                 geometry.width,
                 geometry.height,
-                color(hue),
+                color(fill),
             )
             .with_rotation(rotation);
             scene.shapes.push(GraphicsShape::Rectangle(rectangle));
@@ -235,7 +227,7 @@ impl Canvas {
                 draft.y,
                 draft.width,
                 draft.height,
-                color(draft.hue),
+                color(&draft.fill),
             );
             let draft_outline =
                 GraphicsRectangle::new(draft.x, draft.y, draft.width, draft.height, OUTLINE);
@@ -562,7 +554,7 @@ impl Viewports {
                 &mut canvas,
                 ElementPreview {
                     element_id: input.element_id,
-                    edit: DocumentEdit::Hue(input.hue),
+                    edit: DocumentEdit::Fill(input.fill),
                 },
             )
             .await
@@ -675,7 +667,7 @@ impl Viewports {
         let scene = Canvas::scene_for(
             canvas.document.as_ref(),
             canvas.preview.as_ref(),
-            canvas.draft_rectangle,
+            canvas.draft_rectangle.as_ref(),
             canvas.selected.as_deref(),
             transform,
         );
@@ -697,14 +689,14 @@ impl Viewports {
             return Err(ViewportError::StaleRevision);
         }
 
-        let same_draft = match (canvas.draft_rectangle, input.draft) {
+        let same_draft = match (&canvas.draft_rectangle, &input.draft) {
             (None, None) => true,
             (Some(left), Some(right)) => {
                 let same_pos =
                     left.x.to_bits() == right.x.to_bits() && left.y.to_bits() == right.y.to_bits();
                 let same_size = left.width.to_bits() == right.width.to_bits()
                     && left.height.to_bits() == right.height.to_bits();
-                same_pos && same_size && left.hue == right.hue
+                same_pos && same_size && left.fill == right.fill
             }
             _ => false,
         };
@@ -715,7 +707,7 @@ impl Viewports {
         let scene = Canvas::scene_for(
             canvas.document.as_ref(),
             canvas.preview.as_ref(),
-            input.draft,
+            input.draft.as_ref(),
             canvas.selected.as_deref(),
             canvas.view,
         );
@@ -745,7 +737,7 @@ impl Viewports {
 
         let preview = ElementPreview {
             element_id: element_id.to_owned(),
-            edit,
+            edit: edit.clone(),
         };
 
         // The host checks its lease and that this scene can be presented
@@ -760,13 +752,13 @@ impl Viewports {
         let current = document
             .element(element_id)
             .ok_or(ViewportError::StaleRevision)?;
-        let unchanged = match edit {
-            DocumentEdit::Geometry(geometry) => current.geometry() == geometry,
+        let unchanged = match &edit {
+            DocumentEdit::Geometry(geometry) => current.geometry() == *geometry,
             DocumentEdit::Rotation(rotation) => {
-                let normalized = if rotation == 0.0 { 0.0 } else { rotation };
+                let normalized = if *rotation == 0.0 { 0.0 } else { *rotation };
                 current.rotation.to_bits() == normalized.to_bits()
             }
-            DocumentEdit::Hue(_) => false,
+            DocumentEdit::Fill(fill) => current.fill == *fill,
         };
         if unchanged {
             return Ok(document);
@@ -831,7 +823,7 @@ impl Viewports {
             } else {
                 input.rotation
             },
-            hue: input.hue,
+            fill: input.fill,
         };
         let insert_at = input
             .stacking_position
@@ -1210,7 +1202,7 @@ mod tests {
             y: 20.0,
             width: 100.0,
             height: 80.0,
-            hue: 0,
+            fill: "#ff0000".to_owned(),
             ..DocumentElement::seed()
         };
         let second = DocumentElement {
@@ -1218,7 +1210,7 @@ mod tests {
             y: 44.0,
             width: 120.0,
             height: 90.0,
-            hue: 240,
+            fill: "#0000ff".to_owned(),
             ..DocumentElement::seed()
         };
         let selected = second.id.clone();

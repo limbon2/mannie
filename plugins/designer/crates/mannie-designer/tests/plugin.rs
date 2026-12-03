@@ -300,7 +300,7 @@ fn drawn_scene(graphics: &RecordingGraphics) -> GraphicsScene {
 }
 
 #[tokio::test]
-async fn a_project_draws_the_initial_red_rectangle_and_the_selected_hue() {
+async fn a_project_draws_the_initial_red_rectangle_and_the_selected_fill() {
     let graphics = RecordingGraphics::default();
     let hosted = HostedPlugin::new(mannie_plugin(), graphics.options()).await;
 
@@ -321,10 +321,10 @@ async fn a_project_draws_the_initial_red_rectangle_and_the_selected_hue() {
     let element_id = doc["elements"][0]["id"].clone();
     graphics.calls();
 
-    let color = |lease: &str, hue: u16| json!({"projectId": scope.project, "lease": lease, "elementId": element_id, "hue": hue});
+    let color = |lease: &str, fill: &str| json!({"projectId": scope.project, "lease": lease, "elementId": element_id, "fill": fill});
     assert_eq!(
         hosted
-            .invoke("set_viewport_color", color("lease-1", 361))
+            .invoke("set_viewport_color", color("lease-1", "not-a-color"))
             .await
             .unwrap_err()
             .code(),
@@ -332,14 +332,14 @@ async fn a_project_draws_the_initial_red_rectangle_and_the_selected_hue() {
     );
     assert_eq!(
         hosted
-            .invoke("set_viewport_color", color("old", 240))
+            .invoke("set_viewport_color", color("old", "#0000ff"))
             .await
             .unwrap_err()
             .code(),
         "designer.stale_lease"
     );
     hosted
-        .invoke("set_viewport_color", color("lease-1", 240))
+        .invoke("set_viewport_color", color("lease-1", "#0000ff"))
         .await
         .unwrap();
 
@@ -421,7 +421,7 @@ async fn selection_and_fill_share_the_scene_and_only_a_fill_commit_changes_the_d
         "projectId": scope.project,
         "lease": "lease-1",
         "elementId": document["elements"][0]["id"],
-        "hue": 120
+        "fill": "#00ff00"
     });
     hosted.invoke("set_viewport_color", preview).await.unwrap();
     assert_eq!(drawn_scene(&graphics).overlays, Vec::new());
@@ -480,7 +480,7 @@ async fn selection_and_fill_share_the_scene_and_only_a_fill_commit_changes_the_d
 
     let mut edit = selection;
     edit["revision"] = document["revision"].clone();
-    edit["hue"] = json!(240);
+    edit["fill"] = json!("#0000ff");
 
     let saved = hosted.invoke("commit_viewport_color", edit).await.unwrap();
     let scene = drawn_scene(&graphics);
@@ -580,7 +580,7 @@ async fn old_revisions_and_closed_or_replaced_leases_cannot_commit() {
         .unwrap();
     let edit = json!({
         "projectId": scope.project, "lease": "lease-1", "elementId": document["elements"][0]["id"],
-        "revision": document["revision"], "hue": 240
+        "revision": document["revision"], "fill": "#0000ff"
     });
 
     let saved = hosted
@@ -588,7 +588,7 @@ async fn old_revisions_and_closed_or_replaced_leases_cannot_commit() {
         .await
         .unwrap();
     assert_eq!(saved["revision"], 2);
-    assert_eq!(saved["elements"][0]["hue"], 240);
+    assert_eq!(saved["elements"][0]["fill"], "#0000ff");
     let error = hosted
         .invoke("commit_viewport_color", edit.clone())
         .await
@@ -669,20 +669,20 @@ async fn storage_failures_redraw_the_confirmed_fill_and_recover_on_the_same_leas
         .unwrap();
     let edit = json!({
         "projectId": scope.project, "lease": "lease-1", "elementId": document["elements"][0]["id"],
-        "revision": document["revision"], "hue": 120
+        "revision": document["revision"], "fill": "#00ff00"
     });
     let preview = json!({
         "projectId": scope.project,
         "lease": "lease-1",
         "elementId": document["elements"][0]["id"],
-        "hue": 120
+        "fill": "#00ff00"
     });
     hosted.invoke("set_viewport_color", preview).await.unwrap();
     hosted
         .core
         .store
         .execute_unlisted(
-            "CREATE TRIGGER refuse_fill BEFORE UPDATE OF hue ON designer_elements
+            "CREATE TRIGGER refuse_fill BEFORE UPDATE OF fill ON designer_elements
          BEGIN SELECT RAISE(ABORT, 'refuse the test fill'); END",
         )
         .await
@@ -714,7 +714,7 @@ async fn storage_failures_redraw_the_confirmed_fill_and_recover_on_the_same_leas
         .unwrap();
 
     let saved = hosted.invoke("commit_viewport_color", edit).await.unwrap();
-    assert_eq!(saved["elements"][0]["hue"], 120);
+    assert_eq!(saved["elements"][0]["fill"], "#00ff00");
     hosted
         .core
         .store

@@ -6,7 +6,6 @@
   import ArrowUpIcon from '@mannie/plugin-sdk/icons/arrow-up';
   import ChevronsDownIcon from '@mannie/plugin-sdk/icons/chevrons-down';
   import ChevronsUpIcon from '@mannie/plugin-sdk/icons/chevrons-up';
-  import SquareIcon from '@mannie/plugin-sdk/icons/square';
 
   import { m } from '../generated/messages.js';
   import { activeCanvas } from '../state/active-canvas.svelte.js';
@@ -160,7 +159,11 @@
                   onclick={() => selectLayer(row.id)}
                   onkeydown={(event: KeyboardEvent) => handleLayerKeyDown(row.id, event)}
                 >
-                  <SquareIcon class="size-3.5 shrink-0" />
+                  <span
+                    class="size-3 shrink-0 rounded-[2px] border border-border"
+                    style:background-color={row.element.fill}
+                    data-designer-layer-swatch={row.element.fill}
+                  ></span>
                   <span class="truncate">{m.designer_layer_rectangle({ number: formatCount(row.number) })}</span>
                 </Sidebar.MenuButton>
               </Sidebar.MenuItem>

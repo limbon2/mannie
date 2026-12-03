@@ -114,16 +114,17 @@
 
 <svelte:window onpointerdowncapture={cancelBeforeNavigation} />
 
-<Field.Set class="shrink-0 gap-1" bind:ref={group}>
+<Field.Set class="min-w-0 shrink-0 gap-1" bind:ref={group}>
   <Field.Legend class="sr-only">{m.designer_geometry_label()}</Field.Legend>
 
-  <Field.Group class="grid max-w-2xl grid-cols-5 gap-2">
+  <Field.Group class="grid max-w-md grid-cols-5 gap-2">
     {#each fields as field (field)}
       {const invalid = $derived(viewport.geometryInvalid(field))}
       <Field.Field class="min-w-0 gap-1" data-disabled={!viewport.canEditGeometry} data-invalid={invalid}>
         <Field.Label for={`${id}-${field}`}>{labels[field]()}</Field.Label>
         <Input
           id={`${id}-${field}`}
+          class="h-8 px-2 text-xs"
           aria-describedby={invalid ? `${id}-error` : undefined}
           aria-invalid={invalid}
           autocomplete="off"
@@ -143,6 +144,7 @@
       <Field.Label for={`${id}-rotation`}>{m.designer_geometry_rotation()}</Field.Label>
       <Input
         id={`${id}-rotation`}
+        class="h-8 px-2 text-xs"
         aria-describedby={rotationInvalid ? `${id}-error` : undefined}
         aria-invalid={rotationInvalid}
         autocomplete="off"

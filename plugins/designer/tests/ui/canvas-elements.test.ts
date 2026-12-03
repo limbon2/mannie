@@ -4,8 +4,8 @@ import {
   ADD_OFFSET,
   addRectangleShortcutOf,
   clampElementPosition,
+  DEFAULT_RECT_FILL,
   DEFAULT_RECT_HEIGHT,
-  DEFAULT_RECT_HUE,
   DEFAULT_RECT_WIDTH,
   deleteShortcutOf,
   duplicatedElement,
@@ -20,8 +20,8 @@ const BOUNDS = { height: 400, width: 600, x: 0, y: 0 };
 describe('adding new rectangles', () => {
   it('places the next rectangle at a deterministic visible offset from the selected or topmost element', () => {
     const first = {
+      fill: '#ff0000',
       height: 160,
-      hue: 0,
       id: 'first',
       rotation: 0,
       width: 240,
@@ -29,8 +29,8 @@ describe('adding new rectangles', () => {
       y: 64,
     };
     const second = {
+      fill: '#00ff00',
       height: 120,
-      hue: 120,
       id: 'second',
       rotation: 0,
       width: 180,
@@ -40,8 +40,8 @@ describe('adding new rectangles', () => {
 
     // With first selected, offsets from first.
     expect(nextAddedElement([first, second], 'first', BOUNDS, IDENTITY_VIEW)).toEqual({
+      fill: DEFAULT_RECT_FILL,
       height: DEFAULT_RECT_HEIGHT,
-      hue: DEFAULT_RECT_HUE,
       rotation: 0,
       width: DEFAULT_RECT_WIDTH,
       x: 64 + ADD_OFFSET,
@@ -50,8 +50,8 @@ describe('adding new rectangles', () => {
 
     // With nothing selected, offsets from the topmost element.
     expect(nextAddedElement([first, second], null, BOUNDS, IDENTITY_VIEW)).toEqual({
+      fill: DEFAULT_RECT_FILL,
       height: DEFAULT_RECT_HEIGHT,
-      hue: DEFAULT_RECT_HUE,
       rotation: 0,
       width: DEFAULT_RECT_WIDTH,
       x: 150 + ADD_OFFSET,
@@ -61,8 +61,8 @@ describe('adding new rectangles', () => {
 
   it('centers in the visible viewport when empty or when the reference offset is off screen', () => {
     expect(nextAddedElement([], null, BOUNDS, IDENTITY_VIEW)).toEqual({
+      fill: DEFAULT_RECT_FILL,
       height: DEFAULT_RECT_HEIGHT,
-      hue: DEFAULT_RECT_HUE,
       rotation: 0,
       width: DEFAULT_RECT_WIDTH,
       x: 180,
@@ -70,8 +70,8 @@ describe('adding new rectangles', () => {
     });
 
     const farOff = {
+      fill: '#ff0000',
       height: 160,
-      hue: 0,
       id: 'far',
       rotation: 0,
       width: 240,
@@ -81,8 +81,8 @@ describe('adding new rectangles', () => {
     const panned = { origin: { x: 200, y: 100 }, zoom: 2 };
     // Viewport center in doc coordinates: (200 + 600/4, 100 + 400/4) = (350, 200).
     expect(nextAddedElement([farOff], 'far', BOUNDS, panned)).toEqual({
+      fill: DEFAULT_RECT_FILL,
       height: DEFAULT_RECT_HEIGHT,
-      hue: DEFAULT_RECT_HUE,
       rotation: 0,
       width: DEFAULT_RECT_WIDTH,
       x: 350 - DEFAULT_RECT_WIDTH / 2,
@@ -115,8 +115,8 @@ describe('adding new rectangles', () => {
 
     expect(
       duplicatedElement({
+        fill: '#00ff6a',
         height: 90,
-        hue: 145,
         id: 'orig',
         rotation: 30,
         width: 150,
@@ -124,8 +124,8 @@ describe('adding new rectangles', () => {
         y: 80,
       }),
     ).toEqual({
+      fill: '#00ff6a',
       height: 90,
-      hue: 145,
       rotation: 30,
       width: 150,
       x: 100 + ADD_OFFSET,
@@ -133,8 +133,8 @@ describe('adding new rectangles', () => {
     });
     expect(
       duplicatedElement({
+        fill: '#ff2a00',
         height: 100,
-        hue: 10,
         id: 'edge',
         rotation: 0,
         width: 100,

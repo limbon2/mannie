@@ -83,12 +83,12 @@ const shown = {
 };
 const ok = { data: null, status: 'ok' };
 
-function snapshot(hue = 0, revision = 1, rotation = 0): DocumentSnapshot {
+function snapshot(fill = '#ff0000', revision = 1, rotation = 0): DocumentSnapshot {
   return {
     elements: [
       {
+        fill,
         height: 160,
-        hue,
         id: 'rectangle',
         rotation,
         width: 240,
@@ -100,8 +100,8 @@ function snapshot(hue = 0, revision = 1, rotation = 0): DocumentSnapshot {
   };
 }
 
-function readResult(hue = 0, revision = 1) {
-  return { data: snapshot(hue, revision), status: 'ok' };
+function readResult(fill = '#ff0000', revision = 1) {
+  return { data: snapshot(fill, revision), status: 'ok' };
 }
 
 function storeFailure(confirmed: DocumentSnapshot | null) {
@@ -140,7 +140,7 @@ beforeEach(() => {
   let elements: DocumentElement[] = [...snapshot().elements];
   let createdCount = 0;
   core.commitViewportColor.mockImplementation((input: CommitViewportColor) => {
-    elements = elements.map((el) => (el.id === input.elementId ? { ...el, hue: input.hue } : el));
+    elements = elements.map((el) => (el.id === input.elementId ? { ...el, fill: input.fill } : el));
     return Promise.resolve({ data: { elements: [...elements], revision: input.revision + 1 }, status: 'ok' });
   });
   core.commitViewportGeometry.mockImplementation((input: ViewportGeometry) => {
@@ -156,8 +156,8 @@ beforeEach(() => {
     createdCount += 1;
     const elementId = input.elementId ?? `created-${String(createdCount)}`;
     const next: DocumentElement = {
+      fill: input.fill,
       height: input.height,
-      hue: input.hue,
       id: elementId,
       rotation: input.rotation,
       width: input.width,
@@ -231,7 +231,7 @@ describe('the selected rectangle geometry fields', () => {
     session.changeGeometry('x', '-22.5');
     session.commitGeometry('x');
     session.commitGeometry('x');
-    session.commitHue(90);
+    session.commitFillColor('#80ff00');
     session.changeGeometry('y', '80');
     session.commitGeometry('y');
     pending.resolve(ok);
@@ -241,7 +241,9 @@ describe('the selected rectangle geometry fields', () => {
       1,
       expect.objectContaining({ x: -22.5, y: 64, revision: 1 }),
     );
-    expect(core.commitViewportColor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ hue: 90, revision: 2 }));
+    expect(core.commitViewportColor).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ fill: '#80ff00', revision: 2 }),
+    );
     expect(core.commitViewportGeometry).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({ x: -22.5, y: 80, revision: 3 }),
@@ -251,7 +253,7 @@ describe('the selected rectangle geometry fields', () => {
     expect(core.commitViewportGeometry).toHaveBeenCalledTimes(2);
     expect(session.geometryText('x')).toBe(formatGeometryValue(-22.5));
     expect(session.geometryText('y')).toBe('80');
-    expect(session.confirmed?.elements[0]?.hue).toBe(90);
+    expect(session.confirmed?.elements[0]?.fill).toBe('#80ff00');
   });
 
   it('hits the acknowledged preview, and a hide cancels the draft before a late blur can save it', async () => {
@@ -777,7 +779,7 @@ describe('the Designer viewport', () => {
     expect(core.commitViewportColor).not.toHaveBeenCalled();
   });
 
-  it('keeps selection across resize, hue changes, and a covered canvas that refuses input', async () => {
+  it('keeps selection across resize, fill changes, and a covered canvas that refuses input', async () => {
     const session = new ProjectViewport('drawing');
     session.place(shown);
     await session.open();
@@ -791,8 +793,8 @@ describe('the Designer viewport', () => {
     session.select({ kind: 'clear' });
     session.place({ ...shown, bounds: { ...rect, width: 260 } });
     await vi.waitFor(() => expect(session.canSelect).toBe(true));
-    session.commitHue(120);
-    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.hue).toBe(120));
+    session.commitFillColor('#00ff00');
+    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.fill).toBe('#00ff00'));
     expect(core.setViewportSelection).toHaveBeenCalledTimes(1);
     expect(session.selectedId).toBe('rectangle');
   });
@@ -866,14 +868,18 @@ describe('the Designer viewport', () => {
   });
 
   it('restores the project color before showing the native scene and keeps projects separate', async () => {
-    core.readViewportDocument.mockResolvedValueOnce(readResult(360));
+    core.readViewportDocument.mockResolvedValueOnce(readResult('#123456'));
     const session = new ProjectViewport('color');
     session.place(shown);
     await session.open();
     ready('first');
 
     await vi.waitFor(() => expect(session.loading).toBe(false));
-    expect(session.hue).toBe(360);
+    expect(session.confirmed?.elements[0]?.fill).toBe('#123456');
+    expect(session.fillText()).toBe('');
+    session.select({ kind: 'select' });
+    await vi.waitFor(() => expect(session.selectedId).toBe('rectangle'));
+    expect(session.fillText()).toBe('#123456');
     expect(core.setViewportColor).not.toHaveBeenCalled();
     expect(core.commitViewportColor).not.toHaveBeenCalled();
     expect(core.placeViewport).toHaveBeenCalledWith({ lease: 'first', placement: shown, projectId: 'color' });
@@ -882,44 +888,82 @@ describe('the Designer viewport', () => {
     );
   });
 
-  it('sends the latest hue during a drag, prioritizes a queued hide and releases on close', async () => {
+  it('sends the latest fill during live preview, prioritizes a queued hide and releases on close', async () => {
     const paused = Promise.withResolvers<typeof ok>();
     core.setViewportColor.mockReturnValueOnce(paused.promise);
     const session = new ProjectViewport('drag');
     await session.open();
     session.place(shown);
     ready('dragging');
-    await vi.waitFor(() => expect(session.canEdit).toBe(true));
-    session.changeHue(60);
-    session.changeHue(120);
-    session.changeHue(240);
+    await vi.waitFor(() => expect(session.canSelect).toBe(true));
+    session.select({ kind: 'select' });
+    await vi.waitFor(() => expect(session.canEditGeometry).toBe(true));
+    session.previewFillColor('#ffff00');
+    session.previewFillColor('#00ff00');
+    session.previewFillColor('#0000ff');
     paused.resolve(ok);
 
     await vi.waitFor(() => expect(core.setViewportColor).toHaveBeenCalledTimes(2));
     expect(core.setViewportColor).toHaveBeenNthCalledWith(2, {
       elementId: 'rectangle',
-      hue: 240,
+      fill: '#0000ff',
       lease: 'dragging',
       projectId: 'drag',
     });
     expect(core.commitViewportColor).not.toHaveBeenCalled();
-    session.commitHue(240);
-    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.hue).toBe(240));
+    session.commitFillColor('#0000ff');
+    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.fill).toBe('#0000ff'));
     expect(core.commitViewportColor).toHaveBeenCalledTimes(1);
-    session.changeHue(90);
+    session.previewFillColor('#80ff00');
     session.place({ ...shown, visible: false });
     await vi.waitFor(() =>
-      expect(core.setViewportColor).toHaveBeenLastCalledWith({
-        elementId: 'rectangle',
-        hue: 240,
-        lease: 'dragging',
-        projectId: 'drag',
-      }),
+      expect(core.placeViewport).toHaveBeenLastCalledWith(
+        expect.objectContaining({ placement: { ...shown, visible: false } }),
+      ),
     );
-    expect(session.hue).toBe(240);
+    expect(session.fillColor()).toBe('#0000ff');
     expect(core.commitViewportColor).toHaveBeenCalledTimes(1);
     session.close();
     expect(core.unsubscribe).toHaveBeenCalledWith(2);
+  });
+
+  it('validates hex text previews and refuses invalid hex without saving', async () => {
+    const session = await selectedViewport();
+    expect(session.fillText()).toBe('#ff0000');
+
+    // Typing a 3-digit shorthand previews live as canonical #00ff00.
+    session.changeFillText('#0f0');
+    await vi.waitFor(() =>
+      expect(core.setViewportColor).toHaveBeenLastCalledWith(
+        expect.objectContaining({ elementId: 'rectangle', fill: '#00ff00' }),
+      ),
+    );
+    expect(session.fillInvalid()).toBe(false);
+    expect(core.commitViewportColor).not.toHaveBeenCalled();
+
+    // Typing invalid text restores confirmed pixels, and committing flags the field invalid without writing.
+    session.changeFillText('nope');
+    await vi.waitFor(() =>
+      expect(core.setViewportColor).toHaveBeenLastCalledWith(
+        expect.objectContaining({ elementId: 'rectangle', fill: '#ff0000' }),
+      ),
+    );
+    expect(session.fillInvalid()).toBe(false);
+    session.commitFillText();
+    expect(session.fillInvalid()).toBe(true);
+    expect(session.fillText()).toBe('nope');
+    expect(core.commitViewportColor).not.toHaveBeenCalled();
+
+    // Escape restores the confirmed text and clears the error.
+    session.cancelFillText();
+    expect(session.fillInvalid()).toBe(false);
+    expect(session.fillText()).toBe('#ff0000');
+
+    // Valid uppercase hex commits normalized lowercase.
+    session.changeFillText(' #12AB34 ');
+    session.commitFillText();
+    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.fill).toBe('#12ab34'));
+    expect(session.fillText()).toBe('#12ab34');
   });
 
   it('releases a late opening before a new project opens and skips views already unmounted', async () => {
@@ -950,36 +994,39 @@ describe('the Designer viewport', () => {
   });
 
   it('restores the confirmed color on a failed save and retries it once against the same revision', async () => {
-    core.readViewportDocument.mockResolvedValue(readResult(92, 4));
-    core.commitViewportColor.mockResolvedValueOnce(storeFailure(snapshot(92, 4)));
+    core.readViewportDocument.mockResolvedValue(readResult('#77ff00', 4));
+    core.commitViewportColor.mockResolvedValueOnce(storeFailure(snapshot('#77ff00', 4)));
     const session = new ProjectViewport('retry-save');
+    session.place(shown);
     await session.open();
     ready('surface');
-    await vi.waitFor(() => expect(session.canEdit).toBe(true));
-    session.changeHue(360);
-    session.commitHue(360);
+    await vi.waitFor(() => expect(session.canSelect).toBe(true));
+    session.select({ kind: 'select' });
+    await vi.waitFor(() => expect(session.canEditGeometry).toBe(true));
+    session.previewFillColor('#0000ff');
+    session.commitFillColor('#0000ff');
     await vi.waitFor(() => expect(session.documentError).not.toBeNull());
-    expect(session.hue).toBe(92);
+    expect(session.fillColor()).toBe('#77ff00');
     expect(session.canEdit).toBe(false);
     expect(core.unsubscribe).not.toHaveBeenCalled();
     session.retryDocument();
-    await vi.waitFor(() => expect(session.confirmed).toEqual(snapshot(360, 5)));
+    await vi.waitFor(() => expect(session.confirmed).toEqual(snapshot('#0000ff', 5)));
     expect(core.readViewportDocument).toHaveBeenCalledTimes(2);
     expect(core.commitViewportColor).toHaveBeenCalledTimes(2);
     expect(session.documentError).toBeNull();
   });
 
   it('keeps the cached drawing on a failed read and retries without writing', async () => {
-    core.readViewportDocument.mockResolvedValueOnce(storeFailure(snapshot(87, 8)));
-    core.readViewportDocument.mockResolvedValueOnce(readResult(100, 9));
+    core.readViewportDocument.mockResolvedValueOnce(storeFailure(snapshot('#88ff00', 8)));
+    core.readViewportDocument.mockResolvedValueOnce(readResult('#55ff00', 9));
     const session = new ProjectViewport('retry-read');
     await session.open();
     ready('surface');
     await vi.waitFor(() => expect(session.documentError).not.toBeNull());
-    expect(session.hue).toBe(87);
+    expect(session.confirmed?.elements[0]?.fill).toBe('#88ff00');
     session.retryDocument();
     await vi.waitFor(() => expect(session.canEdit).toBe(true));
-    expect(session.hue).toBe(100);
+    expect(session.confirmed?.elements[0]?.fill).toBe('#55ff00');
     expect(core.commitViewportColor).not.toHaveBeenCalled();
   });
 
@@ -996,36 +1043,48 @@ describe('the Designer viewport', () => {
     expect(core.commitViewportColor).not.toHaveBeenCalled();
   });
 
-  it('keeps rapid keyboard commits ordered and discards a failed edit if the document changed before retry', async () => {
+  it('keeps rapid color commits ordered and discards a failed edit if the document changed before retry', async () => {
     const first = Promise.withResolvers<ReturnType<typeof readResult>>();
     core.commitViewportColor.mockReturnValueOnce(first.promise);
-    core.commitViewportColor.mockResolvedValueOnce(storeFailure(snapshot(1, 2)));
+    core.commitViewportColor.mockResolvedValueOnce(storeFailure(snapshot('#010101', 2)));
     const session = new ProjectViewport('keyboard');
+    session.place(shown);
     await session.open();
     ready('surface');
-    await vi.waitFor(() => expect(session.canEdit).toBe(true));
-    session.commitHue(1);
-    session.commitHue(2);
-    first.resolve(readResult(1, 2));
+    await vi.waitFor(() => expect(session.canSelect).toBe(true));
+    session.select({ kind: 'select' });
+    await vi.waitFor(() => expect(session.canEditGeometry).toBe(true));
+    session.commitFillColor('#010101');
+    session.commitFillColor('#020202');
+    first.resolve(readResult('#010101', 2));
     await vi.waitFor(() => expect(session.documentError).not.toBeNull());
-    expect(core.commitViewportColor).toHaveBeenNthCalledWith(1, expect.objectContaining({ hue: 1, revision: 1 }));
-    expect(core.commitViewportColor).toHaveBeenNthCalledWith(2, expect.objectContaining({ hue: 2, revision: 2 }));
-    core.readViewportDocument.mockResolvedValueOnce(readResult(200, 3));
+    expect(core.commitViewportColor).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ fill: '#010101', revision: 1 }),
+    );
+    expect(core.commitViewportColor).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ fill: '#020202', revision: 2 }),
+    );
+    core.readViewportDocument.mockResolvedValueOnce(readResult('#00aaff', 3));
     session.retryDocument();
     await vi.waitFor(() => expect(session.canEdit).toBe(true));
-    expect(session.hue).toBe(200);
+    expect(session.confirmed?.elements[0]?.fill).toBe('#00aaff');
     expect(core.commitViewportColor).toHaveBeenCalledTimes(2);
   });
 
-  it('finishes a released slider edit before switching projects even when its preview is still in flight', async () => {
+  it('finishes a committed fill edit before switching projects even when its preview is still in flight', async () => {
     const preview = Promise.withResolvers<typeof ok>();
     core.setViewportColor.mockReturnValueOnce(preview.promise);
     const first = new ProjectViewport('first');
+    first.place(shown);
     await first.open();
     ready('old');
-    await vi.waitFor(() => expect(first.canEdit).toBe(true));
-    first.changeHue(45);
-    first.commitHue(45);
+    await vi.waitFor(() => expect(first.canSelect).toBe(true));
+    first.select({ kind: 'select' });
+    await vi.waitFor(() => expect(first.canEditGeometry).toBe(true));
+    first.previewFillColor('#ffbf00');
+    first.commitFillColor('#ffbf00');
     first.dispose();
     const next = new ProjectViewport('second');
     const opening = next.open();
@@ -1037,7 +1096,7 @@ describe('the Designer viewport', () => {
       elementId: 'rectangle',
       lease: 'old',
       revision: 1,
-      hue: 45,
+      fill: '#ffbf00',
     });
     expect(core.commitViewportColor.mock.invocationCallOrder[0]).toBeLessThan(
       core.unsubscribe.mock.invocationCallOrder[0],
@@ -1100,8 +1159,8 @@ describe('undo and redo history', () => {
     expect(session.canRedo).toBe(false);
 
     interface RecordedState {
+      fill: string;
       height: number;
-      hue: number;
       width: number;
       x: number;
       y: number;
@@ -1109,8 +1168,8 @@ describe('undo and redo history', () => {
 
     const states: RecordedState[] = [
       {
+        fill: '#ff0000',
         height: 160,
-        hue: 0,
         width: 240,
         x: 64,
         y: 64,
@@ -1122,7 +1181,7 @@ describe('undo and redo history', () => {
       if (!el || !geometry) {
         throw new Error('missing element');
       }
-      return { ...geometry, hue: el.hue };
+      return { ...geometry, fill: el.fill };
     };
 
     const waitForRev = async (rev: number) => {
@@ -1130,9 +1189,8 @@ describe('undo and redo history', () => {
       states.push(capture());
     };
 
-    // 1. Hue commit
-    session.changeHue(30);
-    session.commitHue(30);
+    // 1. Fill commit
+    session.commitFillColor('#ff8000');
     await waitForRev(2);
 
     // 2. Geometry field X
@@ -1160,9 +1218,8 @@ describe('undo and redo history', () => {
     session.endDrag(1, { x: 120, y: 115 });
     await waitForRev(4);
 
-    // 4. Hue commit
-    session.changeHue(120);
-    session.commitHue(120);
+    // 4. Fill commit
+    session.commitFillColor('#00ff00');
     await waitForRev(5);
 
     // 5. Corner resize SE (single entry)
@@ -1189,9 +1246,8 @@ describe('undo and redo history', () => {
     session.commitGeometry('width');
     await waitForRev(9);
 
-    // 9. Hue commit
-    session.changeHue(240);
-    session.commitHue(240);
+    // 9. Fill commit
+    session.commitFillColor('#0000ff');
     await waitForRev(10);
 
     // 10. Geometry field height
@@ -1208,7 +1264,7 @@ describe('undo and redo history', () => {
       session.undo();
       await vi.waitFor(() => expect(session.confirmed?.revision).toBe(beforeRev + 1));
       expect(capture()).toEqual(states[index]);
-      expect(session.hue).toBe(states[index].hue);
+      expect(session.fillColor()).toBe(states[index].fill);
     }
     expect(session.canUndo).toBe(false);
     expect(session.canRedo).toBe(true);
@@ -1220,7 +1276,7 @@ describe('undo and redo history', () => {
       session.redo();
       await vi.waitFor(() => expect(session.confirmed?.revision).toBe(beforeRev + 1));
       expect(capture()).toEqual(states[index]);
-      expect(session.hue).toBe(states[index].hue);
+      expect(session.fillColor()).toBe(states[index].fill);
     }
     expect(session.canRedo).toBe(false);
 
@@ -1231,11 +1287,10 @@ describe('undo and redo history', () => {
     session.undo();
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeBranch + 2));
     expect(session.canRedo).toBe(true);
-    session.changeHue(300);
-    session.commitHue(300);
+    session.commitFillColor('#ff00ff');
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeBranch + 3));
     expect(session.canRedo).toBe(false);
-    expect(session.hue).toBe(300);
+    expect(session.fillColor()).toBe('#ff00ff');
   });
 
   it('keeps history separate per project across switches and adds no entry on cancelled or failed commands', async () => {
@@ -1262,11 +1317,11 @@ describe('undo and redo history', () => {
     first.moveDrag(1, { x: 140, y: 140 });
     first.cancelDrag(1);
     expect(first.canUndo).toBe(false);
+    await vi.waitFor(() => expect(first.canEditGeometry).toBe(true));
 
     // Failed commit adds no entry.
-    core.commitViewportColor.mockResolvedValueOnce(storeFailure(snapshot(0, 1)));
-    first.changeHue(90);
-    first.commitHue(90);
+    core.commitViewportColor.mockResolvedValueOnce(storeFailure(snapshot('#ff0000', 1)));
+    first.commitFillColor('#80ff00');
     await vi.waitFor(() => expect(first.documentError).not.toBeNull());
     expect(projectHistory.canUndo('project-a')).toBe(false);
 
@@ -1277,20 +1332,22 @@ describe('undo and redo history', () => {
     first.dispose();
 
     // Second project has empty history of its own.
-    core.readViewportDocument.mockResolvedValueOnce(readResult(10, 1));
+    core.readViewportDocument.mockResolvedValueOnce(readResult('#ff2a00', 1));
     const second = new ProjectViewport('project-b');
+    second.place({ bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true });
     await second.open();
     ready('lease-b', 1);
-    await vi.waitFor(() => expect(second.canEdit).toBe(true));
+    await vi.waitFor(() => expect(second.canSelect).toBe(true));
+    second.select({ kind: 'select' });
+    await vi.waitFor(() => expect(second.canEditGeometry).toBe(true));
     expect(second.canUndo).toBe(false);
-    second.changeHue(50);
-    second.commitHue(50);
+    second.commitFillColor('#ffd500');
     await vi.waitFor(() => expect(second.confirmed?.revision).toBe(2));
     expect(second.canUndo).toBe(true);
     second.dispose();
 
     // Returning to project A keeps its undo stack intact.
-    core.readViewportDocument.mockResolvedValueOnce(readResult(90, 2));
+    core.readViewportDocument.mockResolvedValueOnce(readResult('#80ff00', 2));
     const firstAgain = new ProjectViewport('project-a');
     await firstAgain.open();
     ready('lease-a2', 2);
@@ -1298,16 +1355,16 @@ describe('undo and redo history', () => {
     expect(firstAgain.canUndo).toBe(true);
 
     // A failed undo leaves the stack intact and retries cleanly.
-    core.commitViewportColor.mockResolvedValueOnce(storeFailure(snapshot(90, 2)));
+    core.commitViewportColor.mockResolvedValueOnce(storeFailure(snapshot('#80ff00', 2)));
     firstAgain.undo();
     await vi.waitFor(() => expect(firstAgain.documentError).not.toBeNull());
     expect(projectHistory.canUndo('project-a')).toBe(true);
     expect(projectHistory.canRedo('project-a')).toBe(false);
 
-    core.readViewportDocument.mockResolvedValueOnce(readResult(90, 2));
+    core.readViewportDocument.mockResolvedValueOnce(readResult('#80ff00', 2));
     firstAgain.retryDocument();
     await vi.waitFor(() => expect(firstAgain.confirmed?.revision).toBe(3));
-    expect(firstAgain.hue).toBe(0);
+    expect(firstAgain.confirmed?.elements[0]?.fill).toBe('#ff0000');
     expect(firstAgain.canUndo).toBe(false);
     expect(firstAgain.canRedo).toBe(true);
     firstAgain.dispose();
@@ -1323,11 +1380,12 @@ describe('undo and redo history', () => {
     expect(session.canUndo).toBe(false);
     expect(session.canRedo).toBe(true);
 
+    const lastHex = `#${(MAX_HISTORY_ENTRIES + 3).toString(16).padStart(6, '0')}`;
     for (let step = 1; step <= MAX_HISTORY_ENTRIES + 3; step += 1) {
-      session.changeHue(step);
-      session.commitHue(step);
+      const hex = `#${step.toString(16).padStart(6, '0')}`;
+      session.commitFillColor(hex);
     }
-    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.hue).toBe(MAX_HISTORY_ENTRIES + 3));
+    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.fill).toBe(lastHex));
     expect(projectHistory.stack('drawing').past).toHaveLength(MAX_HISTORY_ENTRIES);
   });
 });
@@ -1551,22 +1609,29 @@ describe('adding multiple rectangles', () => {
     session.addRectangle();
     await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
     const added = session.confirmed?.elements[1];
-    expect(added).toMatchObject({ height: 160, hue: 0, id: 'created-1', rotation: 0, width: 240, x: 88, y: 88 });
+    expect(added).toMatchObject({
+      fill: '#ff0000',
+      height: 160,
+      id: 'created-1',
+      rotation: 0,
+      width: 240,
+      x: 88,
+      y: 88,
+    });
     await vi.waitFor(() => expect(session.selectedId).toBe('created-1'));
     expect(session.geometryText('x')).toBe('88');
     expect(session.geometryText('y')).toBe('88');
 
     // Editing the added rectangle leaves the first rectangle intact.
-    session.changeHue(180);
-    session.commitHue(180);
+    session.commitFillColor('#00ffff');
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(3));
-    expect(session.confirmed?.elements[0]?.hue).toBe(0);
-    expect(session.confirmed?.elements[1]?.hue).toBe(180);
+    expect(session.confirmed?.elements[0]?.fill).toBe('#ff0000');
+    expect(session.confirmed?.elements[1]?.fill).toBe('#00ffff');
 
-    // Undo hue edit, then undo add rectangle -> erases created-1 and restores single element.
+    // Undo fill edit, then undo add rectangle -> erases created-1 and restores single element.
     session.undo();
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(4));
-    expect(session.confirmed?.elements[1]?.hue).toBe(0);
+    expect(session.confirmed?.elements[1]?.fill).toBe('#ff0000');
 
     session.undo();
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(5));
@@ -1625,7 +1690,7 @@ describe('adding multiple rectangles', () => {
     await vi.waitFor(() =>
       expect(core.setViewportDraftRectangle).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          draft: { height: 80, hue: 0, width: 100, x: 350, y: 100 },
+          draft: { fill: '#ff0000', height: 80, width: 100, x: 350, y: 100 },
         }),
       ),
     );
@@ -1770,23 +1835,22 @@ describe('adding multiple rectangles', () => {
       expect(core.placeViewport).toHaveBeenLastCalledWith(expect.objectContaining({ placement: widePlacement })),
     );
 
-    // Customize original size, rotation and hue before duplicating.
+    // Customize original size, rotation and fill before duplicating.
     session.changeGeometry('width', '150');
     session.commitGeometry('width');
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
     session.changeRotation('30');
     session.commitRotation();
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(3));
-    session.changeHue(210);
-    session.commitHue(210);
+    session.commitFillColor('#0080ff');
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(4));
 
     expect(session.canDuplicate).toBe(true);
     session.duplicateSelected();
     await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
     expect(session.confirmed?.elements[1]).toEqual({
+      fill: '#0080ff',
       height: 160,
-      hue: 210,
       id: 'created-1',
       rotation: 30,
       width: 150,
@@ -1800,7 +1864,7 @@ describe('adding multiple rectangles', () => {
     session.commitGeometry('x');
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(6));
     expect(session.confirmed?.elements[0]).toMatchObject({
-      hue: 210,
+      fill: '#0080ff',
       id: 'rectangle',
       rotation: 30,
       width: 150,

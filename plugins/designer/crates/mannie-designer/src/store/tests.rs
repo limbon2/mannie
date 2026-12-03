@@ -62,7 +62,7 @@ async fn an_upgrade_and_concurrent_first_opens_keep_one_stable_rectangle() {
         assert_eq!(first.revision, 1);
         assert_eq!(first.elements.len(), 1);
         let first_el = &first.elements[0];
-        assert_eq!(first_el.hue, 0);
+        assert_eq!(first_el.fill, "#ff0000");
         assert_eq!(
             [first_el.x, first_el.y, first_el.width, first_el.height],
             [64.0, 64.0, 240.0, 160.0]
@@ -74,20 +74,36 @@ async fn an_upgrade_and_concurrent_first_opens_keep_one_stable_rectangle() {
         assert_ne!(first.elements[0].id, second.elements[0].id);
         assert_eq!(
             designer
-                .edit_document(SECOND, &first, &first.elements[0].id, DocumentEdit::Hue(1))
+                .edit_document(
+                    SECOND,
+                    &first,
+                    &first.elements[0].id,
+                    DocumentEdit::Fill("#00ff00".to_owned())
+                )
                 .await,
             Err(DocumentFailure::StaleRevision)
         );
 
         let saved = designer
-            .edit_document(FIRST, &first, &first.elements[0].id, DocumentEdit::Hue(360))
+            .edit_document(
+                FIRST,
+                &first,
+                &first.elements[0].id,
+                DocumentEdit::Fill("#1e90ff".to_owned()),
+            )
             .await
             .unwrap();
         assert_eq!(saved.revision, 2);
         assert_eq!(saved.elements[0].id, first.elements[0].id);
+        assert_eq!(saved.elements[0].fill, "#1e90ff");
         assert_eq!(
             designer
-                .edit_document(FIRST, &first, &first.elements[0].id, DocumentEdit::Hue(230))
+                .edit_document(
+                    FIRST,
+                    &first,
+                    &first.elements[0].id,
+                    DocumentEdit::Fill("#0000ff".to_owned())
+                )
                 .await,
             Err(DocumentFailure::StaleRevision)
         );
@@ -100,7 +116,7 @@ async fn an_upgrade_and_concurrent_first_opens_keep_one_stable_rectangle() {
         };
         let edit = DocumentEdit::Geometry(geometry);
         let moved = designer
-            .edit_document(FIRST, &saved, &saved.elements[0].id, edit)
+            .edit_document(FIRST, &saved, &saved.elements[0].id, edit.clone())
             .await
             .unwrap();
         assert_eq!(moved.elements[0].geometry(), geometry);
@@ -127,7 +143,7 @@ async fn an_upgrade_and_concurrent_first_opens_keep_one_stable_rectangle() {
     };
 
     let (_store, reopened) = open(&path, MODULE);
-    assert_eq!(document.elements[0].hue, 360);
+    assert_eq!(document.elements[0].fill, "#1e90ff");
     assert_eq!(reopened.document(FIRST, 6000).await.unwrap(), document);
 }
 
@@ -163,7 +179,7 @@ async fn failed_writes_roll_back_the_revision_and_reads_never_reseed_initialized
     let element_id = initial.elements[0].id.clone();
     store
         .execute_unlisted(
-            "CREATE TRIGGER refuse_hue BEFORE UPDATE OF hue ON designer_elements
+            "CREATE TRIGGER refuse_fill BEFORE UPDATE OF fill ON designer_elements
             BEGIN SELECT RAISE(ABORT, 'test write failure'); END",
         )
         .await
@@ -171,27 +187,45 @@ async fn failed_writes_roll_back_the_revision_and_reads_never_reseed_initialized
 
     assert_eq!(
         designer
-            .edit_document(FIRST, &initial, &element_id, DocumentEdit::Hue(240))
+            .edit_document(
+                FIRST,
+                &initial,
+                &element_id,
+                DocumentEdit::Fill("#0000ff".to_owned())
+            )
             .await,
         Err(DocumentFailure::StorageFailed)
     );
     assert_eq!(designer.document(FIRST, 2000).await.unwrap(), initial);
 
     store
-        .execute_unlisted("DROP TRIGGER refuse_hue")
+        .execute_unlisted("DROP TRIGGER refuse_fill")
         .await
         .unwrap();
 
     let saved = designer
-        .edit_document(FIRST, &initial, &element_id, DocumentEdit::Hue(240))
+        .edit_document(
+            FIRST,
+            &initial,
+            &element_id,
+            DocumentEdit::Fill("#0000ff".to_owned()),
+        )
         .await
         .unwrap();
-    assert_eq!(saved.elements[0].hue, 240);
+    assert_eq!(saved.elements[0].fill, "#0000ff");
     assert_eq!(saved.revision, 2);
+
+    // A legacy upgraded row with fill = NULL falls back to its saved hue cleanly.
+    store
+        .execute_unlisted("UPDATE designer_elements SET hue = 120, fill = NULL")
+        .await
+        .unwrap();
+    let legacy = designer.document(FIRST, 2500).await.unwrap();
+    assert_eq!(legacy.elements[0].fill, "#00ff00");
 
     // An initialized document whose elements were removed stays empty and never reseeds (ADR-0002).
     let emptied = designer
-        .delete_elements(FIRST, &saved, std::slice::from_ref(&element_id))
+        .delete_elements(FIRST, &legacy, std::slice::from_ref(&element_id))
         .await
         .unwrap();
     assert_eq!(emptied.revision, 3);
@@ -222,7 +256,7 @@ async fn creates_orders_restores_and_erases_multiple_elements_within_the_scene_l
             width: 120.0,
             height: 90.0,
             rotation: 15.0,
-            hue: 180,
+            fill: "#00ffff".to_owned(),
         };
         let with_two = designer
             .create_element(FIRST, &first, added.clone(), None, 2000)
@@ -238,6 +272,7 @@ async fn creates_orders_restores_and_erases_multiple_elements_within_the_scene_l
             y: 10.0,
             width: 50.0,
             height: 50.0,
+            fill: "#123456".to_owned(),
             ..DocumentElement::seed()
         };
         let with_three = designer
@@ -312,7 +347,7 @@ fn a_document_rectangles_edges_and_fill_stay_within_the_limits() {
     element.y = 32767.0;
     element.width = 65536.0;
     element.height = 1.0;
-    element.hue = 360;
+    element.fill = "#0a1b2c".to_owned();
     assert!(element.valid());
 
     for invalid in [
@@ -341,7 +376,19 @@ fn a_document_rectangles_edges_and_fill_stay_within_the_limits() {
             ..element.clone()
         },
         DocumentElement {
-            hue: 361,
+            fill: "#FF0000".to_owned(),
+            ..element.clone()
+        },
+        DocumentElement {
+            fill: "ff0000".to_owned(),
+            ..element.clone()
+        },
+        DocumentElement {
+            fill: "#fff".to_owned(),
+            ..element.clone()
+        },
+        DocumentElement {
+            fill: "#12345g".to_owned(),
             ..element.clone()
         },
         DocumentElement {

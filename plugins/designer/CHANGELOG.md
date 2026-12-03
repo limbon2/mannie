@@ -25,3 +25,4 @@ Each change to the plugin adds one line under Unreleased, below its kind of chan
 - Adds Delete, Backspace and a toolbar Delete action that erases selected elements with single-step undo to their original stacking position and keeps saved empty documents empty.
 - Adds Duplicate via toolbar button and Ctrl+D to create an independent selected copy at a visible offset with a new ID and single-step undo.
 - Adds Bring forward, Send backward, Bring to front and Send to back layer-order controls and Ctrl+]/[ / Ctrl+Shift+]/[ shortcuts that update rendering, hit testing and the Layers list with single-step undo.
+- Replaces the hue slider and its catalog text with a per-element sRGB hex Fill control (color picker, validated hex input and swatches) persisted via Migration 4.

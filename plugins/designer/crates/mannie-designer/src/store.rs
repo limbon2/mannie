@@ -9,7 +9,9 @@ use mannie_plugin_sdk::services::store::{
     StoreModule, WriteBatch,
 };
 
-use crate::document::{DocumentEdit, DocumentElement, DocumentFailure, DocumentSnapshot};
+use crate::document::{
+    DocumentEdit, DocumentElement, DocumentFailure, DocumentSnapshot, hue_to_fill,
+};
 
 /// The prefix of the plugin's tables, which names its module of the store.
 pub(crate) const PREFIX: &str = "designer";
@@ -54,6 +56,12 @@ const MIGRATIONS: &[Migration] = &[
         "ALTER TABLE designer_elements ADD COLUMN rotation REAL NOT NULL DEFAULT 0
             CHECK (rotation >= 0 AND rotation < 360)",
     ),
+    Migration::new(
+        4,
+        "keep the sRGB hex fill color of each canvas element",
+        "ALTER TABLE designer_elements ADD COLUMN fill TEXT
+            CHECK (fill IS NULL OR (length(fill) = 7 AND fill GLOB '#[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'))",
+    ),
 ];
 
 const SELECT_PROJECTS: &str =
@@ -65,15 +73,15 @@ const INSERT_PROJECT: &str =
 // The left join distinguishes a missing project, an unopened document, and an
 // initialized document with zero or more elements in one consistent read.
 const SELECT_DOCUMENT: &str =
-    "SELECT p.document_revision, e.id, e.x, e.y, e.width, e.height, e.hue, e.rotation
+    "SELECT p.document_revision, e.id, e.x, e.y, e.width, e.height, e.hue, e.rotation, e.fill
     FROM designer_projects p LEFT JOIN designer_elements e ON e.project_id = p.id
     WHERE p.id = ?1 ORDER BY e.stacking_position, e.id";
 const ADVANCE_REVISION: &str =
     "UPDATE designer_projects SET document_revision = document_revision + 1
     WHERE id = ?1 AND document_revision = ?2";
 const INSERT_ELEMENT: &str = "INSERT INTO designer_elements
-    (id, project_id, x, y, width, height, hue, rotation, stacking_position, created_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
+    (id, project_id, x, y, width, height, hue, rotation, fill, stacking_position, created_at)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10)";
 const SHIFT_STACKING_UP: &str = "UPDATE designer_elements
     SET stacking_position = stacking_position + 1
     WHERE project_id = ?1 AND stacking_position >= ?2";
@@ -81,7 +89,7 @@ const DELETE_ELEMENT: &str = "DELETE FROM designer_elements WHERE project_id = ?
 const SHIFT_STACKING_DOWN: &str = "UPDATE designer_elements
     SET stacking_position = stacking_position - 1
     WHERE project_id = ?1 AND stacking_position > ?2";
-const SET_HUE: &str = "UPDATE designer_elements SET hue = ?3 WHERE project_id = ?1 AND id = ?2";
+const SET_FILL: &str = "UPDATE designer_elements SET fill = ?3 WHERE project_id = ?1 AND id = ?2";
 const SET_GEOMETRY: &str = "UPDATE designer_elements SET x = ?3, y = ?4, width = ?5, height = ?6
     WHERE project_id = ?1 AND id = ?2";
 const SET_ROTATION: &str =
@@ -101,7 +109,7 @@ pub(crate) const MODULE: StoreModule = StoreModule::new(
         SHIFT_STACKING_UP,
         DELETE_ELEMENT,
         SHIFT_STACKING_DOWN,
-        SET_HUE,
+        SET_FILL,
         SET_GEOMETRY,
         SET_ROTATION,
         SET_STACKING_POSITION,
@@ -150,8 +158,8 @@ fn insert_element_statement(
         .bind(element.y)
         .bind(element.width)
         .bind(element.height)
-        .bind(u32::from(element.hue))
         .bind(rotation)
+        .bind(element.fill.as_str())
         .bind(stacking_position)
         .bind(created_at)
 }
@@ -252,6 +260,12 @@ impl DesignerStore {
 
         let mut elements = Vec::with_capacity(rows.len());
         for row in &rows {
+            let legacy_hue = u16::try_from(row.get::<u32>(6)?)
+                .map_err(|_out_of_range| StoreError::InvalidValue { column: 6 })?;
+            let fill = match row.get::<Option<String>>(8)? {
+                Some(hex) => hex,
+                None => hue_to_fill(legacy_hue),
+            };
             let element = DocumentElement {
                 id: row
                     .get::<Option<String>>(1)?
@@ -260,9 +274,8 @@ impl DesignerStore {
                 y: row.get(3)?,
                 width: row.get(4)?,
                 height: row.get(5)?,
-                hue: u16::try_from(row.get::<u32>(6)?)
-                    .map_err(|_out_of_range| StoreError::InvalidValue { column: 6 })?,
                 rotation: row.get(7)?,
+                fill,
             };
 
             if !element.valid() {
@@ -318,11 +331,11 @@ impl DesignerStore {
             .checked_add(1)
             .ok_or(DocumentFailure::StorageFailed)?;
 
-        let update = match edit {
-            DocumentEdit::Hue(hue) => Statement::new(SET_HUE)
+        let update = match &edit {
+            DocumentEdit::Fill(fill) => Statement::new(SET_FILL)
                 .bind(project_id)
                 .bind(element_id)
-                .bind(u32::from(hue)),
+                .bind(fill.as_str()),
             DocumentEdit::Geometry(geometry) => Statement::new(SET_GEOMETRY)
                 .bind(project_id)
                 .bind(element_id)
@@ -333,7 +346,7 @@ impl DesignerStore {
             DocumentEdit::Rotation(rotation) => Statement::new(SET_ROTATION)
                 .bind(project_id)
                 .bind(element_id)
-                .bind(if rotation == 0.0 { 0.0 } else { rotation }),
+                .bind(if *rotation == 0.0 { 0.0 } else { *rotation }),
         };
         let batch = revision_batch(project_id, confirmed.revision).push(update, Expect::Changes(1));
 

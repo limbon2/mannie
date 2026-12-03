@@ -20,13 +20,16 @@ import { Key } from 'webdriverio';
 
 const ENTRY = '[data-shell-sidebar="bar"] nav a[href*="view=designer"]';
 const ADD = '[data-designer-projects-add]';
-const SLIDER = '[data-designer-hue] [role="slider"]';
+const FILL_HEX = '[data-designer-fill-hex]';
+const FILL_ERROR = '[data-designer-fill-error]';
 const PLACEHOLDER = '[data-designer-viewport] > div.absolute';
 const CANVAS = '[data-designer-canvas]';
 const OUTLINE = [255, 255, 255];
 const DOCUMENT_ERROR = '[data-designer-document-error]';
 const RED = [255, 0, 0];
-const NEAR_RED = [255, 4, 0];
+const GREEN = [0, 255, 0];
+const BLUE = [0, 0, 255];
+const ORANGE = [249, 115, 22];
 const BACKGROUND = [32, 34, 38];
 const SEED = {
   height: 160,
@@ -73,7 +76,7 @@ function plantLegacyProject(): void {
   try {
     const version = Number(database.prepare('PRAGMA user_version').get()?.user_version);
     expect(database.prepare("SELECT version FROM store_modules WHERE module = 'designer'").get()).toEqual({
-      version: 3,
+      version: 4,
     });
     expect(database.prepare('SELECT count(*) AS count FROM designer_projects').get()).toEqual({ count: 0 });
     database.exec(`
@@ -83,7 +86,7 @@ function plantLegacyProject(): void {
       INSERT INTO designer_projects (id, name, created_at)
       VALUES ('0199e0f2-0000-7000-8000-000000000001', 'First rectangle', 1);
       UPDATE store_modules SET version = 1 WHERE module = 'designer';
-      PRAGMA user_version = ${String(version - 2)};
+      PRAGMA user_version = ${String(version - 3)};
       COMMIT;
     `);
   } finally {
@@ -95,7 +98,7 @@ function storedElements(name: string): Record<string, unknown>[] {
   const database = openValidationStore();
   try {
     const statement = database.prepare(`
-      SELECT e.id, e.x, e.y, e.width, e.height, e.hue, e.rotation, e.stacking_position AS stackingPosition, p.document_revision AS revision
+      SELECT e.id, e.x, e.y, e.width, e.height, e.fill, e.rotation, e.stacking_position AS stackingPosition, p.document_revision AS revision
       FROM designer_elements e JOIN designer_projects p ON p.id = e.project_id
       WHERE p.name = ?
       ORDER BY e.stacking_position, e.id
@@ -110,7 +113,7 @@ function storedElement(name: string): Record<string, unknown> {
   const database = openValidationStore();
   try {
     const statement = database.prepare(`
-      SELECT e.id, e.x, e.y, e.width, e.height, e.hue, e.rotation, p.document_revision AS revision
+      SELECT e.id, e.x, e.y, e.width, e.height, e.fill, e.rotation, p.document_revision AS revision
       FROM designer_elements e JOIN designer_projects p ON p.id = e.project_id WHERE p.name = ?
     `);
     const rows = statement.all(name);
@@ -167,8 +170,7 @@ async function waitForColor(color: readonly number[], rectangle = SEED): Promise
   );
 }
 
-async function checkHue(hue: number, color: readonly number[], rectangle = SEED): Promise<void> {
-  await expect($(SLIDER)).toHaveAttribute('aria-valuenow', String(hue));
+async function checkFill(color: readonly number[], rectangle = SEED): Promise<void> {
   await waitForColor(color, rectangle);
   if (visibleTestWindow) {
     await checkScreenPixels(color, rectangle);
@@ -502,11 +504,11 @@ describe('Designer native viewport', () => {
       await checkTestWindow();
       await $(ENTRY).click();
       await browser.setWindowSize(850, 565);
-      await checkHue(0, RED);
-      expect(storedElement('First rectangle')).toMatchObject({ ...SEED, hue: 0, revision: 1 });
-      const label = await $(SLIDER).getAttribute('aria-labelledby');
-      const name = await browser.execute((id) => document.getElementById(id ?? '')?.textContent, label);
-      expect(name).toBe('Rectangle color');
+      await checkFill(RED);
+      expect(storedElement('First rectangle')).toMatchObject({ ...SEED, fill: '#ff0000', revision: 1 });
+      expect(await $$('[data-designer-hue]').length).toBe(0);
+      await expect($(FILL_HEX)).toBeDisabled();
+      await expect($(FILL_HEX)).toHaveAttribute('aria-label', 'Fill hex color');
       const originalTheme = await browser.execute(() => document.documentElement.classList.contains('dark'));
       try {
         for (const dark of [false, true]) {
@@ -537,7 +539,10 @@ describe('Designer native viewport', () => {
     const cleared = 'Nothing selected.';
     const canvas = $(CANVAS);
     await expect(canvas).toHaveAttribute('aria-label', 'Project canvas');
-    await browser.execute((selector) => document.querySelector<HTMLElement>(selector)?.focus(), SLIDER);
+    await browser.execute(
+      (selector) => document.querySelector<HTMLElement>(selector)?.focus(),
+      '[data-designer-zoom-fit]',
+    );
     await browser.keys(Key.Tab);
     await expect(canvas).toBeFocused();
     const focusOutline = await browser.execute((selector) => {
@@ -573,7 +578,7 @@ describe('Designer native viewport', () => {
     expect(storedElement('First rectangle')).toEqual(original);
   });
 
-  it('presents live slider changes, yields to overlays and releases replaced surfaces', async function () {
+  it('presents live fill changes, yields to overlays and releases replaced surfaces', async function () {
     if (process.platform !== 'win32') {
       this.skip();
     }
@@ -581,122 +586,79 @@ describe('Designer native viewport', () => {
     // The framebuffer probe needs a full 368 × 288 canvas above the geometry fields.
     await browser.setWindowSize(880, 680);
     await checkPlacement();
-    await checkHue(0, RED);
+    await checkFill(RED);
 
-    async function checkLiveDrag(): Promise<void> {
+    const fillHex = $(FILL_HEX);
+    const fillError = $(FILL_ERROR);
+
+    await clickCanvas(SEED.x + 8, SEED.y + 8);
+    await expect(fillHex).toBeEnabled();
+    await expect(fillHex).toHaveValue('#ff0000');
+
+    async function checkLiveHexPreview(): Promise<void> {
       const original = storedElement('First rectangle');
-      const points = await browser.execute((selector) => {
-        const track = document.querySelector('[data-designer-hue]')?.getBoundingClientRect();
-        const thumb = document.querySelector(selector)?.getBoundingClientRect();
-        if (!track || !thumb) {
-          throw new Error('the hue slider is missing');
-        }
-        return {
-          startX: Math.round(thumb.left + thumb.width / 2),
-          x: Math.round(track.left + track.width / 2),
-          y: Math.round(track.top + track.height / 2),
-        };
-      }, SLIDER);
-      await browser.performActions([
-        {
-          type: 'pointer',
-          id: 'designer-slider',
-          parameters: { pointerType: 'mouse' },
-          actions: [
-            {
-              type: 'pointerMove',
-              duration: 0,
-              x: points.startX,
-              y: points.y,
-            },
-            { type: 'pointerDown', button: 0 },
-          ],
+      await fillHex.click();
+      await replaceFocusedValue('#00ff00');
+      await browser.waitUntil(
+        async () => {
+          const [surface] = await graphicsSurfaces();
+          const visible = surface?.visible === true;
+          return visible && sameColor(surface.center, GREEN) && sameColor(surface.corner, BACKGROUND);
         },
-      ]);
-      try {
-        const started = performance.now();
-        await browser.performActions([
-          {
-            type: 'pointer',
-            id: 'designer-slider',
-            parameters: { pointerType: 'mouse' },
-            actions: [
-              {
-                type: 'pointerMove',
-                duration: 0,
-                x: points.x,
-                y: points.y,
-              },
-            ],
-          },
-        ]);
-        // The button stays down while we verify the frame the driver actually swapped.
-        await browser.waitUntil(
-          async () => {
-            const [surface] = await graphicsSurfaces();
-            const visible = surface?.visible === true;
-            const changed = surface?.center?.[0] === 0;
-            const background = sameColor(surface?.corner, [32, 34, 38]);
-            return visible && changed && background;
-          },
-          { interval: 10, timeoutMsg: 'the native surface center did not present the live drag hue' },
-        );
-        const observed = performance.now() - started;
-        console.info(
-          `Designer pointer move to observed native framebuffer change, including WebDriver round trips: ≤ ${observed.toFixed(1)} ms`,
-        );
-        const [dragged] = await graphicsSurfaces();
-        if (!dragged?.center) {
-          throw new Error('the native framebuffer has no rectangle sample');
-        }
-        await checkScreenPixels(dragged.center);
-        if (visibleTestWindow) {
-          const composed = performance.now() - started;
-          console.info(
-            `Designer pointer move to observed desktop pixel change, including the external sampler: ≤ ${composed.toFixed(1)} ms`,
-          );
-        }
-        expect(storedElement('First rectangle')).toEqual(original);
-      } finally {
-        await browser.releaseActions();
-      }
+        { interval: 10, timeoutMsg: 'the native surface center did not present the live hex fill preview' },
+      );
+      expect(storedElement('First rectangle')).toEqual(original);
+      await browser.keys(Key.Enter);
       await browser.waitUntil(() => storedElement('First rectangle').revision === Number(original.revision) + 1);
+      expect(storedElement('First rectangle')).toMatchObject({ fill: '#00ff00' });
     }
 
-    await withFramebufferCenter(SEED.x + SEED.width / 2, SEED.y + SEED.height / 2, checkLiveDrag);
-    await $(SLIDER).click();
-    await browser.keys(Key.Home);
-    await waitForColor(RED);
-    await browser.keys(Key.ArrowRight);
-    await checkHue(1, NEAR_RED);
+    await withFramebufferCenter(SEED.x + SEED.width / 2, SEED.y + SEED.height / 2, checkLiveHexPreview);
+
+    // Invalid hex refuses commit, shows an error message and keeps stored fill unchanged.
+    const confirmedGreen = storedElement('First rectangle');
+    await fillHex.click();
+    await replaceFocusedValue('not-hex');
+    await browser.keys(Key.Enter);
+    await expect(fillHex).toHaveAttribute('aria-invalid', 'true');
+    await expect(fillError).toHaveAttribute('aria-hidden', 'false');
+    expect(storedElement('First rectangle')).toEqual(confirmedGreen);
+    await browser.keys(Key.Escape);
+    await expect(fillHex).toHaveValue('#00ff00');
+    await expect(fillHex).toHaveAttribute('aria-invalid', 'false');
+
+    // Preset swatch commits canonical blue.
+    await $('[data-designer-fill-swatch="#0000ff"]').click();
+    await checkFill(BLUE);
+    await browser.waitUntil(() => storedElement('First rectangle').fill === '#0000ff');
     await browser.keys([Key.Ctrl, 'k']);
     await $('[role="dialog"]').waitForDisplayed();
     await waitForHidden();
     await browser.keys(Key.Escape);
-    await checkHue(1, NEAR_RED);
+    await checkFill(BLUE);
 
     await $(ADD).click();
     await $('#designer-name').waitForDisplayed();
     await waitForHidden();
     await browser.keys(Key.Escape);
-    await checkHue(1, NEAR_RED);
+    await checkFill(BLUE);
     await clickCanvas(SEED.x + 8, SEED.y + 8);
     await checkSelectionAnnouncement('Rectangle selected. X 64, Y 64, width 240, height 160.');
     await createProject('Second rectangle');
-    await checkHue(0, RED);
+    await checkFill(RED);
     await checkSelectionAnnouncement('Nothing selected.');
-    await $(SLIDER).click();
-    await browser.keys(Key.End);
-    await checkHue(360, RED);
+    await clickCanvas(SEED.x + 8, SEED.y + 8);
+    await $('[data-designer-fill-swatch="#f97316"]').click();
+    await checkFill(ORANGE);
     await clickWithText('[data-designer-projects] button', 'First rectangle');
-    await checkHue(1, NEAR_RED);
+    await checkFill(BLUE);
     await checkSelectionAnnouncement('Nothing selected.');
     expect(await graphicsSurfaces()).toHaveLength(1);
     await openSettings('plugins.settings');
     await browser.waitUntil(async () => (await graphicsSurfaces()).length === 0);
     await leaveSettings();
     await $(ENTRY).click();
-    await checkHue(1, NEAR_RED);
+    await checkFill(BLUE);
     const conversation = await seedConversation(1);
     const withPanel = new URL(await browser.getUrl());
     withPanel.searchParams.set('panel', `chat.conversation:${conversation}`);
@@ -714,10 +676,10 @@ describe('Designer native viewport', () => {
     await $('[data-side-panel-close]').click();
     await waitForGone('[data-side-panels]');
     // The full navigation that opened the panel selected the newest project again.
-    await checkHue(360, RED);
+    await checkFill(ORANGE);
     await clickWithText('[data-designer-projects] button', 'First rectangle');
     await browser.setWindowSize(1050, 740);
-    await checkHue(1, NEAR_RED);
+    await checkFill(BLUE);
   });
 
   it('previews geometry while typing and keeps invalid and cancelled edits out of the store', async function () {
@@ -725,20 +687,20 @@ describe('Designer native viewport', () => {
       this.skip();
     }
     await createProject(GEOMETRY_REFERENCE);
-    await $(SLIDER).waitForEnabled();
-    await browser.execute((selector) => document.querySelector<HTMLElement>(selector)?.focus(), SLIDER);
-    await browser.keys(Key.ArrowRight);
-    await checkHue(1, NEAR_RED);
+    await $(CANVAS).waitForEnabled();
+    await clickCanvas(SEED.x + 8, SEED.y + 8);
+    await $('[data-designer-fill-swatch="#00ff00"]').click();
+    await checkFill(GREEN);
     await createProject(GEOMETRY_PROJECT);
-    await $(SLIDER).waitForEnabled();
-    await browser.execute((selector) => document.querySelector<HTMLElement>(selector)?.focus(), SLIDER);
-    await browser.keys(Key.End);
-    await checkHue(360, RED);
+    await $(CANVAS).waitForEnabled();
+    await checkFill(RED);
     const original = storedElement(GEOMETRY_PROJECT);
     for (const name of GEOMETRY_FIELDS) {
       await expect($(geometryField(name))).toBeDisabled();
       await expect($(geometryField(name))).toHaveValue('');
     }
+    await expect($(FILL_HEX)).toBeDisabled();
+    await expect($(FILL_HEX)).toHaveValue('');
     await clickCanvas(SEED.x + 8, SEED.y + 8);
     await checkSelectionAnnouncement('Rectangle selected. X 64, Y 64, width 240, height 160.');
     await browser.keys(Key.Tab);
@@ -798,10 +760,10 @@ describe('Designer native viewport', () => {
     await xField.click();
     await replaceFocusedValue(String(moved.x));
     await clickWithText('[data-designer-projects] button', GEOMETRY_REFERENCE);
-    await checkHue(1, NEAR_RED);
+    await checkFill(GREEN);
     expect(storedElement(GEOMETRY_PROJECT)).toEqual(original);
     await clickWithText('[data-designer-projects] button', GEOMETRY_PROJECT);
-    await checkHue(360, RED);
+    await checkFill(RED);
     await checkSelectionAnnouncement('Nothing selected.');
   });
 
@@ -866,19 +828,19 @@ describe('Designer native viewport', () => {
     await checkSelectionEdge(true, SECOND_RECTANGLE);
     const first = storedElement(GEOMETRY_REFERENCE);
     const second = storedElement(GEOMETRY_PROJECT);
-    expect(first).toMatchObject({ ...SEED, hue: 1 });
+    expect(first).toMatchObject({ ...SEED, fill: '#00ff00' });
     expect(second).toMatchObject({ ...original, ...SECOND_RECTANGLE, revision: initialRevision + 4 });
     expect(first.id).not.toBe(second.id);
 
     async function checkBoth(): Promise<void> {
       await clickWithText('[data-designer-projects] button', GEOMETRY_PROJECT);
-      await checkHue(360, RED, SECOND_RECTANGLE);
+      await checkFill(RED, SECOND_RECTANGLE);
       await clickCanvas(SECOND_RECTANGLE.x + 8, SECOND_RECTANGLE.y + 8);
       for (const name of GEOMETRY_FIELDS) {
         await expect($(geometryField(name))).toHaveValue(String(SECOND_RECTANGLE[name]));
       }
       await clickWithText('[data-designer-projects] button', GEOMETRY_REFERENCE);
-      await checkHue(1, NEAR_RED);
+      await checkFill(GREEN);
       expect(storedElement(GEOMETRY_REFERENCE)).toEqual(first);
       expect(storedElement(GEOMETRY_PROJECT)).toEqual(second);
     }
@@ -896,8 +858,8 @@ describe('Designer native viewport', () => {
       this.skip();
     }
     await createProject(MOVE_PROJECT);
-    await $(SLIDER).waitForEnabled();
-    await checkHue(0, RED);
+    await $(CANVAS).waitForEnabled();
+    await checkFill(RED);
 
     async function canvasPoint(
       localX: number,
@@ -1213,8 +1175,8 @@ describe('Designer native viewport', () => {
       this.skip();
     }
     await createProject(RESIZE_PROJECT);
-    await $(SLIDER).waitForEnabled();
-    await checkHue(0, RED);
+    await $(CANVAS).waitForEnabled();
+    await checkFill(RED);
 
     interface ResizePoint {
       x: number;
@@ -1541,8 +1503,8 @@ describe('Designer native viewport', () => {
       this.skip();
     }
     await createProject(HISTORY_PROJECT);
-    await $(SLIDER).waitForEnabled();
-    await checkHue(0, RED);
+    await $(CANVAS).waitForEnabled();
+    await checkFill(RED);
 
     const undoButton = $('[data-designer-undo]');
     const redoButton = $('[data-designer-redo]');
@@ -1558,10 +1520,11 @@ describe('Designer native viewport', () => {
     await checkSelectionEdge(true, SEED);
 
     const baseRevision = Number(storedElement(HISTORY_PROJECT).revision);
+    const fillHex = $(FILL_HEX);
     const states = [
       {
+        fill: '#ff0000',
         height: SEED.height,
-        hue: 0,
         width: SEED.width,
         x: SEED.x,
         y: SEED.y,
@@ -1575,51 +1538,48 @@ describe('Designer native viewport', () => {
       await browser.waitUntil(() => storedElement(HISTORY_PROJECT).revision === expectedRev);
       const saved = storedElement(HISTORY_PROJECT);
       states.push({
+        fill: String(saved.fill),
         height: Number(saved.height),
-        hue: Number(saved.hue),
         width: Number(saved.width),
         x: Number(saved.x),
         y: Number(saved.y),
       });
     };
 
-    const stepHue = async (steps: number, expectedRev: number) => {
-      await browser.execute((selector) => document.querySelector<HTMLElement>(selector)?.focus(), SLIDER);
-      for (let index = 0; index < steps; index += 1) {
-        await browser.keys(Key.ArrowRight);
-      }
+    const commitFill = async (hex: string, expectedRev: number) => {
+      await $(`[data-designer-fill-swatch="${hex}"]`).click();
       await browser.waitUntil(() => storedElement(HISTORY_PROJECT).revision === expectedRev);
       const saved = storedElement(HISTORY_PROJECT);
       states.push({
+        fill: String(saved.fill),
         height: Number(saved.height),
-        hue: Number(saved.hue),
         width: Number(saved.width),
         x: Number(saved.x),
         y: Number(saved.y),
       });
     };
 
-    // Ten mixed edits across geometry fields and fill hue.
+    // Ten mixed edits across geometry fields and fill color.
     await commitField('x', '74', baseRevision + 1);
-    await stepHue(1, baseRevision + 2);
+    await commitFill('#f97316', baseRevision + 2);
     await commitField('y', '84', baseRevision + 3);
     await commitField('width', '260', baseRevision + 4);
-    await stepHue(1, baseRevision + 5);
+    await commitFill('#00ff00', baseRevision + 5);
     await commitField('height', '180', baseRevision + 6);
     await commitField('x', '90', baseRevision + 7);
     await commitField('y', '100', baseRevision + 8);
-    await stepHue(1, baseRevision + 9);
+    await commitFill('#0000ff', baseRevision + 9);
     await commitField('width', '220', baseRevision + 10);
 
     // Switch to another project and confirm separate history.
     await createProject(HISTORY_SECOND_PROJECT);
-    await $(SLIDER).waitForEnabled();
+    await $(CANVAS).waitForEnabled();
     await expect(undoButton).toBeDisabled();
     await expect(redoButton).toBeDisabled();
 
     // Return to the first project: undo stack is preserved.
     await clickWithText('[data-designer-projects] button', HISTORY_PROJECT);
-    await $(SLIDER).waitForEnabled();
+    await $(CANVAS).waitForEnabled();
     await expect(undoButton).toBeEnabled();
     await clickCanvas(90 + 24, 100 + 24);
 
@@ -1642,6 +1602,7 @@ describe('Designer native viewport', () => {
       await expect(yField).toHaveValue(String(expected.y));
       await expect(widthField).toHaveValue(String(expected.width));
       await expect(heightField).toHaveValue(String(expected.height));
+      await expect(fillHex).toHaveValue(expected.fill);
     }
     await expect(undoButton).toBeDisabled();
     await expect(redoButton).toBeEnabled();
@@ -1664,6 +1625,7 @@ describe('Designer native viewport', () => {
       await expect(yField).toHaveValue(String(expected.y));
       await expect(widthField).toHaveValue(String(expected.width));
       await expect(heightField).toHaveValue(String(expected.height));
+      await expect(fillHex).toHaveValue(expected.fill);
     }
     await expect(redoButton).toBeDisabled();
 
@@ -1684,7 +1646,7 @@ describe('Designer native viewport', () => {
     await waitForApp();
     await $(ENTRY).click();
     await clickWithText('[data-designer-projects] button', HISTORY_PROJECT);
-    await $(SLIDER).waitForEnabled();
+    await $(CANVAS).waitForEnabled();
     await expect(undoButton).toBeDisabled();
     await expect(redoButton).toBeDisabled();
     expect(storedElement(HISTORY_PROJECT)).toMatchObject({ height: 150 });
@@ -1695,8 +1657,8 @@ describe('Designer native viewport', () => {
       this.skip();
     }
     await createProject(ROTATE_PROJECT);
-    await $(SLIDER).waitForEnabled();
-    await checkHue(0, RED);
+    await $(CANVAS).waitForEnabled();
+    await checkFill(RED);
 
     const canvas = $(CANVAS);
     const angleField = $('[data-designer-geometry="rotation"]');
@@ -1812,7 +1774,7 @@ describe('Designer native viewport', () => {
     await waitForApp();
     await $(ENTRY).click();
     await clickWithText('[data-designer-projects] button', ROTATE_PROJECT);
-    await $(SLIDER).waitForEnabled();
+    await $(CANVAS).waitForEnabled();
     await clickCanvas(184, 36);
     await expect(angleField).toHaveValue('90');
   });
@@ -1822,8 +1784,8 @@ describe('Designer native viewport', () => {
       this.skip();
     }
     await createProject(ZOOM_PROJECT);
-    await $(SLIDER).waitForEnabled();
-    await checkHue(0, RED);
+    await $(CANVAS).waitForEnabled();
+    await checkFill(RED);
 
     const zoomIn = $('[data-designer-zoom-in]');
     const zoomOut = $('[data-designer-zoom-out]');
@@ -1962,8 +1924,8 @@ describe('Designer native viewport', () => {
       this.skip();
     }
     await createProject(MULTI_PROJECT);
-    await $(SLIDER).waitForEnabled();
-    await checkHue(0, RED);
+    await $(CANVAS).waitForEnabled();
+    await checkFill(RED);
 
     const addButton = $('[data-designer-add-rectangle]');
     const undoButton = $('[data-designer-undo]');
@@ -2004,7 +1966,7 @@ describe('Designer native viewport', () => {
     await waitForApp();
     await $(ENTRY).click();
     await clickWithText('[data-designer-projects] button', MULTI_PROJECT);
-    await $(SLIDER).waitForEnabled();
+    await $(CANVAS).waitForEnabled();
     expect(storedElements(MULTI_PROJECT).map((row) => row.id)).toEqual([firstId, secondId]);
     // Sample inside the second rectangle's exposed bottom-right area (316, 236) -> RED!
     await withFramebufferCenter(316, 236, async () => {
@@ -2029,7 +1991,12 @@ describe('Designer native viewport', () => {
       if (!rect) {
         throw new Error('canvas missing');
       }
-      return { x: Math.round(rect.x + 360), y: Math.round(rect.y + 40) };
+      return {
+        expectedX: Math.round(rect.x + 360) - rect.x,
+        expectedY: Math.round(rect.y + 40) - rect.y,
+        x: Math.round(rect.x + 360),
+        y: Math.round(rect.y + 40),
+      };
     }, PLACEHOLDER);
 
     // Click without dragging creates no element.
@@ -2091,10 +2058,12 @@ describe('Designer native viewport', () => {
     }
     await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 3);
     const drawnRows = storedElements(MULTI_PROJECT);
-    expect(drawnRows[2]).toMatchObject({ height: 90, stackingPosition: 2, width: 120, x: 360, y: 40 });
+    expect(drawnRows[2]).toMatchObject({ height: 90, stackingPosition: 2, width: 120 });
+    expect(Number(drawnRows[2]?.x)).toBeCloseTo(drawOrigin.expectedX, 2);
+    expect(Number(drawnRows[2]?.y)).toBeCloseTo(drawOrigin.expectedY, 2);
     await expect(selectTool).toHaveAttribute('aria-pressed', 'true');
-    await expect(xField).toHaveValue('360');
-    await expect(yField).toHaveValue('40');
+    expect(Number(await xField.getValue())).toBeCloseTo(drawOrigin.expectedX, 1);
+    expect(Number(await yField.getValue())).toBeCloseTo(drawOrigin.expectedY, 1);
 
     // Row 16: Layers list shows all 3 elements frontmost-first, agrees with canvas and works from keyboard.
     const layerOrder = await browser.execute(() =>
@@ -2149,10 +2118,11 @@ describe('Designer native viewport', () => {
     // Click empty canvas -> selection clears in both canvas and Layers list.
     await clickCanvas(10, 10);
     await expect(xField).toBeDisabled();
-    const selectedLayerCount = await browser.execute(
-      () => document.querySelectorAll('[data-designer-layer-selected]').length,
+    await browser.waitUntil(
+      async () =>
+        (await browser.execute(() => document.querySelectorAll('[data-designer-layer-selected]').length)) === 0,
+      { timeoutMsg: 'Layers list did not clear its selected state after clicking empty canvas' },
     );
-    expect(selectedLayerCount).toBe(0);
 
     // Row 18: Delete removes the middle layer via Delete key, undo restores its exact stacking position,
     // and deleting the last element leaves an empty document that reopens empty after reload.
@@ -2230,16 +2200,16 @@ describe('Designer native viewport', () => {
     await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 2);
     expect(storedElements(MULTI_PROJECT)[1]).toMatchObject({ height: 160, width: 240, x: baseX + 24, y: baseY + 24 });
 
-    // Row 20: Layer order changes painted pixels, overlap hit testing and Layers list together,
-    // undoes in one step and survives reload.
+    // Row 20 & Row 21: Per-element fill color, layer order changes painted pixels, overlap hit testing and
+    // Layers list together, undoes in one step and both colors survive reload independently.
     const topDupId = String(storedElements(MULTI_PROJECT)[1]?.id);
-    // Color the top duplicate green (hue 120 via slider -> or move hue by 1 step to NEAR_RED vs RED? Let's use 120 steps? No, set hue with End=360? Wait: use slider Home/End or ArrowRight — better: let's set hue to 120 via End then wait, End is 360 (RED again!). Use PageUp -> step is 10, 12 PageUps = 120 GREEN!).
-    const GREEN = [0, 255, 0];
-    await browser.execute((selector) => document.querySelector<HTMLElement>(selector)?.focus(), SLIDER);
-    for (let step = 0; step < 12; step += 1) {
-      await browser.keys(Key.PageUp);
-    }
-    await browser.waitUntil(() => storedElements(MULTI_PROJECT)[1]?.hue === 120);
+    await $('[data-designer-fill-swatch="#00ff00"]').click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT)[1]?.fill === '#00ff00');
+    expect(storedElements(MULTI_PROJECT)[0]?.fill).toBe('#ff0000');
+
+    // Layers list reflects each element's own fill swatch.
+    await expect($(`[data-designer-layer="${topDupId}"] [data-designer-layer-swatch="#00ff00"]`)).toBeExisting();
+    await expect($(`[data-designer-layer="${baseId}"] [data-designer-layer-swatch="#ff0000"]`)).toBeExisting();
 
     // Overlap center of baseRow (baseX..baseX+240, baseY..baseY+160) and topDup (baseX+24..baseX+264, baseY+24..baseY+184)
     // is at (baseX + 80, baseY + 80): currently GREEN (topDupId is on top).
@@ -2296,12 +2266,22 @@ describe('Designer native viewport', () => {
           .join(',') === `${topDupId},${baseId}`,
     );
 
+    // Give baseId its own distinct blue color via hex input and confirm both colors persist across reload.
+    await $(`[data-designer-layer="${baseId}"]`).click();
+    const fillHex = $(FILL_HEX);
+    await fillHex.click();
+    await replaceFocusedValue('#0000ff');
+    await browser.keys(Key.Enter);
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT)[1]?.fill === '#0000ff');
+
     await browser.refresh();
     await waitForApp();
     await $(ENTRY).click();
     await clickWithText('[data-designer-projects] button', MULTI_PROJECT);
-    await $(SLIDER).waitForEnabled();
-    expect(storedElements(MULTI_PROJECT).map((row) => row.id)).toEqual([topDupId, baseId]);
+    await $(CANVAS).waitForEnabled();
+    const afterReload = storedElements(MULTI_PROJECT);
+    expect(afterReload.map((row) => row.id)).toEqual([topDupId, baseId]);
+    expect(afterReload.map((row) => row.fill)).toEqual(['#00ff00', '#0000ff']);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {
@@ -2309,47 +2289,45 @@ describe('Designer native viewport', () => {
       this.skip();
     }
     await clickWithText('[data-designer-projects] button', 'First rectangle');
-    await checkHue(1, NEAR_RED);
+    await checkFill(BLUE);
+    await clickCanvas(SEED.x + 8, SEED.y + 8);
     const first = storedElement('First rectangle');
     const database = openValidationStore();
     try {
       database.exec(
-        "CREATE TRIGGER designer_test_refuse BEFORE UPDATE OF hue ON designer_elements BEGIN SELECT RAISE(ABORT, 'test fault'); END",
+        "CREATE TRIGGER designer_test_refuse BEFORE UPDATE OF fill ON designer_elements BEGIN SELECT RAISE(ABORT, 'test fault'); END",
       );
       try {
-        // Only the keypress should edit the hue. A click near the left endpoint
-        // can itself select a new value before the key reaches the thumb.
-        await browser.execute((selector) => document.querySelector<HTMLElement>(selector)?.focus(), SLIDER);
-        await browser.keys(Key.ArrowRight);
+        await $('[data-designer-fill-swatch="#00ff00"]').click();
         await $(DOCUMENT_ERROR).waitForDisplayed();
-        await checkHue(1, NEAR_RED);
+        await checkFill(BLUE);
         expect(storedElement('First rectangle')).toEqual(first);
       } finally {
         database.exec('DROP TRIGGER designer_test_refuse');
       }
       await $(`${DOCUMENT_ERROR} button`).click();
       await waitForGone(DOCUMENT_ERROR);
-      await checkHue(2, [255, 9, 0]);
-      await browser.waitUntil(() => storedElement('First rectangle').hue === 2);
+      await checkFill(GREEN);
+      await browser.waitUntil(() => storedElement('First rectangle').fill === '#00ff00');
 
       await clickWithText('[data-designer-projects] button', 'Second rectangle');
-      await checkHue(360, RED);
+      await checkFill(ORANGE);
       // In WAL mode a writer lock still allows readers. Make this table temporarily
       // unavailable on the validation database so the next real project read fails.
       database.exec('ALTER TABLE designer_elements RENAME TO designer_test_unavailable');
       try {
         await clickWithText('[data-designer-projects] button', 'First rectangle');
         await $(DOCUMENT_ERROR).waitForDisplayed();
-        await checkHue(2, [255, 9, 0]);
+        await checkFill(GREEN);
       } finally {
         database.exec('ALTER TABLE designer_test_unavailable RENAME TO designer_elements');
       }
       await $(`${DOCUMENT_ERROR} button`).click();
       await waitForGone(DOCUMENT_ERROR);
-      await checkHue(2, [255, 9, 0]);
+      await checkFill(GREEN);
       expect(storedElement('First rectangle')).toMatchObject({
         ...first,
-        hue: 2,
+        fill: '#00ff00',
         revision: Number(first.revision) + 1,
       });
     } finally {

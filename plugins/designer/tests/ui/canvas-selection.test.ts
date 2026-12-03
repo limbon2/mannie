@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { documentPoint, hitTopElement, nextSelection } from '../../ui/utils/canvas-selection.js';
 
 const element = {
+  fill: '#ff7300',
   height: 40,
-  hue: 27,
   id: 'rect',
   rotation: 0,
   width: 50,
@@ -46,9 +46,9 @@ describe('canvas selection in document coordinates', () => {
 
   it('selects the topmost element across every overlap of three elements including rotated fall-through', () => {
     const wideBounds = { height: 400, width: 600, x: 0, y: 0 };
-    const bottom = { height: 120, hue: 0, id: 'bottom', rotation: 0, width: 120, x: 40, y: 40 };
-    const middle = { height: 120, hue: 120, id: 'middle', rotation: 0, width: 120, x: 80, y: 80 };
-    const top = { height: 120, hue: 240, id: 'top', rotation: 0, width: 120, x: 120, y: 40 };
+    const bottom = { fill: '#ff0000', height: 120, id: 'bottom', rotation: 0, width: 120, x: 40, y: 40 };
+    const middle = { fill: '#00ff00', height: 120, id: 'middle', rotation: 0, width: 120, x: 80, y: 80 };
+    const top = { fill: '#0000ff', height: 120, id: 'top', rotation: 0, width: 120, x: 120, y: 40 };
     const stack = [bottom, middle, top];
 
     // Triple overlap (x in [120..160), y in [80..160)) selects top.
@@ -70,7 +70,7 @@ describe('canvas selection in document coordinates', () => {
     ).toBeNull();
 
     // Rotating the top element exposes an underlying element at the vacated corner.
-    const narrowTop = { height: 40, hue: 240, id: 'top', rotation: 90, width: 120, x: 80, y: 100 };
+    const narrowTop = { fill: '#0000ff', height: 40, id: 'top', rotation: 90, width: 120, x: 80, y: 100 };
     const rotatedStack = [bottom, middle, narrowTop];
     // Original left arm of narrowTop at (90, 120) is vacated after 90-degree rotation, falling through to middle.
     expect(hitTopElement({ x: 90, y: 120 }, wideBounds, rotatedStack, wideBounds)?.id).toBe('middle');

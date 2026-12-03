@@ -1,9 +1,6 @@
 <script lang="ts">
   import * as Alert from '@mannie/plugin-sdk/components/alert';
   import { Button } from '@mannie/plugin-sdk/components/button';
-  import * as Field from '@mannie/plugin-sdk/components/field';
-  import { Slider } from '@mannie/plugin-sdk/components/slider';
-  import { formatCount } from '@mannie/plugin-sdk/format';
   import CopyIcon from '@mannie/plugin-sdk/icons/copy';
   import Maximize2Icon from '@mannie/plugin-sdk/icons/maximize-2';
   import MousePointer2Icon from '@mannie/plugin-sdk/icons/mouse-pointer-2';
@@ -30,6 +27,7 @@
   import { fitShortcutOf, zoomShortcutOf } from '../utils/canvas-view.js';
   import { watchViewport } from '../utils/viewport-placement.js';
 
+  import FillControl from './FillControl.svelte';
   import GeometryFields from './GeometryFields.svelte';
 
   interface Props {
@@ -53,7 +51,6 @@
   let capturedPointerId: number | null = null;
   let spaceUsedForPan = false;
 
-  const formattedHue = $derived(m.designer_hue_degrees({ value: formatCount(viewport.hue) }));
   const sceneReady = $derived(viewport.confirmed !== null && viewport.failure === null);
   const selectionText = $derived.by(() => {
     if (!viewport.hasElements) {
@@ -80,28 +77,8 @@
   });
 
   function followBounds(element: HTMLElement): () => void {
-    // Initial placement can read the selected hue while sending IPC. A hue edit must keep this observer.
+    // Initial placement can read reactive state while sending IPC. Edits must keep this observer.
     return untrack(() => watchViewport(element, (placement) => viewport.place(placement)));
-  }
-
-  // The registry slider forwards props to its group. Its thumb owns keyboard focus and ARIA values.
-  function labelThumb(element: HTMLElement): void {
-    const thumb = element.querySelector('[role="slider"]');
-    if (thumb === null) {
-      return;
-    }
-    thumb.setAttribute('aria-labelledby', labelId);
-    $effect(() => {
-      thumb.ariaValueText = formattedHue;
-    });
-  }
-
-  function changeHue(hue: number): void {
-    viewport.changeHue(hue);
-  }
-
-  function commitHue(hue: number): void {
-    viewport.commitHue(hue);
   }
 
   const nonTextInputTypes = new Set(['button', 'checkbox', 'radio']);
@@ -470,16 +447,16 @@
   onpointercancel={() => viewport.cancelPreview()}
 />
 
-<div class="flex min-h-0 flex-1 flex-col gap-4 p-4" data-designer-project={project.id}>
-  <div class="flex shrink-0 items-center justify-between gap-2">
+<div class="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-4" data-designer-project={project.id}>
+  <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
     <h2 class="min-w-0 truncate text-base font-medium" data-content="">{project.name}</h2>
-    <div class="flex shrink-0 items-center gap-1" data-designer-toolbar="">
+    <div class="flex flex-wrap items-center gap-1" data-designer-toolbar="">
       <Button
         aria-label={m.designer_tool_select()}
         aria-pressed={viewport.tool === 'select'}
         data-designer-tool="select"
         disabled={!viewport.canSelect}
-        size="sm"
+        size="icon-sm"
         title={m.designer_tool_select()}
         variant={viewport.tool === 'select' ? 'secondary' : 'outline'}
         onclick={() => viewport.setTool('select')}
@@ -492,7 +469,7 @@
         aria-pressed={viewport.tool === 'rectangle'}
         data-designer-tool="rectangle"
         disabled={!viewport.canSelect}
-        size="sm"
+        size="icon-sm"
         title={m.designer_tool_rectangle()}
         variant={viewport.tool === 'rectangle' ? 'secondary' : 'outline'}
         onclick={() => viewport.setTool('rectangle')}
@@ -504,21 +481,20 @@
         aria-label={m.designer_add_rectangle()}
         data-designer-add-rectangle=""
         disabled={!viewport.canSelect}
-        size="sm"
+        size="icon-sm"
         title={m.designer_add_rectangle()}
         variant="outline"
         bind:ref={addButtonRef}
         onclick={() => viewport.addRectangle()}
       >
         <SquarePlusIcon class="size-4" />
-        <span>{m.designer_add_rectangle()}</span>
       </Button>
 
       <Button
         aria-label={m.designer_duplicate()}
         data-designer-duplicate=""
         disabled={!viewport.canDuplicate}
-        size="sm"
+        size="icon-sm"
         title={m.designer_duplicate()}
         variant="outline"
         onclick={() => viewport.duplicateSelected()}
@@ -530,7 +506,7 @@
         aria-label={m.designer_delete()}
         data-designer-delete=""
         disabled={!viewport.canDelete}
-        size="sm"
+        size="icon-sm"
         title={m.designer_delete()}
         variant="outline"
         bind:ref={deleteButtonRef}
@@ -543,33 +519,31 @@
         aria-label={m.designer_undo()}
         data-designer-undo=""
         disabled={!viewport.canUndo}
-        size="sm"
+        size="icon-sm"
         title={m.designer_undo()}
         variant="outline"
         onclick={() => viewport.undo()}
       >
         <Undo2Icon class="size-4" />
-        <span>{m.designer_undo()}</span>
       </Button>
 
       <Button
         aria-label={m.designer_redo()}
         data-designer-redo=""
         disabled={!viewport.canRedo}
-        size="sm"
+        size="icon-sm"
         title={m.designer_redo()}
         variant="outline"
         onclick={() => viewport.redo()}
       >
         <Redo2Icon class="size-4" />
-        <span>{m.designer_redo()}</span>
       </Button>
 
       <Button
         aria-label={m.designer_zoom_out()}
         data-designer-zoom-out=""
         disabled={!viewport.canZoomOut}
-        size="sm"
+        size="icon-sm"
         title={m.designer_zoom_out()}
         variant="outline"
         onclick={() => viewport.zoomOut()}
@@ -578,7 +552,7 @@
       </Button>
 
       <Button
-        class="min-w-16 tabular-nums"
+        class="h-8 min-w-12 px-2 text-xs tabular-nums"
         aria-label={m.designer_zoom_reset()}
         data-designer-zoom={String(Math.round(viewport.view.zoom * 100))}
         data-designer-zoom-reset=""
@@ -595,7 +569,7 @@
         aria-label={m.designer_zoom_in()}
         data-designer-zoom-in=""
         disabled={!viewport.canZoomIn}
-        size="sm"
+        size="icon-sm"
         title={m.designer_zoom_in()}
         variant="outline"
         onclick={() => viewport.zoomIn()}
@@ -607,7 +581,7 @@
         aria-label={viewport.hasElements ? m.designer_zoom_fit() : m.designer_zoom_fit_empty()}
         data-designer-zoom-fit=""
         disabled={!viewport.canSelect}
-        size="sm"
+        size="icon-sm"
         title={viewport.hasElements ? m.designer_zoom_fit() : m.designer_zoom_fit_empty()}
         variant="outline"
         onclick={() => viewport.fitDrawing()}
@@ -616,30 +590,6 @@
       </Button>
     </div>
   </div>
-
-  <Field.Field class="max-w-sm shrink-0">
-    <div class="flex items-baseline justify-between gap-4">
-      <Field.Title id={labelId}>{m.designer_rectangle_color()}</Field.Title>
-      <span class="text-sm text-muted-foreground tabular-nums">{formattedHue}</span>
-    </div>
-
-    {#key viewport.sliderGeneration}
-      <div {@attach labelThumb} data-designer-hue-track="">
-        <Slider
-          class="min-h-6"
-          data-designer-hue=""
-          disabled={!viewport.canEditHue}
-          max={360}
-          min={0}
-          step={1}
-          type="single"
-          value={viewport.hue}
-          onValueChange={changeHue}
-          onValueCommit={commitHue}
-        />
-      </div>
-    {/key}
-  </Field.Field>
 
   {#if viewport.documentError !== null}
     <Alert.Root class="max-w-md shrink-0" data-designer-document-error="">
@@ -700,13 +650,15 @@
   </div>
 
   {#if sceneReady}
-    <GeometryFields {viewport} />
+    <div class="flex min-w-0 shrink-0 flex-wrap items-start gap-x-4 gap-y-1">
+      <GeometryFields {viewport} />
+      <FillControl {viewport} />
+    </div>
   {/if}
 
   <div class="sr-only">
     <p id={`${labelId}-instructions`}>
       {m.designer_canvas_instructions()}
-      {m.designer_viewport_scene({ hue: formattedHue })}
     </p>
 
     <p id={`${labelId}-selection`} data-designer-selection="" role="status">{sceneReady ? selectionText : ''}</p>
@@ -746,13 +698,5 @@
 
   [data-designer-viewport] :global([data-designer-canvas][data-designer-cursor='crosshair']) {
     cursor: crosshair;
-  }
-
-  [data-designer-hue-track] :global([data-slot='slider-track']) {
-    background: linear-gradient(to right, red, yellow, lime, cyan, blue, magenta, red);
-  }
-
-  [data-designer-hue-track] :global([data-slot='slider-range']) {
-    background: transparent;
   }
 </style>
