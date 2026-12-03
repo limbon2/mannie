@@ -4,7 +4,7 @@
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Status       | Building                                                                                                                                                                                                                                                                                                                        |
 | Plugin       | `designer`                                                                                                                                                                                                                                                                                                                      |
-| Last updated | 2026-11-20                                                                                                                                                                                                                                                                                                                      |
+| Last updated | 2026-12-03                                                                                                                                                                                                                                                                                                                      |
 | Related      | [Designer ADR-0001](adr/0001-keep-the-projects-of-the-designer-plugin-in-its-own-table.md), [ADR-0035](../../../docs/adr/0035-find-plugins-at-build-time-in-folders-of-their-own.md), [ADR-0045](../../../docs/adr/0045-switch-the-sidebar-between-views-with-an-activity-bar.md), [Plugins](../../../docs/features/plugins.md) |
 
 ## Intent
@@ -39,6 +39,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Canvas controls](canvas-controls.md) orders the controls for a project's elements in features that each ship on their own.
 - [Canvas selection](selection.md) describes how the owner selects the rectangle with the pointer or keyboard.
 - [Geometry fields](geometry-fields.md) move and resize the selected rectangle in document units.
+- [Move](move.md) drags the rectangle on the canvas and nudges the selection with arrow keys.
 
 ## Design
 

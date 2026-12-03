@@ -22,6 +22,10 @@ export class GeometryFields {
     this.#accepted = geometry;
   }
 
+  get accepted(): LayerRect | null {
+    return this.#accepted;
+  }
+
   text(field: GeometryField): string {
     const value = this.#accepted?.[field];
     return this.#drafts[field]?.text ?? (value === undefined ? '' : formatGeometryValue(value));

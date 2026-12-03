@@ -243,6 +243,214 @@ describe('the selected rectangle geometry fields', () => {
   });
 });
 
+describe('moving the rectangle by pointer drag and arrow keys', () => {
+  const fullCanvas = { height: 320, width: 400, x: 10, y: 20 };
+  const fullShown = { bounds: fullCanvas, clip: fullCanvas, scaleFactor: 1, visible: true };
+
+  async function readyFullViewport(): Promise<ProjectViewport> {
+    const session = new ProjectViewport('move');
+    session.place(fullShown);
+    await session.open();
+    ready('current');
+    await vi.waitFor(() => expect(session.canSelect).toBe(true));
+    return session;
+  }
+
+  it('ignores 2 CSS pixel drags, selects on drag start, coalesces previews and commits once on release', async () => {
+    const session = await readyFullViewport();
+
+    // Pressing on the background does not begin a drag.
+    expect(session.beginDrag({ bounds: fullCanvas, client: { x: 15, y: 25 }, pointerId: 1 })).toBe(false);
+
+    // Pressing inside the unselected rectangle selects it; moving 2 CSS pixels moves nothing.
+    expect(session.beginDrag({ bounds: fullCanvas, client: { x: 100, y: 100 }, pointerId: 1 })).toBe(true);
+    session.moveDrag(1, { x: 102, y: 100 });
+    session.moveDrag(1, { x: 102, y: 102 });
+    session.endDrag(1, { x: 102, y: 102 });
+    await vi.waitFor(() => expect(session.selectedId).toBe('rectangle'));
+    expect(core.setViewportGeometry).not.toHaveBeenCalled();
+    expect(core.commitViewportGeometry).not.toHaveBeenCalled();
+    expect(session.consumeSuppressedClick()).toBe(false);
+
+    // Dragging past 3 CSS pixels coalesces pending previews and commits once on release.
+    const pending = Promise.withResolvers<typeof ok>();
+    core.setViewportGeometry.mockReturnValueOnce(pending.promise);
+    expect(session.beginDrag({ bounds: fullCanvas, client: { x: 100, y: 100 }, pointerId: 2 })).toBe(true);
+    session.moveDrag(2, { x: 110, y: 105 });
+    session.moveDrag(2, { x: 130, y: 115 });
+    session.moveDrag(2, { x: 144, y: 124 });
+    expect(session.dragging).toBe(true);
+    expect(session.geometryText('x')).toBe('108');
+    expect(session.geometryText('y')).toBe('88');
+    expect(core.setViewportGeometry).toHaveBeenCalledTimes(1);
+    pending.resolve(ok);
+    await vi.waitFor(() => expect(core.setViewportGeometry).toHaveBeenCalledTimes(2));
+    expect(core.setViewportGeometry).toHaveBeenLastCalledWith(expect.objectContaining({ x: 108, y: 88 }));
+
+    // Releasing far outside the viewport commits once and suppresses the trailing click.
+    session.endDrag(2, { x: 500, y: 400 });
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
+    expect(core.commitViewportGeometry).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'move',
+      lease: 'current',
+      elementId: 'rectangle',
+      revision: 1,
+      x: 464,
+      y: 364,
+      width: 240,
+      height: 160,
+    });
+    expect(session.dragging).toBe(false);
+    expect(session.selectedId).toBe('rectangle');
+    expect(session.consumeSuppressedClick()).toBe(true);
+    expect(session.consumeSuppressedClick()).toBe(false);
+  });
+
+  it('clamps drags past document bounds and restores the start on Escape, lost capture, overlay, resize and project switch', async () => {
+    const session = await readyFullViewport();
+    session.select({ kind: 'select' });
+    await vi.waitFor(() => expect(session.canEditGeometry).toBe(true));
+
+    // Escape cancels the active drag and restores the confirmed position without writing.
+    expect(session.beginDrag({ bounds: fullCanvas, client: { x: 100, y: 100 }, pointerId: 1 })).toBe(true);
+    session.moveDrag(1, { x: 140, y: 130 });
+    await vi.waitFor(() =>
+      expect(core.setViewportGeometry).toHaveBeenLastCalledWith(expect.objectContaining({ x: 104 })),
+    );
+    expect(session.cancelDrag()).toBe(true);
+    await vi.waitFor(() =>
+      expect(core.setViewportGeometry).toHaveBeenLastCalledWith(expect.objectContaining({ x: 64, y: 64 })),
+    );
+    expect(session.geometryText('x')).toBe('64');
+    expect(session.selectedId).toBe('rectangle');
+    expect(session.consumeSuppressedClick()).toBe(true);
+    expect(core.commitViewportGeometry).not.toHaveBeenCalled();
+
+    // Lost pointer capture before release cancels and restores the start.
+    expect(session.beginDrag({ bounds: fullCanvas, client: { x: 100, y: 100 }, pointerId: 2 })).toBe(true);
+    session.moveDrag(2, { x: 150, y: 100 });
+    await vi.waitFor(() =>
+      expect(core.setViewportGeometry).toHaveBeenLastCalledWith(expect.objectContaining({ x: 114 })),
+    );
+    expect(session.cancelDrag(2)).toBe(true);
+    session.endDrag(2, { x: 150, y: 100 });
+    await vi.waitFor(() =>
+      expect(core.setViewportGeometry).toHaveBeenLastCalledWith(expect.objectContaining({ x: 64 })),
+    );
+    expect(core.commitViewportGeometry).not.toHaveBeenCalled();
+
+    // Covering overlay cancels the drag and restores confirmed geometry.
+    expect(session.beginDrag({ bounds: fullCanvas, client: { x: 100, y: 100 }, pointerId: 3 })).toBe(true);
+    session.moveDrag(3, { x: 160, y: 100 });
+    const hidden = { ...fullShown, visible: false };
+    session.place(hidden);
+    expect(session.dragActive).toBe(false);
+    expect(session.geometryText('x')).toBe('64');
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenCalledWith(expect.objectContaining({ placement: hidden })),
+    );
+    session.place(fullShown);
+    await vi.waitFor(() => expect(session.canEditGeometry).toBe(true));
+
+    // Resizing cancels an active drag.
+    expect(session.beginDrag({ bounds: fullCanvas, client: { x: 100, y: 100 }, pointerId: 4 })).toBe(true);
+    session.moveDrag(4, { x: 160, y: 100 });
+    const resized = { ...fullCanvas, width: 420 };
+    session.place({ ...fullShown, bounds: resized, clip: resized });
+    await vi.waitFor(() =>
+      expect(core.setViewportGeometry).toHaveBeenLastCalledWith(expect.objectContaining({ x: 64 })),
+    );
+    expect(session.dragActive).toBe(false);
+    expect(core.commitViewportGeometry).not.toHaveBeenCalled();
+
+    // Clamping past document bounds keeps both edges inside [-32768, 32768].
+    expect(session.beginDrag({ bounds: resized, client: { x: 100, y: 100 }, pointerId: 5 })).toBe(true);
+    session.moveDrag(5, { x: 100 + 40_000, y: 100 - 40_000 });
+    session.endDrag(5, { x: 100 + 40_000, y: 100 - 40_000 });
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
+    expect(core.commitViewportGeometry).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ x: 32_768 - 240, y: -32_768 }),
+    );
+
+    // Switching projects mid-drag discards the draft without writing or leaking into the next project.
+    const late = Promise.withResolvers<typeof ok>();
+    const other = new ProjectViewport('other');
+    other.place(fullShown);
+    await other.open();
+    ready('replacement', 1);
+    await vi.waitFor(() => expect(other.canSelect).toBe(true));
+    other.select({ kind: 'select' });
+    await vi.waitFor(() => expect(other.canEditGeometry).toBe(true));
+    core.setViewportGeometry.mockReturnValueOnce(late.promise);
+    expect(other.beginDrag({ bounds: fullCanvas, client: { x: 100, y: 100 }, pointerId: 6 })).toBe(true);
+    other.moveDrag(6, { x: 140, y: 120 });
+    other.dispose();
+    const third = new ProjectViewport('third');
+    third.place(fullShown);
+    await third.open();
+    ready('third-lease', 2);
+    await vi.waitFor(() => expect(third.canSelect).toBe(true));
+    late.resolve(ok);
+    expect(third.confirmed).toEqual(snapshot());
+    expect(core.commitViewportGeometry).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces a run of arrow keys into one write and rolls back and retries a failed move commit', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = await readyFullViewport();
+      session.select({ kind: 'select' });
+      await vi.waitFor(() => expect(session.canEditGeometry).toBe(true));
+
+      // Holding an arrow key previews live without committing until after release + idle delay.
+      session.nudgeKeyDown('right', false);
+      session.nudgeKeyDown('right', false);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(core.commitViewportGeometry).not.toHaveBeenCalled();
+      session.nudgeKeyUp('right');
+
+      // Continuing the run with Shift+ArrowDown resets the debounce timer.
+      await vi.advanceTimersByTimeAsync(200);
+      session.nudgeKeyDown('down', true);
+      session.nudgeKeyUp('down');
+      session.nudgeKeyDown('left', false);
+      session.nudgeKeyUp('left');
+      expect(session.geometryText('x')).toBe('65');
+      expect(session.geometryText('y')).toBe('74');
+      expect(core.commitViewportGeometry).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(350);
+      await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
+      expect(core.commitViewportGeometry).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ revision: 1, x: 65, y: 74, width: 240, height: 160 }),
+      );
+
+      // A failed move commit restores confirmed coordinates and retries the exact move on Retry.
+      core.commitViewportGeometry.mockResolvedValueOnce(storeFailure(session.confirmed));
+      session.nudge('up', true);
+      session.flushNudge();
+      await vi.waitFor(() => expect(session.documentError).not.toBeNull());
+      expect(session.geometryText('y')).toBe('74');
+      core.readViewportDocument.mockResolvedValueOnce({ data: session.confirmed, status: 'ok' });
+      session.retryDocument();
+      await vi.waitFor(() => expect(session.confirmed?.revision).toBe(3));
+      expect(session.confirmed?.element).toMatchObject({ x: 65, y: 64 });
+      expect(core.commitViewportGeometry).toHaveBeenCalledTimes(3);
+
+      // Switching projects flushes a completed nudge run before releasing the old lease.
+      session.nudge('right', true);
+      session.dispose();
+      await vi.waitFor(() => expect(core.commitViewportGeometry).toHaveBeenCalledTimes(4));
+      expect(core.commitViewportGeometry).toHaveBeenLastCalledWith(
+        expect.objectContaining({ revision: 3, x: 75, y: 64 }),
+      );
+      expect(core.unsubscribe).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('the Designer viewport', () => {
   it('coalesces pending selection draws and leaves the document revision untouched', async () => {
     const pending = Promise.withResolvers<typeof ok>();

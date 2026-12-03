@@ -18,10 +18,30 @@ import {
   type ViewportError,
 } from '../generated/bindings.js';
 import { m } from '../generated/messages.js';
-import { type GeometryEdit, type GeometryField, geometryOf, sameGeometry } from '../utils/canvas-geometry.js';
-import { nextSelection, type SelectionInput } from '../utils/canvas-selection.js';
+import {
+  formatGeometryValue,
+  type GeometryEdit,
+  type GeometryField,
+  geometryOf,
+  sameGeometry,
+} from '../utils/canvas-geometry.js';
+import {
+  type DragState,
+  type DragTransition,
+  IDLE_DRAG,
+  IDLE_NUDGE,
+  movedRectangle,
+  type NudgeDirection,
+  type NudgeState,
+  reduceDrag,
+  reduceNudge,
+} from '../utils/canvas-move.js';
+import { hitsElement, nextSelection, type Point, type SelectionInput } from '../utils/canvas-selection.js';
 
 import { GeometryFields } from './geometry-fields.svelte.js';
+
+const NUDGE_COMMIT_DELAY_MS = 350;
+const NUDGE_HOLD_FALLBACK_MS = 1200;
 
 // The host has one surface per plugin view. An older, slow open must finish (and release a
 // late lease) before another project's open can reach the host and replace its surface.
@@ -45,7 +65,19 @@ interface ViewportTarget {
   projectId: string;
 }
 
-type Edit = GeometryEdit | { field: 'hue'; value: number };
+export interface DragStartInput {
+  bounds: LayerRect;
+  client: Point;
+  pointerId: number;
+}
+
+interface PositionEdit {
+  field: 'position';
+  x: number;
+  y: number;
+}
+
+type Edit = GeometryEdit | PositionEdit | { field: 'hue'; value: number };
 
 interface FailedEdit {
   edit: Edit;
@@ -93,6 +125,8 @@ export class ProjectViewport {
   confirmed = $state.raw<DocumentSnapshot | null>(null);
   selectedId = $state<string | null>(null);
   sliderGeneration = $state(0);
+  dragActive = $state(false);
+  dragging = $state(false);
   #generation = 0;
   #subscription: SubscriptionId | null = null;
   #lease: string | null = null;
@@ -105,6 +139,12 @@ export class ProjectViewport {
   #commits: Edit[] = [];
   readonly #fields = new GeometryFields();
   #presentedGeometry: LayerRect | null = null;
+  #movePreview = $state.raw<LayerRect | null>(null);
+  #drag: DragState = IDLE_DRAG;
+  #nudge: NudgeState = IDLE_NUDGE;
+  #suppressClick = false;
+  #heldNudgeKeys: NudgeDirection[] = [];
+  #nudgeTimer: ReturnType<typeof setTimeout> | null = null;
   #draft = false;
   #lastCommit: number | null = null;
   #retryEdit: FailedEdit | null = null;
@@ -122,6 +162,8 @@ export class ProjectViewport {
     if (!this.canEdit) {
       return;
     }
+    this.flushNudge();
+    this.cancelDrag();
     this.#fields.cancelDrafts(true);
     this.#draft = true;
     this.hue = hue;
@@ -142,8 +184,20 @@ export class ProjectViewport {
     return this.canSelect && selected;
   }
 
+  get canNudge(): boolean {
+    const hasSelection = this.#wantedSelection !== null;
+    const hasDocument = this.confirmed !== null;
+    return this.canSelect && hasSelection && hasDocument && !this.dragActive;
+  }
+
   geometryText(field: GeometryField): string {
-    return this.selectedId === null ? '' : this.#fields.text(field);
+    if (this.selectedId === null) {
+      return '';
+    }
+    if (this.#movePreview !== null) {
+      return formatGeometryValue(this.#movePreview[field]);
+    }
+    return this.#fields.text(field);
   }
 
   geometryInvalid(field: GeometryField): boolean {
@@ -155,6 +209,8 @@ export class ProjectViewport {
     if (!this.canEditGeometry) {
       return;
     }
+    this.flushNudge();
+    this.cancelDrag();
     this.#cancelHue();
     this.#fields.change(field, text);
     this.#update();
@@ -176,21 +232,229 @@ export class ProjectViewport {
     this.#update();
   }
 
+  #placementMatches(bounds: LayerRect): boolean {
+    if (!this.#placement) {
+      return false;
+    }
+    const target = this.#placement.bounds;
+    const sameOrigin = bounds.x === target.x && bounds.y === target.y;
+    const sameSize = bounds.width === target.width && bounds.height === target.height;
+    const current = this.#appliedPlacement === this.#placement;
+    return current && sameOrigin && sameSize;
+  }
+
+  clearSuppressedClick(): void {
+    this.#suppressClick = false;
+  }
+
+  consumeSuppressedClick(): boolean {
+    if (!this.#suppressClick) {
+      return false;
+    }
+    this.#suppressClick = false;
+    return true;
+  }
+
+  beginDrag(input: DragStartInput): boolean {
+    this.#suppressClick = false;
+    if (!this.canSelect || !this.confirmed || !this.#placement || !this.#placementMatches(input.bounds)) {
+      return false;
+    }
+    this.flushNudge();
+    const current = this.#presentedGeometry ?? this.#fields.accepted ?? geometryOf(this.confirmed.element);
+    if (!current || !hitsElement(input.client, input.bounds, current, this.#placement.clip)) {
+      return false;
+    }
+    this.#cancelHue();
+    this.#wantedSelection = this.confirmed.element.id;
+    const transition = reduceDrag(IDLE_DRAG, {
+      client: input.client,
+      kind: 'down',
+      pointerId: input.pointerId,
+      rect: current,
+    });
+
+    this.#drag = transition.state;
+    this.dragActive = this.#drag.kind !== 'idle';
+    this.dragging = this.#drag.kind === 'dragging';
+    this.#update();
+    return true;
+  }
+
+  moveDrag(pointerId: number, client: Point): void {
+    if (this.#drag.kind === 'idle') {
+      return;
+    }
+    const wasPending = this.#drag.kind === 'pending';
+    const transition = reduceDrag(this.#drag, { client, kind: 'move', pointerId });
+
+    this.#drag = transition.state;
+    this.dragActive = this.#drag.kind !== 'idle';
+    this.dragging = this.#drag.kind === 'dragging';
+    if (wasPending && this.dragging) {
+      this.#fields.cancelDrafts();
+    }
+    if (transition.effect.kind === 'preview') {
+      this.#movePreview = transition.effect.rect;
+      this.#update();
+    }
+  }
+
+  endDrag(pointerId: number, client: Point): void {
+    if (this.#drag.kind === 'idle') {
+      return;
+    }
+    const transition = reduceDrag(this.#drag, { client, kind: 'up', pointerId });
+    this.#applyDragEnd(transition);
+  }
+
+  cancelDrag(pointerId?: number): boolean {
+    if (this.#drag.kind === 'idle') {
+      return false;
+    }
+    const wrongPointer = pointerId !== undefined && this.#drag.pointerId !== pointerId;
+    if (wrongPointer) {
+      return false;
+    }
+    const transition = reduceDrag(this.#drag, { kind: 'cancel', pointerId });
+    this.#applyDragEnd(transition);
+    return true;
+  }
+
+  #applyDragEnd(transition: DragTransition): void {
+    this.#drag = transition.state;
+    this.dragActive = this.#drag.kind !== 'idle';
+    this.dragging = this.#drag.kind === 'dragging';
+    if (transition.suppressClick) {
+      this.#suppressClick = true;
+    }
+    if (transition.effect.kind === 'commit') {
+      const { rect } = transition.effect;
+
+      this.#movePreview = null;
+      this.#fields.accept(rect);
+      this.#commits.push({ field: 'position', x: rect.x, y: rect.y });
+      this.#update();
+    } else if (transition.effect.kind === 'restore') {
+      this.#movePreview = null;
+      this.#update();
+    }
+  }
+
+  nudge(direction: NudgeDirection, shift = false): void {
+    this.#stepNudge(direction, shift);
+    const noneHeld = this.#heldNudgeKeys.length === 0;
+    const active = this.#nudge.kind === 'nudging';
+    if (noneHeld && active) {
+      this.#scheduleNudgeFlush(NUDGE_COMMIT_DELAY_MS);
+    }
+  }
+
+  nudgeKeyDown(direction: NudgeDirection, shift: boolean): void {
+    if (!this.canNudge) {
+      return;
+    }
+    if (!this.#heldNudgeKeys.includes(direction)) {
+      this.#heldNudgeKeys.push(direction);
+    }
+    this.#stepNudge(direction, shift);
+    if (this.#nudge.kind === 'nudging') {
+      this.#scheduleNudgeFlush(NUDGE_HOLD_FALLBACK_MS);
+    }
+  }
+
+  nudgeKeyUp(direction: NudgeDirection): void {
+    this.#heldNudgeKeys = this.#heldNudgeKeys.filter((held) => held !== direction);
+    const noneHeld = this.#heldNudgeKeys.length === 0;
+    const active = this.#nudge.kind === 'nudging';
+    if (noneHeld && active) {
+      this.#scheduleNudgeFlush(NUDGE_COMMIT_DELAY_MS);
+    }
+  }
+
+  #stepNudge(direction: NudgeDirection, shift: boolean): void {
+    if (!this.canNudge || !this.confirmed) {
+      return;
+    }
+    const base = this.#fields.accepted ?? geometryOf(this.confirmed.element);
+    if (!base) {
+      return;
+    }
+    this.#cancelHue();
+    this.#fields.cancelDrafts();
+    const transition = reduceNudge(this.#nudge, {
+      direction,
+      kind: 'step',
+      rect: base,
+      shift,
+    });
+
+    this.#nudge = transition.state;
+    if (transition.effect.kind === 'preview') {
+      this.#movePreview = transition.effect.rect;
+      this.#update();
+    }
+  }
+
+  flushNudge(): void {
+    this.#clearNudgeTimer();
+    this.#heldNudgeKeys = [];
+    if (this.#nudge.kind === 'idle') {
+      return;
+    }
+    const transition = reduceNudge(this.#nudge, { kind: 'flush' });
+
+    this.#nudge = transition.state;
+    if (transition.effect.kind === 'commit') {
+      const { rect } = transition.effect;
+
+      this.#movePreview = null;
+      this.#fields.accept(rect);
+      this.#commits.push({ field: 'position', x: rect.x, y: rect.y });
+      this.#update();
+    } else if (transition.effect.kind === 'restore') {
+      this.#movePreview = null;
+      this.#update();
+    }
+  }
+
+  #scheduleNudgeFlush(delayMs: number): void {
+    this.#clearNudgeTimer();
+    this.#nudgeTimer = setTimeout(() => {
+      this.#nudgeTimer = null;
+      this.flushNudge();
+    }, delayMs);
+  }
+
+  #clearNudgeTimer(): void {
+    if (this.#nudgeTimer !== null) {
+      clearTimeout(this.#nudgeTimer);
+      this.#nudgeTimer = null;
+    }
+  }
+
+  #clearMove(): void {
+    this.#clearNudgeTimer();
+    this.#heldNudgeKeys = [];
+    this.#drag = IDLE_DRAG;
+    this.#nudge = IDLE_NUDGE;
+    this.dragActive = false;
+    this.dragging = false;
+    this.#movePreview = null;
+    this.#suppressClick = false;
+  }
+
   select(input: SelectionInput): void {
     if (!this.canSelect || !this.confirmed || !this.#placement) {
       return;
     }
-    if (input.kind === 'point') {
-      // A resize or scroll can move the DOM before the observer runs or before the host presents its crop.
-      const { bounds } = this.#placement;
-      const sameOrigin = input.bounds.x === bounds.x && input.bounds.y === bounds.y;
-      const sameSize = input.bounds.width === bounds.width && input.bounds.height === bounds.height;
-      const current = this.#appliedPlacement === this.#placement;
-      if (!current || !sameOrigin || !sameSize) {
-        return;
-      }
+    const stalePointer = input.kind === 'point' && !this.#placementMatches(input.bounds);
+    if (stalePointer) {
+      return;
     }
+    this.flushNudge();
     const element = { ...this.confirmed.element, ...this.#presentedGeometry };
+
     this.#wantedSelection = nextSelection(this.#wantedSelection, input, element, this.#placement.clip);
     if (this.#wantedSelection === null) {
       this.#fields.cancelDrafts();
@@ -202,6 +466,7 @@ export class ProjectViewport {
     if (!this.canEdit) {
       return;
     }
+    this.flushNudge();
     this.#draft = false;
     this.hue = hue;
     this.#lastCommit = hue;
@@ -223,6 +488,8 @@ export class ProjectViewport {
   cancelPreview(): void {
     this.#cancelHue();
     this.#fields.cancelDrafts();
+    this.cancelDrag();
+    this.flushNudge();
     this.#update();
   }
 
@@ -238,6 +505,8 @@ export class ProjectViewport {
     if (!placement.visible || resized) {
       this.#cancelHue();
       this.#fields.cancelDrafts(placement.visible);
+      this.cancelDrag();
+      this.flushNudge();
     }
     this.#update();
   }
@@ -254,6 +523,8 @@ export class ProjectViewport {
 
   /** A project switch cancels drafts and finishes completed edits before releasing their lease. */
   dispose(): void {
+    this.cancelDrag();
+    this.flushNudge();
     const editsPending = this.#committing || this.#commits.length > 0;
     if (!editsPending) {
       this.close();
@@ -287,6 +558,7 @@ export class ProjectViewport {
     this.#appliedPlacement = null;
     this.#sentHue = null;
     this.#presentedGeometry = null;
+    this.#clearMove();
     this.#fields.reset(null);
     this.#wantedSelection = null;
     this.selectedId = null;
@@ -393,6 +665,7 @@ export class ProjectViewport {
       return;
     }
     this.#commits = [];
+    this.#clearMove();
     if (this.#draft) {
       this.sliderGeneration += 1;
     }
@@ -439,18 +712,44 @@ export class ProjectViewport {
   }
 
   async #commit(target: ViewportTarget, document: DocumentSnapshot, edit: Edit): Promise<void> {
-    if (edit.value === document.element[edit.field]) {
-      return;
-    }
     const { element, revision } = document;
     const scope = { ...target, elementId: element.id, revision };
+    let targetGeometry: LayerRect | null = null;
+    if (edit.field === 'position') {
+      const current = geometryOf(element);
+      if (!current) {
+        return;
+      }
+      targetGeometry = movedRectangle({ ...current, x: edit.x, y: edit.y }, 0, 0);
+      if (sameGeometry(targetGeometry, current)) {
+        return;
+      }
+    } else if (edit.value === element[edit.field]) {
+      return;
+    }
     const outcome = await call(() => {
       if (edit.field === 'hue') {
         return commands.commitViewportColor({ ...scope, hue: edit.value });
       }
+      if (edit.field === 'position') {
+        const next = targetGeometry ?? {
+          height: element.height,
+          width: element.width,
+          x: edit.x,
+          y: edit.y,
+        };
+        return commands.commitViewportGeometry({ ...scope, ...next });
+      }
       // Apply the edited axis to the last successful commit, including edits queued by a fast Tab.
       const { height, width, x, y } = element;
-      return commands.commitViewportGeometry({ ...scope, height, width, x, y, [edit.field]: edit.value });
+      return commands.commitViewportGeometry({
+        ...scope,
+        height,
+        width,
+        x,
+        y,
+        [edit.field]: edit.value,
+      });
     });
     if (this.#lease !== target.lease) {
       return;
@@ -504,7 +803,7 @@ export class ProjectViewport {
       const writable = document !== null && this.documentError === null;
       const needHue = writable && hue !== this.#sentHue;
       const saved = document && geometryOf(document.element);
-      const geometry = this.#fields.preview ?? saved;
+      const geometry = this.#movePreview ?? this.#fields.preview ?? saved;
       const needGeometry =
         writable && geometry && this.#presentedGeometry && !sameGeometry(geometry, this.#presentedGeometry);
       const selection = this.#wantedSelection;
@@ -515,11 +814,12 @@ export class ProjectViewport {
         update = () => commands.placeViewport({ ...target, placement });
       } else if (needHue) {
         update = () => commands.setViewportColor({ ...target, hue });
-      } else if (needGeometry) {
-        const scope = { ...target, elementId: document.element.id, revision: document.revision };
-        update = () => commands.setViewportGeometry({ ...scope, ...geometry });
       } else if (needSelection) {
         update = () => commands.setViewportSelection({ ...target, elementId: selection });
+      } else if (needGeometry) {
+        const scope = { ...target, elementId: document.element.id, revision: document.revision };
+
+        update = () => commands.setViewportGeometry({ ...scope, ...geometry });
       } else {
         this.loading = false;
         this.#updating = false;
@@ -549,11 +849,14 @@ export class ProjectViewport {
       } else if (needHue) {
         this.#sentHue = hue;
         this.#presentedGeometry = saved;
+      } else if (needSelection) {
+        this.selectedId = selection;
+        if (selection === null) {
+          this.#presentedGeometry = saved;
+        }
       } else if (needGeometry) {
         this.#presentedGeometry = geometry;
         this.#sentHue = document.element.hue;
-      } else {
-        this.selectedId = selection;
       }
     }
   }

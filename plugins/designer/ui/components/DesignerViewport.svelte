@@ -10,6 +10,7 @@
   import { m } from '../generated/messages.js';
   import { ProjectViewport } from '../state/viewport.svelte.js';
   import { formatGeometryValue } from '../utils/canvas-geometry.js';
+  import { nudgeDirectionOf } from '../utils/canvas-move.js';
   import { hasGeometry } from '../utils/canvas-selection.js';
   import { watchViewport } from '../utils/viewport-placement.js';
 
@@ -20,12 +21,17 @@
   }
 
   type CanvasClick = MouseEvent & { currentTarget: HTMLElement };
+  type CanvasPointerEvent = PointerEvent & { currentTarget: HTMLElement };
 
   let { project }: Props = $props();
 
   // DesignerView keys this component by project ID. A refreshed project snapshot keeps the lease.
   const viewport = new ProjectViewport(untrack(() => project.id));
   const labelId = $props.id();
+
+  let canvasRef = $state<HTMLButtonElement | null>(null);
+
+  let capturedPointerId: number | null = null;
 
   const formattedHue = $derived(m.designer_hue_degrees({ value: formatCount(viewport.hue) }));
   const sceneReady = $derived(viewport.confirmed !== null && viewport.failure === null);
@@ -74,10 +80,74 @@
     }
   }
 
+  function capturePointer(target: HTMLElement, pointerId: number): void {
+    capturedPointerId = pointerId;
+    if (typeof target.setPointerCapture !== 'function') {
+      return;
+    }
+    // Synthetic pointer events in tests may not map to an active browser pointer.
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      capturedPointerId = null;
+    }
+  }
+
+  function releaseCapture(target: HTMLElement | null, pointerId: number | null): void {
+    if (pointerId === null) {
+      return;
+    }
+    if (capturedPointerId === pointerId) {
+      capturedPointerId = null;
+    }
+    const canRelease = target !== null && typeof target.hasPointerCapture === 'function';
+    if (canRelease && target.hasPointerCapture(pointerId)) {
+      target.releasePointerCapture(pointerId);
+    }
+  }
+
+  function startPointerMove(event: CanvasPointerEvent): void {
+    viewport.clearSuppressedClick();
+    const primary = event.button === 0 && event.isPrimary;
+    const placeholder = event.currentTarget.parentElement;
+    if (!primary || !placeholder) {
+      return;
+    }
+    const bounds = placeholder.getBoundingClientRect();
+    const started = viewport.beginDrag({
+      bounds,
+      client: { x: event.clientX, y: event.clientY },
+      pointerId: event.pointerId,
+    });
+    if (started) {
+      capturePointer(event.currentTarget, event.pointerId);
+    }
+  }
+
+  function updatePointerMove(event: CanvasPointerEvent): void {
+    viewport.moveDrag(event.pointerId, { x: event.clientX, y: event.clientY });
+  }
+
+  function finishPointerMove(event: CanvasPointerEvent): void {
+    viewport.endDrag(event.pointerId, { x: event.clientX, y: event.clientY });
+    releaseCapture(event.currentTarget, event.pointerId);
+  }
+
+  function abortPointerMove(event: CanvasPointerEvent): void {
+    viewport.cancelDrag(event.pointerId);
+    if (capturedPointerId === event.pointerId) {
+      capturedPointerId = null;
+    }
+  }
+
   function activateCanvas(event: CanvasClick): void {
     // Enter, Space and assistive technology activate a native button without pointer coordinates.
     if (event.detail === 0) {
+      viewport.clearSuppressedClick();
       viewport.select({ kind: 'select' });
+      return;
+    }
+    if (viewport.consumeSuppressedClick()) {
       return;
     }
     const primary = event.button === 0;
@@ -88,14 +158,49 @@
     }
   }
 
-  function clearOnEscape(event: KeyboardEvent): void {
-    const escape = event.key === 'Escape';
-    if (escape && viewport.canSelect) {
+  function handleCanvasKeyDown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      if (viewport.cancelDrag()) {
+        event.preventDefault();
+        event.stopPropagation();
+        releaseCapture(canvasRef, capturedPointerId);
+        return;
+      }
+      if (viewport.canSelect) {
+        event.preventDefault();
+        event.stopPropagation();
+        viewport.select({ kind: 'clear' });
+      }
+      return;
+    }
+
+    const direction = nudgeDirectionOf(event.key);
+    const hasDirection = direction !== null;
+    const unmodified = !event.altKey && !event.ctrlKey && !event.metaKey;
+    if (hasDirection && unmodified && viewport.canNudge) {
       event.preventDefault();
       event.stopPropagation();
-      viewport.select({ kind: 'clear' });
+      viewport.nudgeKeyDown(direction, event.shiftKey);
     }
   }
+
+  function handleCanvasKeyUp(event: KeyboardEvent): void {
+    const direction = nudgeDirectionOf(event.key);
+    if (direction !== null) {
+      viewport.nudgeKeyUp(direction);
+    }
+  }
+
+  function handleCanvasBlur(): void {
+    viewport.flushNudge();
+  }
+
+  $effect(() => {
+    const captureStale = !viewport.dragActive && capturedPointerId !== null;
+    if (captureStale) {
+      releaseCapture(canvasRef, capturedPointerId);
+    }
+  });
 
   onMount(() => {
     void viewport.open();
@@ -151,14 +256,23 @@
   >
     <div class="absolute inset-0" {@attach followBounds}>
       <Button
-        class="size-full rounded-none"
+        class="size-full touch-none rounded-none active:translate-y-0"
         aria-describedby={`${labelId}-instructions ${labelId}-selection`}
         aria-label={m.designer_canvas_name()}
         data-designer-canvas=""
+        data-designer-dragging={viewport.dragging ? '' : undefined}
         disabled={!viewport.canSelect}
         variant="ghost"
+        bind:ref={canvasRef}
+        onblur={handleCanvasBlur}
         onclick={activateCanvas}
-        onkeydown={clearOnEscape}
+        onkeydown={handleCanvasKeyDown}
+        onkeyup={handleCanvasKeyUp}
+        onlostpointercapture={abortPointerMove}
+        onpointercancel={abortPointerMove}
+        onpointerdown={startPointerMove}
+        onpointermove={updatePointerMove}
+        onpointerup={finishPointerMove}
       />
     </div>
 

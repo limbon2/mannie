@@ -2,22 +2,22 @@ import type { LayerRect } from '@mannie/plugin-sdk/surface';
 
 import type { DocumentElement, GraphicsRect } from '../generated/bindings.js';
 
-interface Point {
+export interface Point {
   x: number;
   y: number;
 }
 
-interface View {
+export interface View {
   origin: Point;
   zoom: number;
 }
 
-const identity: View = { origin: { x: 0, y: 0 }, zoom: 1 };
+export const IDENTITY_VIEW: View = { origin: { x: 0, y: 0 }, zoom: 1 };
 
 export type SelectionInput = { bounds: LayerRect; client: Point; kind: 'point' } | { kind: 'clear' | 'select' };
 
 /** The native scene's inverse transform uses CSS pixels relative to the full viewport (ADR-0087). */
-export function documentPoint(client: Point, bounds: LayerRect, view: View = identity): Point {
+export function documentPoint(client: Point, bounds: LayerRect, view: View = IDENTITY_VIEW): Point {
   return {
     x: view.origin.x + (client.x - bounds.x) / view.zoom,
     y: view.origin.y + (client.y - bounds.y) / view.zoom,
@@ -33,6 +33,19 @@ function contains(rect: LayerRect, point: Point): boolean {
   const withinWidth = point.x >= rect.x && point.x < rect.x + rect.width;
   const withinHeight = point.y >= rect.y && point.y < rect.y + rect.height;
   return withinWidth && withinHeight;
+}
+
+export function hitsElement(
+  client: Point,
+  bounds: LayerRect,
+  element: GraphicsRect,
+  clip: GraphicsRect,
+  view: View = IDENTITY_VIEW,
+): boolean {
+  if (!hasGeometry(element) || !hasGeometry(clip) || !contains(clip, client)) {
+    return false;
+  }
+  return contains(element, documentPoint(client, bounds, view));
 }
 
 export function nextSelection(

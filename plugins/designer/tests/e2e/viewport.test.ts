@@ -32,6 +32,7 @@ const SEED = { height: 160, width: 240, x: 64, y: 64 };
 const SECOND_RECTANGLE = { height: 118, width: 190, x: 47, y: 87 };
 const GEOMETRY_PROJECT = 'Geometry edits';
 const GEOMETRY_REFERENCE = 'Geometry reference';
+const MOVE_PROJECT = 'Move rectangle';
 const GEOMETRY_FIELDS = ['x', 'y', 'width', 'height'] as const;
 const visibleTestWindow = process.platform === 'win32' && process.env.MANNIE_E2E_SHOW_WINDOW !== undefined;
 const readScreen = fileURLToPath(new URL('./support/screen-pixels.ps1', import.meta.url));
@@ -828,11 +829,314 @@ describe('Designer native viewport', () => {
     await checkBoth();
   });
 
+  it('moves the rectangle by dragging and arrow keys with clamping, cancel recovery and single writes', async function () {
+    if (process.platform !== 'win32') {
+      this.skip();
+    }
+    await createProject(MOVE_PROJECT);
+    await $(SLIDER).waitForEnabled();
+    await checkHue(0, RED);
+
+    async function canvasPoint(
+      localX: number,
+      localY: number,
+    ): Promise<{ left: number; top: number; x: number; y: number }> {
+      return browser.execute(
+        (selector, dx, dy) => {
+          const canvas = document.querySelector(selector)?.getBoundingClientRect();
+          if (!canvas) {
+            throw new Error('the Designer viewport is missing');
+          }
+          return {
+            left: canvas.x,
+            top: canvas.y,
+            x: Math.round(canvas.x + dx),
+            y: Math.round(canvas.y + dy),
+          };
+        },
+        PLACEHOLDER,
+        localX,
+        localY,
+      );
+    }
+
+    async function startPointerDrag(startX: number, startY: number, moveX: number, moveY: number): Promise<void> {
+      await browser.waitUntil(
+        () =>
+          browser.execute(
+            (selector, x, y) => {
+              const target = document.querySelector<HTMLButtonElement>(selector);
+              if (!target || target.disabled) {
+                return false;
+              }
+              return target === document.elementFromPoint(x, y);
+            },
+            CANVAS,
+            startX,
+            startY,
+          ),
+        { timeoutMsg: 'the canvas did not become the pointer target before dragging' },
+      );
+      await browser.performActions([
+        {
+          type: 'pointer',
+          id: 'designer-move',
+          parameters: { pointerType: 'mouse' },
+          actions: [
+            { type: 'pointerMove', duration: 0, x: startX, y: startY },
+            { type: 'pointerDown', button: 0 },
+            { type: 'pointerMove', duration: 0, x: moveX, y: moveY },
+          ],
+        },
+      ]);
+    }
+
+    const xField = $(geometryField('x'));
+    const yField = $(geometryField('y'));
+    const widthField = $(geometryField('width'));
+    const canvas = $(CANVAS);
+    const original = storedElement(MOVE_PROJECT);
+    const baseRevision = Number(original.revision);
+
+    // 1. A 2 CSS pixel drag selects the rectangle without moving it or writing to the store.
+    const grab = await canvasPoint(SEED.x + 24, SEED.y + 24);
+    try {
+      await startPointerDrag(grab.x, grab.y, grab.x + 2, grab.y);
+      await browser.performActions([
+        {
+          type: 'pointer',
+          id: 'designer-move',
+          parameters: { pointerType: 'mouse' },
+          actions: [{ type: 'pointerUp', button: 0 }],
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await checkSelectionAnnouncement('Rectangle selected. X 64, Y 64, width 240, height 160.');
+    await checkSelectionEdge(true, SEED);
+    expect(storedElement(MOVE_PROJECT)).toEqual(original);
+
+    // 2. Escape during a drag restores the starting position without writing.
+    const previewOffset = { dx: 36, dy: 24 };
+    const escapedPreview = { ...SEED, x: SEED.x + previewOffset.dx, y: SEED.y + previewOffset.dy };
+    try {
+      await startPointerDrag(grab.x, grab.y, grab.x + previewOffset.dx, grab.y + previewOffset.dy);
+      await expect(xField).toHaveValue(String(escapedPreview.x));
+      await expect(yField).toHaveValue(String(escapedPreview.y));
+      await checkSelectionEdge(true, escapedPreview);
+      await checkScreenPixels(RED, escapedPreview);
+      expect(storedElement(MOVE_PROJECT)).toEqual(original);
+      await browser.keys(Key.Escape);
+      await expect(xField).toHaveValue(String(SEED.x));
+      await expect(yField).toHaveValue(String(SEED.y));
+      await checkSelectionEdge(true, SEED);
+    } finally {
+      await browser.releaseActions();
+    }
+    expect(storedElement(MOVE_PROJECT)).toEqual(original);
+    await checkSelectionAnnouncement('Rectangle selected. X 64, Y 64, width 240, height 160.');
+
+    // 3. Lost pointer capture before release restores the starting position without writing.
+    await browser.execute((selector) => {
+      const target = document.querySelector<HTMLElement>(selector);
+      if (!target) {
+        throw new Error('the Designer canvas is missing');
+      }
+      target.addEventListener(
+        'pointerdown',
+        (event) => {
+          target.dataset.testPointerId = String(event.pointerId);
+        },
+        { once: true },
+      );
+    }, CANVAS);
+    try {
+      await startPointerDrag(grab.x, grab.y, grab.x + previewOffset.dx, grab.y + previewOffset.dy);
+      await expect(xField).toHaveValue(String(escapedPreview.x));
+      await checkSelectionEdge(true, escapedPreview);
+      await browser.execute((selector) => {
+        const target = document.querySelector<HTMLElement>(selector);
+        const id = Number(target?.dataset.testPointerId);
+        if (!target || !Number.isFinite(id)) {
+          throw new Error('the active pointer ID was not recorded');
+        }
+        target.releasePointerCapture(id);
+      }, CANVAS);
+      // Chromium processes pending pointer capture release on the next pointer event.
+      await browser.performActions([
+        {
+          type: 'pointer',
+          id: 'designer-move',
+          parameters: { pointerType: 'mouse' },
+          actions: [
+            { type: 'pointerMove', duration: 0, x: grab.x + previewOffset.dx + 4, y: grab.y + previewOffset.dy },
+          ],
+        },
+      ]);
+      await expect(xField).toHaveValue(String(SEED.x));
+      await expect(yField).toHaveValue(String(SEED.y));
+      await checkSelectionEdge(true, SEED);
+    } finally {
+      await browser.releaseActions();
+    }
+    expect(storedElement(MOVE_PROJECT)).toEqual(original);
+
+    // 4. Opening a covering overlay during a drag cancels it without writing.
+    try {
+      await startPointerDrag(grab.x, grab.y, grab.x + previewOffset.dx, grab.y + previewOffset.dy);
+      await expect(xField).toHaveValue(String(escapedPreview.x));
+      await browser.keys([Key.Ctrl, 'k']);
+      await $('[role="dialog"]').waitForDisplayed();
+      await waitForHidden();
+      await browser.keys(Key.Escape);
+      await waitForGone('[role="dialog"]');
+      await expect(xField).toHaveValue(String(SEED.x));
+      await checkSelectionEdge(true, SEED);
+    } finally {
+      await browser.releaseActions();
+    }
+    expect(storedElement(MOVE_PROJECT)).toEqual(original);
+
+    // 5. Dragging live and releasing commits once and updates the native pixels and announcement.
+    const dragged = { ...SEED, x: SEED.x + 28, y: SEED.y + 18 };
+    try {
+      await startPointerDrag(grab.x, grab.y, grab.x + 28, grab.y + 18);
+      await expect(xField).toHaveValue(String(dragged.x));
+      await expect(yField).toHaveValue(String(dragged.y));
+      await checkSelectionEdge(true, dragged);
+      await checkScreenPixels(RED, dragged);
+      expect(storedElement(MOVE_PROJECT)).toEqual(original);
+      await browser.performActions([
+        {
+          type: 'pointer',
+          id: 'designer-move',
+          parameters: { pointerType: 'mouse' },
+          actions: [{ type: 'pointerUp', button: 0 }],
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => storedElement(MOVE_PROJECT).revision === baseRevision + 1);
+    expect(storedElement(MOVE_PROJECT)).toMatchObject({ ...dragged, revision: baseRevision + 1 });
+    await checkSelectionAnnouncement('Rectangle selected. X 92, Y 82, width 240, height 160.');
+    await checkSelectionEdge(true, dragged);
+
+    // 6. Pointer capture keeps a drag coherent when releasing outside the viewport bounds.
+    const secondGrab = await canvasPoint(dragged.x + 24, dragged.y + 24);
+    const outsideX = Math.max(8, Math.round(secondGrab.left - 20));
+    const outsideDx = outsideX - secondGrab.x;
+    const outsideMoved = { ...dragged, x: dragged.x + outsideDx, y: dragged.y + 10 };
+    try {
+      await startPointerDrag(secondGrab.x, secondGrab.y, outsideX, secondGrab.y + 10);
+      await expect(xField).toHaveValue(String(outsideMoved.x));
+      await expect(yField).toHaveValue(String(outsideMoved.y));
+      expect(storedElement(MOVE_PROJECT).revision).toBe(baseRevision + 1);
+      await browser.performActions([
+        {
+          type: 'pointer',
+          id: 'designer-move',
+          parameters: { pointerType: 'mouse' },
+          actions: [{ type: 'pointerUp', button: 0 }],
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => storedElement(MOVE_PROJECT).revision === baseRevision + 2);
+    expect(storedElement(MOVE_PROJECT)).toMatchObject({ ...outsideMoved, revision: baseRevision + 2 });
+    await checkSelectionAnnouncement(
+      `Rectangle selected. X ${String(outsideMoved.x)}, Y ${String(outsideMoved.y)}, width 240, height 160.`,
+    );
+
+    // 7. A run of arrow keys (1 unit and Shift 10 units) writes once.
+    await browser.execute((selector) => document.querySelector<HTMLElement>(selector)?.focus(), CANVAS);
+    await expect(canvas).toBeFocused();
+    try {
+      await browser.performActions([
+        {
+          type: 'key',
+          id: 'designer-nudge',
+          actions: [
+            { type: 'keyDown', value: Key.ArrowRight },
+            { type: 'keyUp', value: Key.ArrowRight },
+            { type: 'keyDown', value: Key.ArrowRight },
+            { type: 'keyUp', value: Key.ArrowRight },
+            { type: 'keyDown', value: Key.ArrowRight },
+            { type: 'keyUp', value: Key.ArrowRight },
+            { type: 'keyDown', value: Key.Shift },
+            { type: 'keyDown', value: Key.ArrowDown },
+            { type: 'keyUp', value: Key.ArrowDown },
+            { type: 'keyUp', value: Key.Shift },
+            { type: 'keyDown', value: Key.ArrowLeft },
+            { type: 'keyUp', value: Key.ArrowLeft },
+          ],
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    const nudged = { ...outsideMoved, x: outsideMoved.x + 2, y: outsideMoved.y + 10 };
+    await expect(xField).toHaveValue(String(nudged.x));
+    await expect(yField).toHaveValue(String(nudged.y));
+    await browser.waitUntil(() => storedElement(MOVE_PROJECT).revision === baseRevision + 3);
+    expect(storedElement(MOVE_PROJECT)).toMatchObject({ ...nudged, revision: baseRevision + 3 });
+    await checkSelectionAnnouncement(
+      `Rectangle selected. X ${String(nudged.x)}, Y ${String(nudged.y)}, width 240, height 160.`,
+    );
+
+    // 8. Dragging past the left document bound clamps at -32768 and commits once.
+    await xField.click();
+    await replaceFocusedValue('-32760');
+    await browser.keys(Key.Enter);
+    await browser.waitUntil(() => storedElement(MOVE_PROJECT).revision === baseRevision + 4);
+    await widthField.click();
+    await replaceFocusedValue('32900');
+    await browser.keys(Key.Enter);
+    await browser.waitUntil(() => storedElement(MOVE_PROJECT).revision === baseRevision + 5);
+
+    const clampGrab = await canvasPoint(60, nudged.y + 24);
+    try {
+      await startPointerDrag(clampGrab.x, clampGrab.y, clampGrab.x - 40, clampGrab.y);
+      await expect(xField).toHaveValue('-32768');
+      await browser.performActions([
+        {
+          type: 'pointer',
+          id: 'designer-move',
+          parameters: { pointerType: 'mouse' },
+          actions: [{ type: 'pointerUp', button: 0 }],
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => storedElement(MOVE_PROJECT).revision === baseRevision + 6);
+    expect(storedElement(MOVE_PROJECT)).toMatchObject({
+      height: 160,
+      revision: baseRevision + 6,
+      width: 32900,
+      x: -32768,
+      y: nudged.y,
+    });
+    await checkSelectionAnnouncement(`Rectangle selected. X -32768, Y ${String(nudged.y)}, width 32900, height 160.`);
+
+    // Reloading restores the saved position.
+    await browser.refresh();
+    await waitForApp();
+    await $(ENTRY).click();
+    await clickWithText('[data-designer-projects] button', MOVE_PROJECT);
+    await clickCanvas(60, nudged.y + 24);
+    await expect(xField).toHaveValue('-32768');
+    await expect(yField).toHaveValue(String(nudged.y));
+  });
+
   it('restores the confirmed pixels and retries a refused save and read', async function () {
     if (process.platform !== 'win32') {
       this.skip();
     }
     await clickWithText('[data-designer-projects] button', 'First rectangle');
+    await checkHue(1, NEAR_RED);
     const first = storedElement('First rectangle');
     const database = openValidationStore();
     try {

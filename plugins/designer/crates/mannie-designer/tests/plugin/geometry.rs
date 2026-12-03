@@ -251,3 +251,35 @@ async fn a_failed_geometry_write_restores_the_confirmed_pixels_and_revision() {
         .unwrap();
     assert_eq!(saved["revision"], 2);
 }
+
+#[tokio::test]
+async fn moving_both_axes_commits_at_exact_document_bounds_and_refuses_overflow() {
+    let graphics = RecordingGraphics::default();
+    let hosted = HostedPlugin::new(mannie_plugin(), graphics.options()).await;
+
+    hosted.turn_on().await;
+
+    let (_viewport, scope, _) = open_viewport(&hosted, &graphics).await;
+    let (_target, mut edit, _) = select_rectangle(&hosted, &graphics, &scope.project).await;
+    edit["width"] = json!(240.0);
+    edit["height"] = json!(160.0);
+    edit["x"] = json!(32_528.0);
+    edit["y"] = json!(-32_768.0);
+
+    let saved = hosted
+        .invoke("commit_viewport_geometry", edit.clone())
+        .await
+        .unwrap();
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["element"]["x"], 32_528.0);
+    assert_eq!(saved["element"]["y"], -32_768.0);
+
+    edit["revision"] = saved["revision"].clone();
+    edit["x"] = json!(32_529.0);
+
+    let refusal = hosted
+        .invoke("commit_viewport_geometry", edit)
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.code(), "invalid_input");
+}
