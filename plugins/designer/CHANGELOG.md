@@ -17,3 +17,4 @@ Each change to the plugin adds one line under Unreleased, below its kind of chan
 - Rotates the selected rectangle about its center with a native rotation handle and an Angle field, snaps to 15-degree increments with Shift, follows the rotated shape in hit testing and persists the angle across restarts.
 - Zooms the canvas at the pointer with the mouse wheel and adds zoom in, zoom out and 100% reset controls with keyboard shortcuts from 5% to 6,400%.
 - Pans the canvas view with Space-drag, middle-button drag and keyboard arrow shortcuts without changing stored element coordinates.
+- Adds Fit the drawing via toolbar button and Shift+1 / Ctrl+1 shortcuts to frame all elements with a margin or restore the starting view when empty.

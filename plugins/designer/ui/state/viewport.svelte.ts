@@ -66,6 +66,7 @@ import {
   type View,
 } from '../utils/canvas-selection.js';
 import {
+  fitElementsView,
   formatZoomPercent,
   IDLE_PAN,
   MAX_ZOOM,
@@ -369,6 +370,31 @@ export class ProjectViewport {
     this.#update();
   }
 
+  get hasElements(): boolean {
+    return this.confirmed !== null;
+  }
+
+  fitDrawing(): void {
+    const bounds = this.#placement?.bounds;
+    if (!this.canSelect || !bounds || !hasGeometry(bounds)) {
+      return;
+    }
+    this.cancelDrag();
+    const current = this.confirmed
+      ? {
+          ...this.confirmed.element,
+          ...this.#presentedGeometry,
+          rotation: this.#currentRotation(),
+        }
+      : null;
+    const next = fitElementsView(current ? [current] : [], bounds);
+    if (sameView(next, this.view)) {
+      return;
+    }
+    projectViews.set(this.projectId, next);
+    this.#update();
+  }
+
   setSpacePan(held: boolean): void {
     this.spacePanReady = held;
   }
@@ -386,6 +412,7 @@ export class ProjectViewport {
       pointerId,
       view: this.view,
     });
+
     this.#pan = transition.state;
     this.#syncGestureFlags();
     return this.#pan.kind === 'panning';

@@ -45,6 +45,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Rotate](rotate.md) rotates the selected rectangle from a native rotation handle or an Angle field, with Shift snapping to 15-degree increments and rotated hit testing.
 - [Zoom](zoom.md) zooms the canvas around the pointer with the wheel or toolbar and keyboard controls from 5% to 6,400%, keeping hit testing and handle sizes aligned.
 - [Pan](pan.md) pans the camera with Space-drag, middle-button drag or keyboard arrow shortcuts without changing element coordinates.
+- [Fit the drawing](fit-drawing.md) frames all canvas elements with a margin or restores the starting view on an empty canvas via a toolbar control or Shift+1 / Ctrl+1.
 
 ## Design
 

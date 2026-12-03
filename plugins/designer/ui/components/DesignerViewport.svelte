@@ -4,6 +4,7 @@
   import * as Field from '@mannie/plugin-sdk/components/field';
   import { Slider } from '@mannie/plugin-sdk/components/slider';
   import { formatCount } from '@mannie/plugin-sdk/format';
+  import Maximize2Icon from '@mannie/plugin-sdk/icons/maximize-2';
   import Redo2Icon from '@mannie/plugin-sdk/icons/redo-2';
   import Undo2Icon from '@mannie/plugin-sdk/icons/undo-2';
   import ZoomInIcon from '@mannie/plugin-sdk/icons/zoom-in';
@@ -17,7 +18,7 @@
   import { historyShortcutOf } from '../utils/canvas-history.js';
   import { nudgeDirectionOf } from '../utils/canvas-move.js';
   import { hasGeometry } from '../utils/canvas-selection.js';
-  import { zoomShortcutOf } from '../utils/canvas-view.js';
+  import { fitShortcutOf, zoomShortcutOf } from '../utils/canvas-view.js';
   import { watchViewport } from '../utils/viewport-placement.js';
 
   import GeometryFields from './GeometryFields.svelte';
@@ -157,6 +158,11 @@
       } else {
         viewport.resetZoom();
       }
+      return;
+    }
+    if (fitShortcutOf(event) && outsideTextInput) {
+      event.preventDefault();
+      viewport.fitDrawing();
     }
   }
 
@@ -458,6 +464,18 @@
         onclick={() => viewport.zoomIn()}
       >
         <ZoomInIcon class="size-4" />
+      </Button>
+
+      <Button
+        aria-label={viewport.hasElements ? m.designer_zoom_fit() : m.designer_zoom_fit_empty()}
+        data-designer-zoom-fit=""
+        disabled={!viewport.canSelect}
+        size="sm"
+        title={viewport.hasElements ? m.designer_zoom_fit() : m.designer_zoom_fit_empty()}
+        variant="outline"
+        onclick={() => viewport.fitDrawing()}
+      >
+        <Maximize2Icon class="size-4" />
       </Button>
     </div>
   </div>

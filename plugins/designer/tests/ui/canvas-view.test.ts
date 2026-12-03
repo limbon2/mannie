@@ -4,6 +4,9 @@ import { clientPoint, documentPoint, IDENTITY_VIEW } from '../../ui/utils/canvas
 import {
   clampOrigin,
   clampZoom,
+  FIT_MARGIN_PX,
+  fitElementsView,
+  fitShortcutOf,
   formatZoomPercent,
   IDLE_PAN,
   MAX_ZOOM,
@@ -21,7 +24,12 @@ import {
   zoomShortcutOf,
 } from '../../ui/utils/canvas-view.js';
 
-const BOUNDS = { height: 400, width: 600, x: 100, y: 50 };
+const BOUNDS = {
+  height: 400,
+  width: 600,
+  x: 100,
+  y: 50,
+};
 
 describe('camera zoom calculations', () => {
   it('keeps the document point under the pointer fixed across zoom changes', () => {
@@ -76,13 +84,25 @@ describe('camera zoom calculations', () => {
   });
 
   it('matches zoom keyboard shortcuts', () => {
-    const base = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+    const base = {
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+    };
     expect(zoomShortcutOf({ ...base, ctrlKey: true, key: '=' })).toBe('in');
     expect(zoomShortcutOf({ ...base, ctrlKey: true, key: '+' })).toBe('in');
     expect(zoomShortcutOf({ ...base, ctrlKey: true, key: '-' })).toBe('out');
     expect(zoomShortcutOf({ ...base, ctrlKey: true, key: '0' })).toBe('reset');
     expect(zoomShortcutOf({ ...base, key: '=', metaKey: true })).toBe('in');
-    expect(zoomShortcutOf({ ...base, altKey: true, ctrlKey: true, key: '=' })).toBeNull();
+    expect(
+      zoomShortcutOf({
+        ...base,
+        altKey: true,
+        ctrlKey: true,
+        key: '=',
+      }),
+    ).toBeNull();
     expect(zoomShortcutOf({ ...base, key: '=' })).toBeNull();
   });
 
@@ -97,7 +117,12 @@ describe('camera zoom calculations', () => {
     expect(panByDirection(IDENTITY_VIEW, 'down', true).origin).toEqual({ x: 0, y: PAN_SHIFT_STEP_PX });
 
     // Pure pan reducer updates on move, suppresses trailing click on up and restores on cancel.
-    const started = reducePan(IDLE_PAN, { client: { x: 50, y: 50 }, kind: 'down', pointerId: 1, view: IDENTITY_VIEW });
+    const started = reducePan(IDLE_PAN, {
+      client: { x: 50, y: 50 },
+      kind: 'down',
+      pointerId: 1,
+      view: IDENTITY_VIEW,
+    });
     const moved = reducePan(started.state, { client: { x: 110, y: 80 }, kind: 'move', pointerId: 1 });
     expect(moved.effect).toEqual({ kind: 'view', view: { origin: { x: -60, y: -30 }, zoom: 1 } });
 
@@ -110,5 +135,119 @@ describe('camera zoom calculations', () => {
     expect(ended.state).toEqual(IDLE_PAN);
     expect(ended.effect).toEqual({ kind: 'view', view: { origin: { x: -80, y: -30 }, zoom: 1 } });
     expect(ended.suppressClick).toBe(true);
+  });
+
+  it('frames single, rotated and multiple elements with a margin and restores identity when empty', () => {
+    // Empty document restores identity view.
+    expect(fitElementsView([], BOUNDS)).toEqual(IDENTITY_VIEW);
+
+    // Single 240x160 rectangle in a 600x400 viewport with 48px margin:
+    // available = 504 x 304 -> zoom = min(504/240, 304/160) = min(2.1, 1.9) = 1.9
+    const single = {
+      height: 160,
+      rotation: 0,
+      width: 240,
+      x: 64,
+      y: 64,
+    };
+    const fitted = fitElementsView([single], BOUNDS);
+    expect(fitted.zoom).toBeCloseTo((400 - 2 * FIT_MARGIN_PX) / 160, 6);
+    const singleCenter = clientPoint({ x: 184, y: 144 }, BOUNDS, fitted);
+    expect(singleCenter.x).toBeCloseTo(BOUNDS.x + BOUNDS.width / 2, 4);
+    expect(singleCenter.y).toBeCloseTo(BOUNDS.y + BOUNDS.height / 2, 4);
+
+    // Rotated 90-degree rectangle has swapped width/height (160x240):
+    // available = 504 x 304 -> zoom = min(504/160, 304/240) = 304/240
+    const rotated = {
+      height: 160,
+      rotation: 90,
+      width: 240,
+      x: 64,
+      y: 64,
+    };
+    const fittedRotated = fitElementsView([rotated], BOUNDS);
+    expect(fittedRotated.zoom).toBeCloseTo((400 - 2 * FIT_MARGIN_PX) / 240, 6);
+
+    // Multiple elements frame their combined bounding box: [0..600] x [0..400].
+    const multi = [
+      {
+        height: 100,
+        rotation: 0,
+        width: 100,
+        x: 0,
+        y: 0,
+      },
+      {
+        height: 100,
+        rotation: 0,
+        width: 100,
+        x: 500,
+        y: 300,
+      },
+    ];
+    const fittedMulti = fitElementsView(multi, BOUNDS);
+    expect(fittedMulti.zoom).toBeCloseTo((400 - 2 * FIT_MARGIN_PX) / 400, 6);
+    const multiCenter = clientPoint({ x: 300, y: 200 }, BOUNDS, fittedMulti);
+    expect(multiCenter.x).toBeCloseTo(BOUNDS.x + BOUNDS.width / 2, 4);
+    expect(multiCenter.y).toBeCloseTo(BOUNDS.y + BOUNDS.height / 2, 4);
+
+    // Tiny element clamps zoom to MAX_ZOOM; huge span clamps zoom to MIN_ZOOM.
+    expect(
+      fitElementsView(
+        [
+          {
+            height: 1,
+            rotation: 0,
+            width: 1,
+            x: 0,
+            y: 0,
+          },
+        ],
+        BOUNDS,
+      ).zoom,
+    ).toBe(MAX_ZOOM);
+    expect(
+      fitElementsView(
+        [
+          {
+            height: 20_000,
+            rotation: 0,
+            width: 20_000,
+            x: 0,
+            y: 0,
+          },
+        ],
+        BOUNDS,
+      ).zoom,
+    ).toBe(MIN_ZOOM);
+
+    // Fit keyboard shortcuts match Shift+1 and Ctrl/Cmd+1 only.
+    const base = {
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+    };
+    expect(fitShortcutOf({ ...base, key: '!', shiftKey: true })).toBe(true);
+    expect(fitShortcutOf({ ...base, key: '1', shiftKey: true })).toBe(true);
+    expect(fitShortcutOf({ ...base, ctrlKey: true, key: '1' })).toBe(true);
+    expect(fitShortcutOf({ ...base, key: '1', metaKey: true })).toBe(true);
+    expect(fitShortcutOf({ ...base, key: '1' })).toBe(false);
+    expect(
+      fitShortcutOf({
+        ...base,
+        altKey: true,
+        key: '!',
+        shiftKey: true,
+      }),
+    ).toBe(false);
+    expect(
+      fitShortcutOf({
+        ...base,
+        ctrlKey: true,
+        key: '1',
+        shiftKey: true,
+      }),
+    ).toBe(false);
   });
 });

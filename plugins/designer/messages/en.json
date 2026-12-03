@@ -15,6 +15,8 @@
   "designer_zoom_in": "Zoom in",
   "designer_zoom_out": "Zoom out",
   "designer_zoom_reset": "Reset zoom to 100%",
+  "designer_zoom_fit": "Fit drawing",
+  "designer_zoom_fit_empty": "Reset view (canvas is empty)",
   "designer_selection_empty": "Nothing selected.",
   "designer_selection_rectangle": "Rectangle selected. X {x}, Y {y}, width {width}, height {height}.",
   "designer_selection_rectangle_rotated": "Rectangle selected. X {x}, Y {y}, width {width}, height {height}, angle {rotation} degrees.",

@@ -1372,8 +1372,18 @@ describe('rotating the rectangle with the handle and angle field', () => {
 describe('zooming the camera view', () => {
   it('zooms around the pointer, steps presets, resets to 100% and keeps hit testing aligned without store writes', async () => {
     const session = await selectedViewport();
-    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
-    session.place({ bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true });
+    const wideRect = {
+      height: 400,
+      width: 600,
+      x: 0,
+      y: 0,
+    };
+    session.place({
+      bounds: wideRect,
+      clip: wideRect,
+      scaleFactor: 1,
+      visible: true,
+    });
     await vi.waitFor(() => expect(session.canZoomIn).toBe(true));
 
     // Wheel zoom around the rectangle's top-left corner (64, 64).
@@ -1411,8 +1421,18 @@ describe('zooming the camera view', () => {
 
   it('pans via Space-drag, middle-button drag and keyboard without selecting or modifying elements', async () => {
     const session = new ProjectViewport('pan-project');
-    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
-    session.place({ bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true });
+    const wideRect = {
+      height: 400,
+      width: 600,
+      x: 0,
+      y: 0,
+    };
+    session.place({
+      bounds: wideRect,
+      clip: wideRect,
+      scaleFactor: 1,
+      visible: true,
+    });
     await session.open();
     ready('lease-pan');
     await vi.waitFor(() => expect(session.canSelect).toBe(true));
@@ -1453,6 +1473,22 @@ describe('zooming the camera view', () => {
     // Keyboard pan moves the view without touching stored geometry.
     session.panByKey('right', false);
     expect(session.view.origin).toEqual({ x: -20, y: -40 });
+    expect(core.commitViewportGeometry).not.toHaveBeenCalled();
+
+    // Fit frames the rectangle centered in the 600x400 viewport with 48px margin, without store writes.
+    expect(session.hasElements).toBe(true);
+    session.fitDrawing();
+    const expectedZoom = (400 - 96) / 160;
+    expect(session.view.zoom).toBeCloseTo(expectedZoom, 6);
+    const centered = clientPoint({ x: 184, y: 144 }, wideRect, session.view);
+    expect(centered.x).toBeCloseTo(300, 4);
+    expect(centered.y).toBeCloseTo(200, 4);
+    await vi.waitFor(() =>
+      expect(core.setViewportView).toHaveBeenLastCalledWith(expect.objectContaining({ zoom: session.view.zoom })),
+    );
+    const viewCallsAfterFit = core.setViewportView.mock.calls.length;
+    session.fitDrawing();
+    expect(core.setViewportView).toHaveBeenCalledTimes(viewCallsAfterFit);
     expect(core.commitViewportGeometry).not.toHaveBeenCalled();
   });
 });

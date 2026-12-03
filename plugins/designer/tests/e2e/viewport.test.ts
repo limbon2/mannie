@@ -1911,6 +1911,34 @@ describe('Designer native viewport', () => {
     await clickCanvas(350, 250);
     await expect(xField).toBeEnabled();
     await expect(xField).toHaveValue('64');
+
+    // Fit via toolbar frames the panned rectangle centered in the viewport without writing the store.
+    const zoomFit = $('[data-designer-zoom-fit]');
+    await zoomFit.click();
+    await browser.waitUntil(async () => (await zoomReset.getAttribute('data-designer-zoom')) !== '100');
+    const fittedZoomFromButton = await zoomReset.getAttribute('data-designer-zoom');
+    expect(Number(fittedZoomFromButton)).toBeGreaterThan(100);
+    expect(storedElement(ZOOM_PROJECT)).toMatchObject({ ...SEED, revision: baseRevision });
+
+    // Clicking the center of the viewport hits the newly fitted rectangle.
+    await clickCanvas(10, 10);
+    await expect(xField).toBeDisabled();
+    const viewportMid = await browser.execute((selector) => {
+      const rect = document.querySelector(selector)?.getBoundingClientRect();
+      if (!rect) {
+        throw new Error('canvas missing');
+      }
+      return { x: Math.round(rect.width / 2), y: Math.round(rect.height / 2) };
+    }, PLACEHOLDER);
+    await clickCanvas(viewportMid.x, viewportMid.y);
+    await expect(xField).toBeEnabled();
+    await expect(xField).toHaveValue('64');
+
+    // Resetting to 100% and pressing Ctrl+1 reaches the exact same fitted view as the toolbar button.
+    await zoomReset.click();
+    await expect(zoomReset).toHaveAttribute('data-designer-zoom', '100');
+    await browser.keys([Key.Ctrl, '1']);
+    await expect(zoomReset).toHaveAttribute('data-designer-zoom', String(fittedZoomFromButton));
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

@@ -3,7 +3,15 @@ import type { LayerRect } from '@mannie/plugin-sdk/surface';
 import { DOCUMENT_LIMIT } from './canvas-geometry.js';
 import type { ShortcutKeyInput } from './canvas-history.js';
 import type { NudgeDirection } from './canvas-move.js';
-import { documentPoint, IDENTITY_VIEW, type Point, type View } from './canvas-selection.js';
+import { rotatedBoundingBox } from './canvas-rotate.js';
+import {
+  documentPoint,
+  hasGeometry,
+  IDENTITY_VIEW,
+  type Point,
+  type RotatableGraphicsRect,
+  type View,
+} from './canvas-selection.js';
 
 /** Smallest supported viewport magnification (ADR-0087). */
 export const MIN_ZOOM = 0.05;
@@ -13,6 +21,8 @@ export const MAX_ZOOM = 64;
 export const PAN_STEP_PX = 40;
 /** Shift-accelerated keyboard pan step in CSS pixels. */
 export const PAN_SHIFT_STEP_PX = 120;
+/** Default viewport margin in CSS pixels when fitting elements into view. */
+export const FIT_MARGIN_PX = 48;
 
 const ZOOM_STOPS: readonly number[] = [0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
 
@@ -252,4 +262,64 @@ export function reducePan(state: PanState, event: PanEvent): PanTransition {
   const final = panView(state.startView, event.client.x - state.startClient.x, event.client.y - state.startClient.y);
   const effect: PanEffect = sameView(final, state.current) ? { kind: 'none' } : { kind: 'view', view: final };
   return { effect, state: IDLE_PAN, suppressClick: true };
+}
+
+/** Frames every finite element inside the viewport with a CSS pixel margin, or restores identity when empty. */
+export function fitElementsView(
+  elements: readonly RotatableGraphicsRect[],
+  bounds: LayerRect,
+  marginPx = FIT_MARGIN_PX,
+): View {
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let count = 0;
+
+  for (const element of elements) {
+    if (!hasGeometry(element)) {
+      continue;
+    }
+    const rotation = element.rotation ?? 0;
+    const box = rotatedBoundingBox(element, Number.isFinite(rotation) ? rotation : 0);
+
+    minX = Math.min(minX, box.x);
+    minY = Math.min(minY, box.y);
+    maxX = Math.max(maxX, box.x + box.width);
+    maxY = Math.max(maxY, box.y + box.height);
+    count += 1;
+  }
+
+  const validBounds = count > 0 && bounds.width > 0 && bounds.height > 0;
+  if (!validBounds) {
+    return IDENTITY_VIEW;
+  }
+
+  const boxWidth = Math.max(1, maxX - minX);
+  const boxHeight = Math.max(1, maxY - minY);
+  const margin = Math.max(0, marginPx);
+  const availableWidth = Math.max(1, bounds.width - 2 * margin);
+  const availableHeight = Math.max(1, bounds.height - 2 * margin);
+  const zoom = clampZoom(Math.min(availableWidth / boxWidth, availableHeight / boxHeight));
+  const centerX = (minX + maxX) / 2;
+  const centerY = (minY + maxY) / 2;
+  return {
+    origin: {
+      x: clampOrigin(centerX - bounds.width / (2 * zoom)),
+      y: clampOrigin(centerY - bounds.height / (2 * zoom)),
+    },
+    zoom,
+  };
+}
+
+/** Matches Shift+1 or Ctrl/Cmd+1 for fitting the drawing into view. */
+export function fitShortcutOf(input: ShortcutKeyInput): boolean {
+  if (input.isComposing || input.altKey) {
+    return false;
+  }
+  const hasPrimaryModifier = input.ctrlKey || input.metaKey;
+  const isCtrlOne = hasPrimaryModifier && !input.shiftKey && input.key === '1';
+  const isShiftOneKey = input.key === '!' || input.key === '1';
+  const isShiftOne = !hasPrimaryModifier && input.shiftKey && isShiftOneKey;
+  return isCtrlOne || isShiftOne;
 }
