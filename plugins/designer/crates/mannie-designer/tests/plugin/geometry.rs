@@ -771,7 +771,7 @@ async fn multi_selection_draws_aggregate_box_and_batch_create_restores_exact_pos
     let third_id = created["elementIds"][1].as_str().unwrap().to_owned();
     graphics.calls();
 
-    // Multi-selecting first and third draws 2 member outlines + 1 aggregate box + 4 corner handles = 7 overlays.
+    // Multi-selecting first and third draws 2 member outlines + 1 aggregate box + stem + 4 corners + rotation handle = 9 overlays.
     hosted
         .invoke(
             "set_viewport_selection",
@@ -780,7 +780,7 @@ async fn multi_selection_draws_aggregate_box_and_batch_create_restores_exact_pos
         .await
         .unwrap();
     let scene = drawn_scene(&graphics);
-    assert_eq!(scene.overlays.len(), 7);
+    assert_eq!(scene.overlays.len(), 9);
     let mannie_plugin_sdk::services::graphics::GraphicsOverlay::RectangleOutline(aggregate) =
         scene.overlays[2]
     else {

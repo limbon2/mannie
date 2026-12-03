@@ -58,6 +58,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Marquee](marquee.md) adds empty-canvas marquee drag selection with a native translucent overlay, rotated partial-overlap hit testing, Shift additive selection and Escape restore.
 - [Move a selection](move-selection.md) moves all selected elements together via pointer drag, arrow nudging or aggregate X/Y fields with rigid-body boundary clamping and single-step undo.
 - [Resize a selection](resize-selection.md) draws aggregate corner handles and scales multi-element selections about the opposite handle or via aggregate Width and Height fields with single-step undo.
+- [Rotate a selection](rotate-selection.md) draws an aggregate rotation handle and rotates multi-element selections about their center via the handle or Angle field with Shift snapping and single-step undo.
 
 ## Design
 

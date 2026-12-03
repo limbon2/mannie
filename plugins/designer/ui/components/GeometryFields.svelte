@@ -141,7 +141,7 @@
       </Field.Field>
     {/each}
 
-    <Field.Field class="min-w-0 gap-1" data-disabled={!viewport.canEditGeometry} data-invalid={rotationInvalid}>
+    <Field.Field class="min-w-0 gap-1" data-disabled={!viewport.canEditRotation} data-invalid={rotationInvalid}>
       <Field.Label for={`${id}-rotation`}>{m.designer_geometry_rotation()}</Field.Label>
       <Input
         id={`${id}-rotation`}
@@ -150,7 +150,7 @@
         aria-invalid={rotationInvalid}
         autocomplete="off"
         data-designer-geometry="rotation"
-        disabled={!viewport.canEditGeometry}
+        disabled={!viewport.canEditRotation}
         inputmode="decimal"
         type="text"
         value={viewport.rotationText()}

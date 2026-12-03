@@ -2,6 +2,9 @@ import type { LayerRect } from '@mannie/plugin-sdk/surface';
 
 import type { GraphicsRect } from '../generated/bindings.js';
 
+import { DOCUMENT_LIMIT } from './canvas-geometry.js';
+import type { SnapshotTransform } from './canvas-history.js';
+import { sameTransforms } from './canvas-move.js';
 import {
   clientPoint,
   containsPoint,
@@ -316,4 +319,270 @@ export function reduceRotate(state: RotateState, event: RotateEvent): RotateTran
     return { effect: { kind: 'restore' }, state: IDLE_ROTATE, suppressClick: true };
   }
   return { effect: { kind: 'commit', rotation: final }, state: IDLE_ROTATE, suppressClick: true };
+}
+
+export interface GroupRotateIdle {
+  kind: 'idle';
+}
+
+export interface GroupRotatePending {
+  baseRotation: number;
+  centerClient: Point;
+  centerDoc: Point;
+  kind: 'pending';
+  pointerId: number;
+  shift: boolean;
+  startAngle: number;
+  startClient: Point;
+  startItems: readonly SnapshotTransform[];
+}
+
+export interface GroupRotateActive {
+  baseRotation: number;
+  centerClient: Point;
+  centerDoc: Point;
+  current: readonly SnapshotTransform[];
+  displayRotation: number;
+  kind: 'rotating';
+  lastClient: Point;
+  pointerId: number;
+  shift: boolean;
+  startAngle: number;
+  startClient: Point;
+  startItems: readonly SnapshotTransform[];
+}
+
+export type GroupRotateState = GroupRotateActive | GroupRotateIdle | GroupRotatePending;
+
+export type GroupRotateEvent =
+  | {
+      aggregateBounds: LayerRect;
+      baseRotation: number;
+      bounds: LayerRect;
+      client: Point;
+      items: readonly SnapshotTransform[];
+      kind: 'down';
+      pointerId: number;
+      shift?: boolean;
+      view?: View;
+    }
+  | { client: Point; kind: 'move'; pointerId: number; shift?: boolean }
+  | { client: Point; kind: 'up'; pointerId: number; shift?: boolean }
+  | { kind: 'cancel'; pointerId?: number }
+  | { kind: 'modifiers'; shift: boolean };
+
+export type GroupRotateEffect =
+  | { kind: 'commit'; transforms: readonly SnapshotTransform[] }
+  | { kind: 'none' }
+  | { kind: 'preview'; rotation: number; transforms: readonly SnapshotTransform[] }
+  | { kind: 'restore' };
+
+export interface GroupRotateTransition {
+  effect: GroupRotateEffect;
+  state: GroupRotateState;
+  suppressClick: boolean;
+}
+
+export const IDLE_GROUP_ROTATE: GroupRotateIdle = { kind: 'idle' };
+
+/** Returns the shared angle when every element has the same rotation, or 0 for mixed angles. */
+export function commonRotation(elements: readonly { rotation?: number | null }[]): number {
+  if (elements.length === 0) {
+    return 0;
+  }
+  const first = normalizeRotation(elements[0].rotation ?? 0);
+  const allMatch = elements.every((element) => normalizeRotation(element.rotation ?? 0) === first);
+  return allMatch ? first : 0;
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function clampAxis(value: number, size: number): number {
+  const min = -DOCUMENT_LIMIT;
+  const max = DOCUMENT_LIMIT - size;
+  let clamped = Math.min(Math.max(value, min), max);
+  if (clamped + size > DOCUMENT_LIMIT) {
+    clamped -= Number.EPSILON * DOCUMENT_LIMIT;
+  }
+  return normalizeZero(clamped);
+}
+
+/** Rotates every member's center and orientation about the aggregate center while keeping bounds valid. */
+export function rotatedSelection(
+  items: readonly SnapshotTransform[],
+  center: Point,
+  deltaDegrees: number,
+): SnapshotTransform[] {
+  const empty = items.length === 0;
+  const noDelta = !Number.isFinite(deltaDegrees) || deltaDegrees === 0;
+  if (empty || noDelta) {
+    return [...items];
+  }
+  return items.map((item) => {
+    const memberCenter = rectCenter(item);
+    const nextCenter = rotatePoint(memberCenter, center, deltaDegrees);
+    const nextRotation = normalizeRotation(item.rotation + deltaDegrees);
+    return {
+      elementId: item.elementId,
+      height: item.height,
+      rotation: nextRotation,
+      width: item.width,
+      x: clampAxis(nextCenter.x - item.width / 2, item.width),
+      y: clampAxis(nextCenter.y - item.height / 2, item.height),
+    };
+  });
+}
+
+function groupRotationDelta(state: GroupRotateActive | GroupRotatePending, client: Point, shift: boolean): number {
+  const dx = client.x - state.centerClient.x;
+  const dy = client.y - state.centerClient.y;
+  const atCenter = dx === 0 && dy === 0;
+  if (atCenter) {
+    return 0;
+  }
+  const angle = Math.atan2(dy, dx);
+  const rawDelta = ((angle - state.startAngle) * 180) / Math.PI;
+  const targetDisplay = normalizeRotation(state.baseRotation + rawDelta);
+  const finalDisplay = shift ? snapRotation(targetDisplay) : normalizeRotation(Math.round(targetDisplay * 100) / 100);
+  return normalizeRotation(finalDisplay - state.baseRotation);
+}
+
+/** Pure pointer-rotation reducer for multi-element aggregate rotation handles. */
+export function reduceGroupRotate(state: GroupRotateState, event: GroupRotateEvent): GroupRotateTransition {
+  const unchanged: GroupRotateTransition = { effect: { kind: 'none' }, state, suppressClick: false };
+
+  if (event.kind === 'down') {
+    const busy = state.kind !== 'idle';
+    const empty = event.items.length === 0;
+    if (busy || empty) {
+      return unchanged;
+    }
+    const view = event.view ?? IDENTITY_VIEW;
+    const centerDoc = rectCenter(event.aggregateBounds);
+    const centerClient = clientPoint(centerDoc, event.bounds, view);
+    const startAngle = Math.atan2(event.client.y - centerClient.y, event.client.x - centerClient.x);
+    const nextState: GroupRotatePending = {
+      baseRotation: normalizeRotation(event.baseRotation),
+      centerClient,
+      centerDoc,
+      kind: 'pending',
+      pointerId: event.pointerId,
+      shift: Boolean(event.shift),
+      startAngle,
+      startClient: event.client,
+      startItems: event.items,
+    };
+    return { effect: { kind: 'none' }, state: nextState, suppressClick: false };
+  }
+
+  if (event.kind === 'cancel') {
+    if (state.kind === 'idle') {
+      return unchanged;
+    }
+    const wrongPointer = event.pointerId !== undefined && state.pointerId !== event.pointerId;
+    if (wrongPointer) {
+      return unchanged;
+    }
+    if (state.kind === 'pending') {
+      return { effect: { kind: 'none' }, state: IDLE_GROUP_ROTATE, suppressClick: true };
+    }
+    return { effect: { kind: 'restore' }, state: IDLE_GROUP_ROTATE, suppressClick: true };
+  }
+
+  if (event.kind === 'modifiers') {
+    const unchangedShift = state.kind === 'idle' || state.shift === event.shift;
+    if (unchangedShift) {
+      return unchanged;
+    }
+    if (state.kind === 'pending') {
+      return { effect: { kind: 'none' }, state: { ...state, shift: event.shift }, suppressClick: false };
+    }
+    const delta = groupRotationDelta(state, state.lastClient, event.shift);
+    const displayRotation = normalizeRotation(state.baseRotation + delta);
+    const transforms = rotatedSelection(state.startItems, state.centerDoc, delta);
+    const nextState: GroupRotateActive = {
+      ...state,
+      current: transforms,
+      displayRotation,
+      shift: event.shift,
+    };
+    const sameResult = displayRotation === state.displayRotation && sameTransforms(transforms, state.current);
+    const effect: GroupRotateEffect = sameResult
+      ? { kind: 'none' }
+      : { kind: 'preview', rotation: displayRotation, transforms };
+    return { effect, state: nextState, suppressClick: false };
+  }
+
+  const inactive = state.kind === 'idle' || state.pointerId !== event.pointerId;
+  if (inactive) {
+    return unchanged;
+  }
+
+  const shift = event.shift ?? state.shift;
+
+  if (event.kind === 'move') {
+    if (state.kind === 'pending') {
+      const distance = Math.hypot(event.client.x - state.startClient.x, event.client.y - state.startClient.y);
+      if (distance < ROTATION_THRESHOLD_PX) {
+        if (shift === state.shift) {
+          return unchanged;
+        }
+        return { effect: { kind: 'none' }, state: { ...state, shift }, suppressClick: false };
+      }
+      const delta = groupRotationDelta(state, event.client, shift);
+      const displayRotation = normalizeRotation(state.baseRotation + delta);
+      const transforms = rotatedSelection(state.startItems, state.centerDoc, delta);
+      const nextState: GroupRotateActive = {
+        baseRotation: state.baseRotation,
+        centerClient: state.centerClient,
+        centerDoc: state.centerDoc,
+        current: transforms,
+        displayRotation,
+        kind: 'rotating',
+        lastClient: event.client,
+        pointerId: state.pointerId,
+        shift,
+        startAngle: state.startAngle,
+        startClient: state.startClient,
+        startItems: state.startItems,
+      };
+      const effect: GroupRotateEffect = sameTransforms(transforms, state.startItems)
+        ? { kind: 'none' }
+        : { kind: 'preview', rotation: displayRotation, transforms };
+      return { effect, state: nextState, suppressClick: false };
+    }
+
+    const delta = groupRotationDelta(state, event.client, shift);
+    const displayRotation = normalizeRotation(state.baseRotation + delta);
+    const transforms = rotatedSelection(state.startItems, state.centerDoc, delta);
+    const nextState: GroupRotateActive = {
+      ...state,
+      current: transforms,
+      displayRotation,
+      lastClient: event.client,
+      shift,
+    };
+    const sameDisplay = displayRotation === state.displayRotation;
+    if (sameDisplay && sameTransforms(transforms, state.current)) {
+      return { effect: { kind: 'none' }, state: nextState, suppressClick: false };
+    }
+    return {
+      effect: { kind: 'preview', rotation: displayRotation, transforms },
+      state: nextState,
+      suppressClick: false,
+    };
+  }
+
+  if (state.kind === 'pending') {
+    return { effect: { kind: 'none' }, state: IDLE_GROUP_ROTATE, suppressClick: true };
+  }
+
+  const delta = groupRotationDelta(state, event.client, shift);
+  const final = rotatedSelection(state.startItems, state.centerDoc, delta);
+  if (sameTransforms(final, state.startItems)) {
+    return { effect: { kind: 'restore' }, state: IDLE_GROUP_ROTATE, suppressClick: true };
+  }
+  return { effect: { kind: 'commit', transforms: final }, state: IDLE_GROUP_ROTATE, suppressClick: true };
 }

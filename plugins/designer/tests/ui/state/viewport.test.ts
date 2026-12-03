@@ -2296,4 +2296,87 @@ describe('adding multiple rectangles', () => {
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeResize + 3));
     expect(session.confirmed?.elements.map((el) => [el.x, el.width])).toEqual(afterHandle);
   });
+
+  it('rotates a multi-selection via aggregate handle and Angle field identically, updates hit testing and undoes in one step', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 600, width: 800, x: 0, y: 0 };
+    const widePlacement = { bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true };
+    session.place(widePlacement);
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenLastCalledWith(expect.objectContaining({ placement: widePlacement })),
+    );
+
+    // Position two horizontal 80x40 elements at (60, 100) and (180, 100) -> aggregate center (160, 120).
+    session.changeGeometry('x', '60');
+    session.commitGeometry('x');
+    session.changeGeometry('y', '100');
+    session.commitGeometry('y');
+    session.changeGeometry('width', '80');
+    session.commitGeometry('width');
+    session.changeGeometry('height', '40');
+    session.commitGeometry('height');
+    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.height).toBe(40));
+
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    session.changeGeometry('x', '180');
+    session.commitGeometry('x');
+    session.changeGeometry('y', '100');
+    session.commitGeometry('y');
+    session.changeGeometry('width', '80');
+    session.commitGeometry('width');
+    session.changeGeometry('height', '40');
+    session.commitGeometry('height');
+    await vi.waitFor(() => expect(session.confirmed?.elements[1]?.x).toBe(180));
+
+    session.selectById('rectangle');
+    session.selectById('created-1', { toggle: true });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle', 'created-1']));
+    expect(session.canEditRotation).toBe(true);
+    expect(session.rotationText()).toBe('0');
+
+    const agg = session.aggregateSelectionBounds;
+    expect(agg).not.toBeNull();
+    if (!agg) {
+      return;
+    }
+    const handle = rotationHandleClientPoint(agg, 0, wideRect);
+    session.hoverCanvas(wideRect, handle);
+    expect(session.cursor).toBe('grab');
+
+    // Drag aggregate rotation handle 90 deg CW (to the right of center (160, 120)).
+    const revBeforeRotate = session.confirmed?.revision ?? 0;
+    expect(session.beginDrag({ bounds: wideRect, client: handle, pointerId: 1 })).toBe(true);
+    expect(session.cursor).toBe('grabbing');
+    session.moveDrag(1, { x: 240, y: 120 }, { alt: false, shift: true });
+    expect(session.rotating).toBe(true);
+    expect(session.rotationText()).toBe('90');
+    session.endDrag(1, { x: 240, y: 120 }, { alt: false, shift: true });
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeRotate + 1));
+    const afterHandle = session.confirmed?.elements.map((el) => [el.x, el.y, el.rotation]);
+    expect(session.confirmed?.elements.map((el) => el.rotation)).toEqual([90, 90]);
+    expect(session.rotationText()).toBe('90');
+
+    // Hit testing follows the rotated shapes: old left-element spot (70, 120) now misses, new top spot (160, 45) hits 'rectangle'.
+    session.select({ bounds: wideRect, client: { x: 70, y: 120 }, kind: 'point' });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual([]));
+    session.select({ bounds: wideRect, client: { x: 160, y: 45 }, kind: 'point' });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle']));
+
+    // Re-select both and undo once -> restores both to 0 deg at original positions.
+    session.selectById('created-1', { toggle: true });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle', 'created-1']));
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeRotate + 2));
+    expect(session.confirmed?.elements.map((el) => [el.x, el.y, el.rotation])).toEqual([
+      [60, 100, 0],
+      [180, 100, 0],
+    ]);
+
+    // Typing 90 into the Angle field produces the exact same member positions and rotations as dragging the handle.
+    session.changeRotation('90');
+    session.commitRotation();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeRotate + 3));
+    expect(session.confirmed?.elements.map((el) => [el.x, el.y, el.rotation])).toEqual(afterHandle);
+  });
 });

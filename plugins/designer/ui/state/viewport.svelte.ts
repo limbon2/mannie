@@ -87,10 +87,17 @@ import {
   type ResizeTransition,
 } from '../utils/canvas-resize.js';
 import {
+  commonRotation,
+  type GroupRotateState,
+  type GroupRotateTransition,
   hitRotationHandle,
+  IDLE_GROUP_ROTATE,
   IDLE_ROTATE,
   normalizeRotation,
+  rectCenter,
+  reduceGroupRotate,
   reduceRotate,
+  rotatedSelection,
   type RotateState,
   type RotateTransition,
 } from '../utils/canvas-rotate.js';
@@ -373,6 +380,7 @@ export class ProjectViewport {
   #resize: ResizeState = IDLE_RESIZE;
   #groupResize: GroupResizeState = IDLE_GROUP_RESIZE;
   #rotate: RotateState = IDLE_ROTATE;
+  #groupRotate: GroupRotateState = IDLE_GROUP_ROTATE;
   #pan: PanState = IDLE_PAN;
   #nudge: NudgeState = IDLE_NUDGE;
   #groupNudge: GroupNudgeState = IDLE_GROUP_NUDGE;
@@ -491,8 +499,9 @@ export class ProjectViewport {
     if (element !== null) {
       this.#fields.reset(this.#presentedGeometry, this.#presentedRotation ?? 0);
     } else if (this.#wantedSelection.length > 1) {
-      const aggregate = selectionBounds(this.#activeEditElements());
-      this.#fields.reset(aggregate, 0);
+      const targets = this.#activeEditElements();
+      const aggregate = selectionBounds(targets);
+      this.#fields.reset(aggregate, commonRotation(targets));
     } else {
       this.#fields.reset(null, 0);
     }
@@ -631,6 +640,10 @@ export class ProjectViewport {
   }
 
   canEditField(_field: GeometryField): boolean {
+    return this.canEditGeometry || this.canEditMultiSelection;
+  }
+
+  get canEditRotation(): boolean {
     return this.canEditGeometry || this.canEditMultiSelection;
   }
 
@@ -921,7 +934,7 @@ export class ProjectViewport {
   }
 
   get cursor(): CanvasCursor {
-    const rotatingHandle = this.#rotate.kind !== 'idle';
+    const rotatingHandle = this.#rotate.kind !== 'idle' || this.#groupRotate.kind !== 'idle';
     if (this.panning || rotatingHandle) {
       return 'grabbing';
     }
@@ -936,10 +949,10 @@ export class ProjectViewport {
     if (this.activeHandle !== null) {
       return handleCursor(this.activeHandle, rotation);
     }
-    if (this.canEditGeometry && this.#hoverRotate) {
+    const canHoverHandle = this.canEditGeometry || this.canEditMultiSelection;
+    if (canHoverHandle && this.#hoverRotate) {
       return 'grab';
     }
-    const canHoverHandle = this.canEditGeometry || this.canEditMultiSelection;
     const handle = canHoverHandle ? this.#hoverHandle : null;
     return handleCursor(handle, rotation);
   }
@@ -962,7 +975,7 @@ export class ProjectViewport {
   }
 
   rotationText(): string {
-    if (this.selectedId === null) {
+    if (this.selectedIds.length === 0) {
       return '';
     }
     if (this.#rotationPreview !== null) {
@@ -977,8 +990,8 @@ export class ProjectViewport {
   }
 
   rotationInvalid(): boolean {
-    const selected = this.selectedId !== null;
-    return selected && this.#fields.rotationInvalid();
+    const hasSelection = this.selectedIds.length > 0;
+    return hasSelection && this.#fields.rotationInvalid();
   }
 
   #applyMultiFieldEdit(
@@ -1026,13 +1039,24 @@ export class ProjectViewport {
   }
 
   changeRotation(text: string): void {
-    if (!this.canEditGeometry) {
+    if (!this.canEditRotation) {
       return;
     }
     this.flushNudge();
     this.cancelDrag();
     this.#cancelFill();
     this.#fields.changeRotation(text);
+    if (this.canEditMultiSelection) {
+      const preview = this.#fields.rotationPreview;
+      const accepted = this.#fields.accepted;
+      const hasPreview = preview !== null && accepted !== null;
+      if (hasPreview) {
+        const delta = normalizeRotation(preview - this.#fields.acceptedRotation);
+        this.#transformsPreview = rotatedSelection(this.#latestSelectedTransforms(), rectCenter(accepted), delta);
+      } else {
+        this.#transformsPreview = null;
+      }
+    }
     this.#update();
   }
 
@@ -1067,8 +1091,30 @@ export class ProjectViewport {
   }
 
   commitRotation(): void {
+    if (!this.canEditRotation) {
+      return;
+    }
+    if (this.canEditMultiSelection) {
+      const beforeRotation = this.#fields.acceptedRotation;
+      const beforeBounds = this.#fields.accepted;
+      const next = this.#fields.commitRotation();
+      this.#transformsPreview = null;
+      const hasCommit = next !== null && beforeBounds !== null;
+      if (hasCommit) {
+        const delta = normalizeRotation(next - beforeRotation);
+        const items = this.#latestSelectedTransforms();
+        const rotated = rotatedSelection(items, rectCenter(beforeBounds), delta);
+        if (!sameTransforms(rotated, items)) {
+          this.#fields.accept(selectionBounds(rotated));
+          this.#fields.acceptRotation(commonRotation(rotated));
+          this.#commits.push({ field: 'transforms', transforms: rotated });
+        }
+      }
+      this.#update();
+      return;
+    }
     const element = this.selectedElement;
-    if (!this.canEditGeometry || !element) {
+    if (!element) {
       return;
     }
     const next = this.#fields.commitRotation();
@@ -1088,6 +1134,9 @@ export class ProjectViewport {
 
   cancelRotation(): void {
     this.#fields.cancelRotation();
+    if (this.selectedIds.length > 1) {
+      this.#transformsPreview = null;
+    }
     this.#update();
   }
 
@@ -1127,6 +1176,11 @@ export class ProjectViewport {
       if (!aggregate) {
         this.#hoverHandle = null;
         this.#hoverRotate = false;
+        return;
+      }
+      if (hitRotationHandle(client, bounds, { ...aggregate, rotation: 0 }, placement.clip, view)) {
+        this.#hoverRotate = true;
+        this.#hoverHandle = null;
         return;
       }
       this.#hoverRotate = false;
@@ -1248,6 +1302,28 @@ export class ProjectViewport {
     if (this.canEditMultiSelection) {
       const aggregate = this.aggregateSelectionBounds;
       if (aggregate !== null) {
+        if (hitRotationHandle(input.client, input.bounds, { ...aggregate, rotation: 0 }, this.#placement.clip, view)) {
+          const items = this.#selectedTransforms();
+          if (items.length >= 2) {
+            this.#cancelFill();
+            const transition = reduceGroupRotate(IDLE_GROUP_ROTATE, {
+              aggregateBounds: aggregate,
+              baseRotation: this.#fields.acceptedRotation,
+              bounds: input.bounds,
+              client: input.client,
+              items,
+              kind: 'down',
+              pointerId: input.pointerId,
+              shift: input.shift,
+              view,
+            });
+
+            this.#groupRotate = transition.state;
+            this.#syncGestureFlags();
+            this.#update();
+            return true;
+          }
+        }
         const handle = hitResizeHandle(input.client, input.bounds, aggregate, this.#placement.clip, view);
         if (handle !== null) {
           const items = this.#selectedTransforms();
@@ -1413,6 +1489,27 @@ export class ProjectViewport {
       }
       return;
     }
+    if (this.#groupRotate.kind !== 'idle') {
+      const wasPending = this.#groupRotate.kind === 'pending';
+      const transition = reduceGroupRotate(this.#groupRotate, {
+        client,
+        kind: 'move',
+        pointerId,
+        shift: modifiers?.shift,
+      });
+
+      this.#groupRotate = transition.state;
+      this.#syncGestureFlags();
+      if (wasPending && this.rotating) {
+        this.#fields.cancelDrafts();
+      }
+      if (transition.effect.kind === 'preview') {
+        this.#rotationPreview = transition.effect.rotation;
+        this.#transformsPreview = transition.effect.transforms;
+        this.#update();
+      }
+      return;
+    }
     if (this.#resize.kind !== 'idle') {
       const wasPending = this.#resize.kind === 'pending';
       const transition = reduceResize(this.#resize, {
@@ -1530,6 +1627,20 @@ export class ProjectViewport {
       }
       return;
     }
+    if (this.#groupRotate.kind !== 'idle') {
+      const transition = reduceGroupRotate(this.#groupRotate, {
+        kind: 'modifiers',
+        shift: modifiers.shift,
+      });
+
+      this.#groupRotate = transition.state;
+      if (transition.effect.kind === 'preview') {
+        this.#rotationPreview = transition.effect.rotation;
+        this.#transformsPreview = transition.effect.transforms;
+        this.#update();
+      }
+      return;
+    }
     if (this.#groupResize.kind !== 'idle') {
       const transition = reduceGroupResize(this.#groupResize, {
         alt: modifiers.alt,
@@ -1595,6 +1706,16 @@ export class ProjectViewport {
         shift: modifiers?.shift,
       });
       this.#applyRotateEnd(transition);
+      return;
+    }
+    if (this.#groupRotate.kind !== 'idle') {
+      const transition = reduceGroupRotate(this.#groupRotate, {
+        client,
+        kind: 'up',
+        pointerId,
+        shift: modifiers?.shift,
+      });
+      this.#applyGroupRotateEnd(transition);
       return;
     }
     if (this.#resize.kind !== 'idle') {
@@ -1669,6 +1790,15 @@ export class ProjectViewport {
       this.#applyRotateEnd(transition);
       return true;
     }
+    if (this.#groupRotate.kind !== 'idle') {
+      const wrongPointer = pointerId !== undefined && this.#groupRotate.pointerId !== pointerId;
+      if (wrongPointer) {
+        return false;
+      }
+      const transition = reduceGroupRotate(this.#groupRotate, { kind: 'cancel', pointerId });
+      this.#applyGroupRotateEnd(transition);
+      return true;
+    }
     if (this.#resize.kind !== 'idle') {
       const wrongPointer = pointerId !== undefined && this.#resize.pointerId !== pointerId;
       if (wrongPointer) {
@@ -1713,7 +1843,7 @@ export class ProjectViewport {
     const drawing = this.#draw.kind !== 'idle';
     const marqueeing = this.#marquee.kind !== 'idle';
     const resizing = this.#resize.kind !== 'idle' || this.#groupResize.kind !== 'idle';
-    const rotating = this.#rotate.kind !== 'idle';
+    const rotating = this.#rotate.kind !== 'idle' || this.#groupRotate.kind !== 'idle';
     const panning = this.#pan.kind !== 'idle';
 
     let handle: ResizeHandle | null = null;
@@ -1728,8 +1858,30 @@ export class ProjectViewport {
     this.drawing = this.#draw.kind === 'drawing';
     this.marqueeing = this.#marquee.kind === 'marqueeing';
     this.resizing = this.#resize.kind === 'resizing' || this.#groupResize.kind === 'resizing';
-    this.rotating = this.#rotate.kind === 'rotating';
+    this.rotating = this.#rotate.kind === 'rotating' || this.#groupRotate.kind === 'rotating';
     this.panning = panning;
+  }
+
+  #applyGroupRotateEnd(transition: GroupRotateTransition): void {
+    this.#groupRotate = transition.state;
+    this.#syncGestureFlags();
+    if (transition.suppressClick) {
+      this.#suppressClick = true;
+    }
+    if (transition.effect.kind === 'commit') {
+      const { transforms } = transition.effect;
+
+      this.#rotationPreview = null;
+      this.#transformsPreview = null;
+      this.#fields.accept(selectionBounds(transforms));
+      this.#fields.acceptRotation(commonRotation(transforms));
+      this.#commits.push({ field: 'transforms', transforms });
+      this.#update();
+    } else if (transition.effect.kind === 'restore') {
+      this.#rotationPreview = null;
+      this.#transformsPreview = null;
+      this.#update();
+    }
   }
 
   #applyGroupResizeEnd(transition: GroupResizeTransition): void {
@@ -2053,6 +2205,7 @@ export class ProjectViewport {
     this.#resize = IDLE_RESIZE;
     this.#groupResize = IDLE_GROUP_RESIZE;
     this.#rotate = IDLE_ROTATE;
+    this.#groupRotate = IDLE_GROUP_ROTATE;
     this.#pan = IDLE_PAN;
     this.#nudge = IDLE_NUDGE;
     this.#groupNudge = IDLE_GROUP_NUDGE;
@@ -2126,12 +2279,17 @@ export class ProjectViewport {
       isSelectedPoint &&
       hitResizeHandle(input.client, input.bounds, effectiveActive, this.#placement.clip, view) !== null;
     const multiAggregate = this.canEditMultiSelection ? this.aggregateSelectionBounds : null;
+    const hitAggregateRotate =
+      input.kind === 'point' &&
+      !input.shift &&
+      multiAggregate !== null &&
+      hitRotationHandle(input.client, input.bounds, { ...multiAggregate, rotation: 0 }, this.#placement.clip, view);
     const hitAggregateResize =
       input.kind === 'point' &&
       !input.shift &&
       multiAggregate !== null &&
       hitResizeHandle(input.client, input.bounds, multiAggregate, this.#placement.clip, view) !== null;
-    const selectedHandle = hitRotate || hitResize || hitAggregateResize;
+    const selectedHandle = hitRotate || hitResize || hitAggregateRotate || hitAggregateResize;
 
     let nextIds = [...this.#wantedSelection];
     if (!selectedHandle) {

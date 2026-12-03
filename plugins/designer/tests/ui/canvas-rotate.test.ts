@@ -2,13 +2,18 @@ import { describe, expect, it } from 'vitest';
 
 import { handleCursor, hitResizeHandle, resizedRectangle } from '../../ui/utils/canvas-resize.js';
 import {
+  commonRotation,
   hitRotationHandle,
+  IDLE_GROUP_ROTATE,
   IDLE_ROTATE,
   normalizeRotation,
   parseRotationInput,
+  rectCenter,
+  reduceGroupRotate,
   reduceRotate,
   rotatedBoundingBox,
   rotatedCorners,
+  rotatedSelection,
   rotationHandleClientPoint,
   snapRotation,
 } from '../../ui/utils/canvas-rotate.js';
@@ -160,5 +165,78 @@ describe('rotation math and hit testing', () => {
     const cancelled = reduceRotate(moved.state, { kind: 'cancel', pointerId: 2 });
     expect(cancelled.effect).toEqual({ kind: 'restore' });
     expect(cancelled.state).toEqual(IDLE_ROTATE);
+  });
+});
+
+describe('multi-selection group rotation (Row 26)', () => {
+  const members = [
+    { elementId: 'a', height: 40, rotation: 0, width: 80, x: 60, y: 100 },
+    { elementId: 'b', height: 40, rotation: 0, width: 80, x: 180, y: 100 },
+  ] as const;
+  // Aggregate bounds: x: 60, y: 100, width: 200, height: 40 -> center (160, 120).
+  const agg = { height: 40, width: 200, x: 60, y: 100 };
+
+  it('rotates member centers and orientations about the aggregate center while keeping relative distance', () => {
+    expect(commonRotation(members)).toBe(0);
+    expect(commonRotation([{ rotation: 45 }, { rotation: 45 }])).toBe(45);
+    expect(commonRotation([{ rotation: 0 }, { rotation: 30 }])).toBe(0);
+
+    const center = rectCenter(agg);
+    const rotated = rotatedSelection(members, center, 90);
+    // Original centers: (100, 120) and (220, 120), 60 left/right of (160, 120).
+    // Rotating 90 deg CW puts centers at (160, 60) and (160, 180), each rotated 90 deg.
+    const c0 = rectCenter(rotated[0]);
+    const c1 = rectCenter(rotated[1]);
+    expect(c0.x).toBeCloseTo(160, 6);
+    expect(c0.y).toBeCloseTo(60, 6);
+    expect(c1.x).toBeCloseTo(160, 6);
+    expect(c1.y).toBeCloseTo(180, 6);
+    expect(rotated[0].rotation).toBe(90);
+    expect(rotated[1].rotation).toBe(90);
+    expect(Math.hypot(c1.x - c0.x, c1.y - c0.y)).toBeCloseTo(120, 6);
+  });
+
+  it('reduces aggregate handle drags with live Shift 15-degree snapping, cancel and commit', () => {
+    const handle = rotationHandleClientPoint(agg, 0, BOUNDS);
+    const down = reduceGroupRotate(IDLE_GROUP_ROTATE, {
+      aggregateBounds: agg,
+      baseRotation: 0,
+      bounds: BOUNDS,
+      client: handle,
+      items: members,
+      kind: 'down',
+      pointerId: 5,
+    });
+    expect(down.state.kind).toBe('pending');
+
+    // Drag to +20 degrees clockwise around centerClient (160, 120).
+    const pos20 = {
+      x: 160 + 44 * Math.sin((20 * Math.PI) / 180),
+      y: 120 - 44 * Math.cos((20 * Math.PI) / 180),
+    };
+    const moved = reduceGroupRotate(down.state, { client: pos20, kind: 'move', pointerId: 5 });
+    expect(moved.state.kind).toBe('rotating');
+    expect(moved.effect.kind).toBe('preview');
+    if (moved.effect.kind === 'preview') {
+      expect(moved.effect.rotation).toBe(20);
+    }
+
+    // Live Shift snaps to 15 degrees.
+    const snapped = reduceGroupRotate(moved.state, { kind: 'modifiers', shift: true });
+    expect(snapped.effect.kind).toBe('preview');
+    if (snapped.effect.kind === 'preview') {
+      expect(snapped.effect.rotation).toBe(15);
+    }
+
+    const cancelled = reduceGroupRotate(snapped.state, { kind: 'cancel' });
+    expect(cancelled).toEqual({ effect: { kind: 'restore' }, state: IDLE_GROUP_ROTATE, suppressClick: true });
+
+    const committed = reduceGroupRotate(snapped.state, { client: pos20, kind: 'up', pointerId: 5, shift: true });
+    expect(committed.state).toEqual(IDLE_GROUP_ROTATE);
+    expect(committed.suppressClick).toBe(true);
+    expect(committed.effect).toEqual({
+      kind: 'commit',
+      transforms: rotatedSelection(members, rectCenter(agg), 15),
+    });
   });
 });

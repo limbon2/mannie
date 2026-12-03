@@ -2549,6 +2549,25 @@ describe('Designer native viewport', () => {
     const restoredResizeRows = storedElements(MULTI_PROJECT);
     expect(restoredResizeRows.find((row) => row.id === baseId)?.width).toBeCloseTo(240, 1);
     expect(restoredResizeRows.find((row) => row.id === topDupId)?.width).toBeCloseTo(240, 1);
+
+    // Row 26 (Rotate a selection): rotate both elements 90 deg via the aggregate Angle field and undo in one step.
+    const angleField = $('[data-designer-geometry="rotation"]');
+    await expect(angleField).toBeEnabled();
+    await expect(angleField).toHaveValue('0');
+    await angleField.click();
+    await browser.keys([Key.Ctrl, 'a']);
+    await browser.keys(['9', '0', Key.Enter]);
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 5);
+    const rotatedRows = storedElements(MULTI_PROJECT);
+    expect(rotatedRows.find((row) => row.id === baseId)?.rotation).toBe(90);
+    expect(rotatedRows.find((row) => row.id === topDupId)?.rotation).toBe(90);
+    await expect(angleField).toHaveValue('90');
+
+    await undoButton.click();
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 6);
+    const unrotatedRows = storedElements(MULTI_PROJECT);
+    expect(unrotatedRows.find((row) => row.id === baseId)?.rotation).toBe(0);
+    expect(unrotatedRows.find((row) => row.id === topDupId)?.rotation).toBe(0);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {
