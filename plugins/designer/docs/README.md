@@ -61,6 +61,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Rotate a selection](rotate-selection.md) draws an aggregate rotation handle and rotates multi-element selections about their center via the handle or Angle field with Shift snapping and single-step undo.
 - [Snapping and guides](snapping-and-guides.md) snaps move and resize gestures to viewport and element edges and centers with native guide lines and live Ctrl/Cmd bypass.
 - [Align a selection](align-selection.md) aligns two or more selected elements to their left, horizontal center, right, top, vertical center or bottom with keyboard shortcuts and single-step undo.
+- [Distribute a selection](distribute-selection.md) spaces three or more selected elements with equal horizontal or vertical gaps for unequal sizes with keyboard shortcuts, disabled explanations and single-step undo.
 
 ## Design
 

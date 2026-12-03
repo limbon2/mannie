@@ -19,7 +19,7 @@ import {
   type ViewportError,
 } from '../generated/bindings.js';
 import { m } from '../generated/messages.js';
-import { alignElements, type AlignKind } from '../utils/canvas-align.js';
+import { alignElements, type AlignKind, type DistributeAxis, distributeElements } from '../utils/canvas-align.js';
 import { DEFAULT_FILL, parseHexFill } from '../utils/canvas-color.js';
 import {
   type CanvasTool,
@@ -906,6 +906,27 @@ export class ProjectViewport {
       return;
     }
     this.#commits.push({ field: 'transforms', transforms: aligned });
+    this.#update();
+  }
+
+  get canDistribute(): boolean {
+    const hasAtLeastThree = this.#activeEditElements().length >= 3;
+    return this.canSelect && !this.dragActive && hasAtLeastThree;
+  }
+
+  distributeSelected(axis: DistributeAxis): void {
+    if (!this.canDistribute) {
+      return;
+    }
+    this.flushNudge();
+    this.cancelDrag();
+    this.#cancelFill();
+    this.#fields.cancelDrafts();
+    const distributed = distributeElements(this.#latestSelectedTransforms(), axis);
+    if (distributed === null) {
+      return;
+    }
+    this.#commits.push({ field: 'transforms', transforms: distributed });
     this.#update();
   }
 

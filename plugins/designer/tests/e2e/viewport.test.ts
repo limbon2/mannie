@@ -2668,6 +2668,63 @@ describe('Designer native viewport', () => {
     await undoButton.click();
     await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeAlign + 4);
     expect(storedElements(MULTI_PROJECT).find((row) => row.id === topDupId)?.x).toBe(baseX + 24);
+
+    // Row 29 (Distribute a selection): disabled button explains why with 2 selected, equal gaps
+    // result for 3 unequal-width elements, and one undo restores all previous positions.
+    const distHorizontalBtn = $('[data-designer-distribute="horizontal"]');
+    const distVerticalBtn = $('[data-designer-distribute="vertical"]');
+    await expect(distHorizontalBtn).toBeDisabled();
+    await expect(distHorizontalBtn).toHaveAttribute('aria-label', expect.stringContaining('select at least 3'));
+    await expect(distVerticalBtn).toBeDisabled();
+    await expect(distVerticalBtn).toHaveAttribute('aria-label', expect.stringContaining('select at least 3'));
+
+    async function setSingleRectXWidth(id: string, nextX: number, nextWidth: number): Promise<void> {
+      await $(`[data-designer-layer="${id}"]`).click();
+      const xInput = $('[data-designer-geometry="x"]');
+      const widthInput = $('[data-designer-geometry="width"]');
+      await xInput.click();
+      await replaceFocusedValue(String(nextX));
+      await browser.keys(Key.Enter);
+      await browser.waitUntil(() => storedElements(MULTI_PROJECT).find((row) => row.id === id)?.x === nextX);
+      await widthInput.click();
+      await replaceFocusedValue(String(nextWidth));
+      await browser.keys(Key.Enter);
+      await browser.waitUntil(() => storedElements(MULTI_PROJECT).find((row) => row.id === id)?.width === nextWidth);
+    }
+
+    // Unequal widths: base=[40..100] (60), topDup=[130..230] (100), alignThird=[350..400] (50).
+    // Span=360, sum of widths=210 => equal gap = 75 => topDup moves to x=175 ([175..275]).
+    await setSingleRectXWidth(baseId, 40, 60);
+    await setSingleRectXWidth(topDupId, 130, 100);
+    await setSingleRectXWidth(alignThirdId, 350, 50);
+
+    await $(`[data-designer-layer="${baseId}"]`).click();
+    await shiftClickLayer(topDupId);
+    await shiftClickLayer(alignThirdId);
+    await browser.waitUntil(
+      async () =>
+        (await browser.execute(() => document.querySelectorAll('[data-designer-layer-selected]').length)) === 3,
+    );
+    await expect(distHorizontalBtn).toBeEnabled();
+
+    const revBeforeDist = Number(storedElements(MULTI_PROJECT)[0]?.revision);
+    await distHorizontalBtn.click();
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeDist + 1);
+    const distributedRows = storedElements(MULTI_PROJECT);
+    const distBase = distributedRows.find((row) => row.id === baseId);
+    const distMid = distributedRows.find((row) => row.id === topDupId);
+    const distLast = distributedRows.find((row) => row.id === alignThirdId);
+    expect(distBase?.x).toBe(40);
+    expect(distMid?.x).toBe(175);
+    expect(distLast?.x).toBe(350);
+    // Verify equal gaps: (175 - (40 + 60)) === 75 and (350 - (175 + 100)) === 75.
+    expect(Number(distMid?.x) - (Number(distBase?.x) + Number(distBase?.width))).toBe(75);
+    expect(Number(distLast?.x) - (Number(distMid?.x) + Number(distMid?.width))).toBe(75);
+
+    // One undo restores topDupId back to x=130.
+    await undoButton.click();
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeDist + 2);
+    expect(storedElements(MULTI_PROJECT).find((row) => row.id === topDupId)?.x).toBe(130);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

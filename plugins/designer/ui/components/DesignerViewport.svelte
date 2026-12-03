@@ -6,8 +6,10 @@
   import AlignCenterVerticalIcon from '@mannie/plugin-sdk/icons/align-center-vertical';
   import AlignEndHorizontalIcon from '@mannie/plugin-sdk/icons/align-end-horizontal';
   import AlignEndVerticalIcon from '@mannie/plugin-sdk/icons/align-end-vertical';
+  import AlignHorizontalSpaceBetweenIcon from '@mannie/plugin-sdk/icons/align-horizontal-space-between';
   import AlignStartHorizontalIcon from '@mannie/plugin-sdk/icons/align-start-horizontal';
   import AlignStartVerticalIcon from '@mannie/plugin-sdk/icons/align-start-vertical';
+  import AlignVerticalSpaceBetweenIcon from '@mannie/plugin-sdk/icons/align-vertical-space-between';
   import CopyIcon from '@mannie/plugin-sdk/icons/copy';
   import Maximize2Icon from '@mannie/plugin-sdk/icons/maximize-2';
   import MousePointer2Icon from '@mannie/plugin-sdk/icons/mouse-pointer-2';
@@ -24,7 +26,7 @@
   import { m } from '../generated/messages.js';
   import { activeCanvas } from '../state/active-canvas.svelte.js';
   import { ProjectViewport } from '../state/viewport.svelte.js';
-  import { alignShortcutOf } from '../utils/canvas-align.js';
+  import { alignShortcutOf, distributeShortcutOf } from '../utils/canvas-align.js';
   import { toolShortcutOf } from '../utils/canvas-draw.js';
   import { addRectangleShortcutOf, deleteShortcutOf, duplicateShortcutOf } from '../utils/canvas-elements.js';
   import { formatGeometryValue } from '../utils/canvas-geometry.js';
@@ -248,6 +250,13 @@
     if (hasOrderShortcut && outsideTextInput) {
       event.preventDefault();
       viewport.reorderSelected(orderAction);
+      return;
+    }
+    const distributeAxis = distributeShortcutOf(event);
+    const hasDistributeShortcut = distributeAxis !== null;
+    if (hasDistributeShortcut && outsideTextInput && viewport.canDistribute) {
+      event.preventDefault();
+      viewport.distributeSelected(distributeAxis);
       return;
     }
     const alignKind = alignShortcutOf(event);
@@ -651,6 +660,36 @@
         onclick={() => viewport.alignSelected('bottom')}
       >
         <AlignEndHorizontalIcon class="size-4" />
+      </Button>
+
+      <Button
+        aria-label={viewport.canDistribute
+          ? m.designer_distribute_horizontal()
+          : m.designer_distribute_horizontal_disabled()}
+        data-designer-distribute="horizontal"
+        disabled={!viewport.canDistribute}
+        size="icon-sm"
+        title={viewport.canDistribute
+          ? m.designer_distribute_horizontal()
+          : m.designer_distribute_horizontal_disabled()}
+        variant="outline"
+        onclick={() => viewport.distributeSelected('horizontal')}
+      >
+        <AlignHorizontalSpaceBetweenIcon class="size-4" />
+      </Button>
+
+      <Button
+        aria-label={viewport.canDistribute
+          ? m.designer_distribute_vertical()
+          : m.designer_distribute_vertical_disabled()}
+        data-designer-distribute="vertical"
+        disabled={!viewport.canDistribute}
+        size="icon-sm"
+        title={viewport.canDistribute ? m.designer_distribute_vertical() : m.designer_distribute_vertical_disabled()}
+        variant="outline"
+        onclick={() => viewport.distributeSelected('vertical')}
+      >
+        <AlignVerticalSpaceBetweenIcon class="size-4" />
       </Button>
 
       <Button

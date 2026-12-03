@@ -2562,4 +2562,110 @@ describe('adding multiple rectangles', () => {
     expect(session.elementById(thirdId)?.x).toBe(400);
     expect(session.elementById(thirdId)?.y).toBe(300);
   });
+
+  it('distributes three unequal elements with equal gaps, leaves a fourth untouched, skips no-ops and undoes in one step', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 600, width: 800, x: 0, y: 0 };
+    session.place({ bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true });
+
+    // First element: (10, 20, 40x30) -> x=[10, 50], y=[20, 50].
+    session.changeGeometry('x', '10');
+    session.commitGeometry('x');
+    session.changeGeometry('y', '20');
+    session.commitGeometry('y');
+    session.changeGeometry('width', '40');
+    session.commitGeometry('width');
+    session.changeGeometry('height', '30');
+    session.commitGeometry('height');
+    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.height).toBe(30));
+
+    // Second element: (60, 70, 100x50) -> x=[60, 160], y=[70, 120].
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    session.changeGeometry('x', '60');
+    session.commitGeometry('x');
+    session.changeGeometry('y', '70');
+    session.commitGeometry('y');
+    session.changeGeometry('width', '100');
+    session.commitGeometry('width');
+    session.changeGeometry('height', '50');
+    session.commitGeometry('height');
+    await vi.waitFor(() => expect(session.confirmed?.elements[1]?.height).toBe(50));
+
+    // Third element: (260, 240, 60x40) -> x=[260, 320], y=[240, 280].
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(3));
+    session.changeGeometry('x', '260');
+    session.commitGeometry('x');
+    session.changeGeometry('y', '240');
+    session.commitGeometry('y');
+    session.changeGeometry('width', '60');
+    session.commitGeometry('width');
+    session.changeGeometry('height', '40');
+    session.commitGeometry('height');
+    await vi.waitFor(() => expect(session.confirmed?.elements[2]?.height).toBe(40));
+
+    // Fourth unselected element at (500, 400).
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(4));
+    session.changeGeometry('x', '500');
+    session.commitGeometry('x');
+    session.changeGeometry('y', '400');
+    session.commitGeometry('y');
+    await vi.waitFor(() => expect(session.confirmed?.elements[3]?.y).toBe(400));
+
+    const firstId = session.confirmed?.elements[0]?.id ?? '';
+    const secondId = session.confirmed?.elements[1]?.id ?? '';
+    const thirdId = session.confirmed?.elements[2]?.id ?? '';
+    const fourthId = session.confirmed?.elements[3]?.id ?? '';
+
+    // Two selected elements cannot distribute.
+    session.selectById(firstId);
+    session.selectById(secondId, { toggle: true });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual([firstId, secondId]));
+    expect(session.canDistribute).toBe(false);
+
+    // Selecting the third enables distribute.
+    session.selectById(thirdId, { toggle: true });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual([firstId, secondId, thirdId]));
+    expect(session.canDistribute).toBe(true);
+
+    const revStart = session.confirmed?.revision ?? 0;
+    const commitsBefore = core.commitViewportTransforms.mock.calls.length;
+
+    // Horizontal distribute: span=[10, 320] (310), total widths=200 => equal gap 55 => second moves to x=105.
+    session.distributeSelected('horizontal');
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 1));
+    expect(session.elementById(firstId)?.x).toBe(10);
+    expect(session.elementById(secondId)?.x).toBe(105);
+    expect(session.elementById(thirdId)?.x).toBe(260);
+    expect(session.elementById(fourthId)?.x).toBe(500);
+    expect(session.elementById(fourthId)?.y).toBe(400);
+
+    // Repeating horizontal distribute is a no-op.
+    session.distributeSelected('horizontal');
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(core.commitViewportTransforms.mock.calls.length).toBe(commitsBefore + 1);
+    expect(session.confirmed?.revision).toBe(revStart + 1);
+
+    // Vertical distribute: span=[20, 280] (260), total heights=120 => equal gap 70 => second moves to y=120.
+    session.distributeSelected('vertical');
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 2));
+    expect(session.elementById(firstId)?.y).toBe(20);
+    expect(session.elementById(secondId)?.y).toBe(120);
+    expect(session.elementById(thirdId)?.y).toBe(240);
+    expect(session.elementById(fourthId)?.y).toBe(400);
+
+    // One undo restores vertical position, a second undo restores horizontal position.
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 3));
+    expect(session.elementById(secondId)?.y).toBe(70);
+    expect(session.elementById(secondId)?.x).toBe(105);
+
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 4));
+    expect(session.elementById(secondId)?.x).toBe(60);
+  });
 });

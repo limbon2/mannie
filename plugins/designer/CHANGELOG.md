@@ -33,3 +33,4 @@ Each change to the plugin adds one line under Unreleased, below its kind of chan
 - Draws an aggregate rotation handle for multi-element selections and rotates all selected elements about their center via the handle or Angle field with Shift 15-degree snapping and single-step undo.
 - Snaps move and resize gestures to canvas and other elements' edges and centers with native alignment guide lines and live Ctrl/Cmd bypass.
 - Adds toolbar buttons and Alt+A/H/D/W/V/S shortcuts to align two or more selected elements to their aggregate left, horizontal center, right, top, vertical center or bottom with single-step undo.
+- Adds toolbar buttons and Alt+Shift+H/V shortcuts to distribute three or more selected elements with equal horizontal or vertical gaps for unequal sizes, explaining disabled state and undoing in one step.

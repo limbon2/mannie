@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { alignElements, alignShortcutOf } from '../../ui/utils/canvas-align.js';
+import {
+  alignElements,
+  alignShortcutOf,
+  distributeElements,
+  distributeShortcutOf,
+} from '../../ui/utils/canvas-align.js';
 import type { SnapshotTransform } from '../../ui/utils/canvas-history.js';
 import { rotatedElementBounds } from '../../ui/utils/canvas-selection.js';
 
@@ -95,5 +100,64 @@ describe('aligning a selection', () => {
     expect(alignShortcutOf({ ...base, key: 'h', shiftKey: true })).toBeNull();
     expect(alignShortcutOf({ ...base, ctrlKey: true, key: 'a' })).toBeNull();
     expect(alignShortcutOf({ ...base, isComposing: true, key: 'a' })).toBeNull();
+  });
+
+  it('distributes three or more unequal-sized elements with equal horizontal and vertical gaps', () => {
+    // Unsorted order in input: [middle, last, first] with widths 100, 60, 40.
+    // Sorted along X: first=[10, 50], middle=[60, 160], last=[260, 320].
+    // Total span = 310, total width = 200 -> gap = 55 -> middle moves to x=105 ([105, 205]).
+    const unevenHorizontal: readonly SnapshotTransform[] = [
+      { elementId: 'mid', height: 40, rotation: 0, width: 100, x: 60, y: 20 },
+      { elementId: 'last', height: 40, rotation: 0, width: 60, x: 260, y: 20 },
+      { elementId: 'first', height: 40, rotation: 0, width: 40, x: 10, y: 20 },
+    ];
+    const distributedX = distributeElements(unevenHorizontal, 'horizontal');
+    expect(distributedX).not.toBeNull();
+    expect(distributedX?.map((item) => [item.elementId, item.x])).toEqual([
+      ['mid', 105],
+      ['last', 260],
+      ['first', 10],
+    ]);
+    // Gap(first -> mid) = 105 - 50 = 55, Gap(mid -> last) = 260 - 205 = 55.
+    expect(distributeElements(distributedX ?? [], 'horizontal')).toBeNull();
+
+    // Vertical distribution across four elements with unequal heights 20, 50, 30, 40.
+    // Span: y=[0, 260], total height = 140, 3 gaps => gap = 40.
+    // Expected starts: 0, 60, 150, 220.
+    const unevenVertical: readonly SnapshotTransform[] = [
+      { elementId: 'v0', height: 20, rotation: 0, width: 50, x: 10, y: 0 },
+      { elementId: 'v1', height: 50, rotation: 0, width: 50, x: 10, y: 30 },
+      { elementId: 'v2', height: 30, rotation: 0, width: 50, x: 10, y: 110 },
+      { elementId: 'v3', height: 40, rotation: 0, width: 50, x: 10, y: 220 },
+    ];
+    const distributedY = distributeElements(unevenVertical, 'vertical');
+    expect(distributedY?.map((item) => item.y)).toEqual([0, 60, 150, 220]);
+  });
+
+  it('distributes rotated elements by visual bounds, rejects fewer than three and matches Alt+Shift+H/V', () => {
+    expect(distributeElements([], 'horizontal')).toBeNull();
+    expect(distributeElements([baseSelection[0], baseSelection[1]], 'horizontal')).toBeNull();
+
+    const items: readonly SnapshotTransform[] = [
+      { elementId: 'a', height: 40, rotation: 0, width: 40, x: 0, y: 0 },
+      { elementId: 'b', height: 40, rotation: 90, width: 100, x: 30, y: 0 },
+      { elementId: 'c', height: 40, rotation: 0, width: 40, x: 200, y: 0 },
+    ];
+    // Rotated b has visual width 40, so total width = 120 in span 240 -> equal gap 60!
+    // Visual bounds after distribute: a=[0,40], b=[100,140], c=[200,240].
+    const distributed = distributeElements(items, 'horizontal');
+    expect(distributed).not.toBeNull();
+    const rotated = distributed?.[1];
+    expect(rotated?.rotation).toBe(90);
+    const rotatedBox = rotated ? rotatedElementBounds(rotated) : null;
+    expect(rotatedBox?.x).toBeCloseTo(100, 6);
+    expect(rotatedBox?.width).toBeCloseTo(40, 6);
+
+    const base = { altKey: true, ctrlKey: false, isComposing: false, metaKey: false, shiftKey: true };
+    expect(distributeShortcutOf({ ...base, key: 'h' })).toBe('horizontal');
+    expect(distributeShortcutOf({ ...base, key: 'v' })).toBe('vertical');
+    expect(distributeShortcutOf({ ...base, code: 'KeyH', key: 'Ó' })).toBe('horizontal');
+    expect(distributeShortcutOf({ ...base, shiftKey: false, key: 'h' })).toBeNull();
+    expect(distributeShortcutOf({ ...base, ctrlKey: true, key: 'h' })).toBeNull();
   });
 });
