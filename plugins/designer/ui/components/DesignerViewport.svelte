@@ -134,16 +134,19 @@
   }
 
   function handleWindowKeyDown(event: KeyboardEvent): void {
+    const outsideTextInput = !isTextInputTarget(event.target) && !hasOpenDialog();
     if (event.key === 'Escape') {
       const cancelledGesture = viewport.dragActive;
       const nonSelectTool = viewport.tool !== 'select';
+      const hasSelection = viewport.selectedIds.length > 0;
       viewport.cancelPreview();
       if (!cancelledGesture && nonSelectTool) {
         viewport.setTool('select');
+      } else if (!cancelledGesture && outsideTextInput && viewport.canSelect && hasSelection) {
+        viewport.select({ kind: 'clear' });
       }
       return;
     }
-    const outsideTextInput = !isTextInputTarget(event.target) && !hasOpenDialog();
     const isSpaceKey = event.code === 'Space' || event.key === ' ';
     if (isSpaceKey && outsideTextInput) {
       if (!event.repeat) {
