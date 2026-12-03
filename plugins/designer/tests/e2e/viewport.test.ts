@@ -2568,6 +2568,46 @@ describe('Designer native viewport', () => {
     const unrotatedRows = storedElements(MULTI_PROJECT);
     expect(unrotatedRows.find((row) => row.id === baseId)?.rotation).toBe(0);
     expect(unrotatedRows.find((row) => row.id === topDupId)?.rotation).toBe(0);
+
+    // Row 27 (Snapping and guides): select topDupId alone and drag it near baseId's left edge (baseX)
+    // within 3px -> snaps cleanly to baseX with a guide, commits snapped x, and clears guides after release.
+    await $(`[data-designer-layer="${topDupId}"]`).click();
+    await browser.waitUntil(
+      async () =>
+        (await browser.execute(() => document.querySelectorAll('[data-designer-layer-selected]').length)) === 1,
+    );
+    const snapStart = await multiCanvasPoint(baseX + 24 + 60, baseY + 24 + 60);
+    const snapNearBaseX = await multiCanvasPoint(baseX + 3 + 60, baseY + 24 + 60);
+    try {
+      await browser.performActions([
+        {
+          actions: [
+            { duration: 0, type: 'pointerMove', x: snapStart.x, y: snapStart.y },
+            { button: 0, type: 'pointerDown' },
+            { duration: 0, type: 'pointerMove', x: snapNearBaseX.x, y: snapNearBaseX.y },
+          ],
+          id: 'designer-snap-move',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+      await expect($(CANVAS)).toHaveAttribute('data-designer-guides');
+      await browser.performActions([
+        {
+          actions: [{ button: 0, type: 'pointerUp' }],
+          id: 'designer-snap-move',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 7);
+    expect(storedElements(MULTI_PROJECT).find((row) => row.id === topDupId)?.x).toBe(baseX);
+    await browser.waitUntil(async () => (await $(CANVAS).getAttribute('data-designer-guides')) === null);
+    await undoButton.click();
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 8);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

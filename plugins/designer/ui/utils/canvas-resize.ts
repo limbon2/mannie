@@ -37,6 +37,7 @@ export type ResizeCursor = 'default' | 'ew-resize' | 'grab' | 'grabbing' | 'nesw
 
 export interface ResizeModifiers {
   alt: boolean;
+  ctrl?: boolean;
   shift: boolean;
 }
 

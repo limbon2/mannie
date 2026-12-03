@@ -59,6 +59,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Move a selection](move-selection.md) moves all selected elements together via pointer drag, arrow nudging or aggregate X/Y fields with rigid-body boundary clamping and single-step undo.
 - [Resize a selection](resize-selection.md) draws aggregate corner handles and scales multi-element selections about the opposite handle or via aggregate Width and Height fields with single-step undo.
 - [Rotate a selection](rotate-selection.md) draws an aggregate rotation handle and rotates multi-element selections about their center via the handle or Angle field with Shift snapping and single-step undo.
+- [Snapping and guides](snapping-and-guides.md) snaps move and resize gestures to viewport and element edges and centers with native guide lines and live Ctrl/Cmd bypass.
 
 ## Design
 

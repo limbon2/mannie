@@ -58,6 +58,7 @@ fn the_interface_lists_the_commands_and_channels() {
             "delete_viewport_elements",
             "set_viewport_draft_rectangle",
             "set_viewport_marquee",
+            "set_viewport_guides",
             "reorder_viewport_elements"
         ]
     );

@@ -39,6 +39,7 @@ const core = vi.hoisted(() => ({
   setViewportColor: vi.fn(),
   setViewportDraftRectangle: vi.fn(),
   setViewportGeometry: vi.fn(),
+  setViewportGuides: vi.fn(),
   setViewportMarquee: vi.fn(),
   setViewportRotation: vi.fn(),
   setViewportSelection: vi.fn(),
@@ -63,6 +64,7 @@ vi.mock('../../../ui/generated/bindings.js', () => ({
     setViewportColor: core.setViewportColor,
     setViewportDraftRectangle: core.setViewportDraftRectangle,
     setViewportGeometry: core.setViewportGeometry,
+    setViewportGuides: core.setViewportGuides,
     setViewportMarquee: core.setViewportMarquee,
     setViewportRotation: core.setViewportRotation,
     setViewportSelection: core.setViewportSelection,
@@ -142,6 +144,7 @@ beforeEach(() => {
   core.setViewportColor.mockResolvedValue(ok);
   core.setViewportDraftRectangle.mockResolvedValue(ok);
   core.setViewportGeometry.mockResolvedValue(ok);
+  core.setViewportGuides.mockResolvedValue(ok);
   core.setViewportMarquee.mockResolvedValue(ok);
   core.setViewportRotation.mockResolvedValue(ok);
   core.setViewportSelection.mockResolvedValue(ok);
@@ -2378,5 +2381,86 @@ describe('adding multiple rectangles', () => {
     session.commitRotation();
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeRotate + 3));
     expect(session.confirmed?.elements.map((el) => [el.x, el.y, el.rotation])).toEqual(afterHandle);
+  });
+
+  it('snaps moves and resizes with live guides, toggles bypass on Ctrl, commits snapped coordinates and clears guides on release', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 600, width: 800, x: 0, y: 0 };
+    const widePlacement = { bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true };
+    session.place(widePlacement);
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenLastCalledWith(expect.objectContaining({ placement: widePlacement })),
+    );
+
+    // First rectangle at (64, 64, 240x160). Add second rectangle and place at (360, 260, 100x80).
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    session.changeGeometry('x', '360');
+    session.commitGeometry('x');
+    session.changeGeometry('y', '260');
+    session.commitGeometry('y');
+    session.changeGeometry('width', '100');
+    session.commitGeometry('width');
+    session.changeGeometry('height', '80');
+    session.commitGeometry('height');
+    await vi.waitFor(() => expect(session.confirmed?.elements[1]?.height).toBe(80));
+    const revStart = session.confirmed?.revision ?? 0;
+
+    // Drag second element near first element's right edge (304) within 4px -> snaps to x=304 and shows a guide!
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 380, y: 280 }, pointerId: 1 })).toBe(true);
+    session.moveDrag(1, { x: 327, y: 280 });
+    expect(session.geometryText('x')).toBe('304');
+    expect(session.guideCount).toBeGreaterThan(0);
+    await vi.waitFor(() => {
+      const lastCall = core.setViewportGuides.mock.calls.at(-1)?.[0] as
+        { guides?: { x1: number; x2: number }[] } | undefined;
+      expect(
+        lastCall?.guides?.some((line) => {
+          const onEdge = line.x1 === 304 && line.x2 === 304;
+          return onEdge;
+        }),
+      ).toBe(true);
+    });
+
+    // Toggling Ctrl mid-drag bypasses snapping (x = 307) and clears guides live over IPC.
+    session.updateResizeModifiers({ alt: false, ctrl: true, shift: false });
+    expect(session.geometryText('x')).toBe('307');
+    expect(session.guideCount).toBe(0);
+    await vi.waitFor(() =>
+      expect(core.setViewportGuides).toHaveBeenLastCalledWith(expect.objectContaining({ guides: [] })),
+    );
+
+    // Releasing Ctrl re-engages snapping, and releasing the pointer commits the exact snapped x=304 and clears guides.
+    session.updateResizeModifiers({ alt: false, ctrl: false, shift: false });
+    expect(session.geometryText('x')).toBe('304');
+    session.endDrag(1, { x: 327, y: 280 }, { alt: false, ctrl: false, shift: false });
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 1));
+    expect(session.confirmed?.elements[1]?.x).toBe(304);
+    expect(session.guideCount).toBe(0);
+
+    // Canceling a snapped drag via Escape clears live guides back to empty over IPC.
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 350, y: 260 }, pointerId: 2 })).toBe(true);
+    session.moveDrag(2, { x: 350, y: 227 });
+    expect(session.geometryText('y')).toBe('224');
+    expect(session.guideCount).toBeGreaterThan(0);
+    await vi.waitFor(() => {
+      const lastCall = core.setViewportGuides.mock.calls.at(-1)?.[0] as { guides?: unknown[] } | undefined;
+      expect((lastCall?.guides?.length ?? 0) > 0).toBe(true);
+    });
+    expect(session.cancelDrag()).toBe(true);
+    expect(session.guideCount).toBe(0);
+    await vi.waitFor(() =>
+      expect(core.setViewportGuides).toHaveBeenLastCalledWith(expect.objectContaining({ guides: [] })),
+    );
+
+    // Resizing the second element's North edge near the first element's bottom edge (224) snaps to y=224!
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 350, y: 260 }, pointerId: 3 })).toBe(true);
+    session.moveDrag(3, { x: 350, y: 227 });
+    expect(session.geometryText('y')).toBe('224');
+    expect(session.guideCount).toBeGreaterThan(0);
+    session.endDrag(3, { x: 350, y: 227 });
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revStart + 2));
+    expect(session.confirmed?.elements[1]?.y).toBe(224);
+    expect(session.guideCount).toBe(0);
   });
 });

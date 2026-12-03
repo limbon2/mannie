@@ -995,3 +995,68 @@ async fn batch_transforms_preview_commit_atomically_and_refuse_invalid_bounds() 
     assert_eq!(saved["elements"][1]["x"], 200.0);
     assert_eq!(saved["elements"][2]["x"], 340.0);
 }
+
+#[tokio::test]
+async fn set_viewport_guides_draws_clears_and_validates_without_changing_document() {
+    use mannie_plugin_sdk::services::graphics::GraphicsOverlay;
+
+    let graphics = RecordingGraphics::default();
+    let hosted = HostedPlugin::new(mannie_plugin(), graphics.options()).await;
+    hosted.turn_on().await;
+
+    let (_viewport, scope, _) = open_viewport(&hosted, &graphics).await;
+    let target = json!({"projectId": scope.project, "lease": "lease-1"});
+    let initial = hosted
+        .invoke("read_viewport_document", target.clone())
+        .await
+        .unwrap();
+    graphics.calls();
+
+    // Out-of-bounds guides are refused at validation before reaching the graphics host.
+    let invalid = hosted
+        .invoke(
+            "set_viewport_guides",
+            json!({
+                "projectId": scope.project, "lease": "lease-1",
+                "guides": [{ "x1": -40000.0, "y1": 0.0, "x2": 100.0, "y2": 0.0 }]
+            }),
+        )
+        .await;
+    invalid.unwrap_err();
+    assert_eq!(graphics.calls(), Vec::new());
+
+    hosted
+        .invoke(
+            "set_viewport_guides",
+            json!({
+                "projectId": scope.project, "lease": "lease-1",
+                "guides": [{ "x1": 64.0, "y1": 0.0, "x2": 64.0, "y2": 400.0 }]
+            }),
+        )
+        .await
+        .unwrap();
+    let with_guide = drawn_scene(&graphics);
+    let Some(GraphicsOverlay::Line(line)) = with_guide.overlays.last() else {
+        panic!("expected guide line overlay, got {:?}", with_guide.overlays);
+    };
+    assert_eq!(
+        [line.x1, line.y1, line.x2, line.y2],
+        [64.0, 0.0, 64.0, 400.0]
+    );
+
+    hosted
+        .invoke(
+            "set_viewport_guides",
+            json!({ "projectId": scope.project, "lease": "lease-1", "guides": [] }),
+        )
+        .await
+        .unwrap();
+    let cleared = drawn_scene(&graphics);
+    assert_eq!(cleared.overlays, Vec::new());
+
+    let after = hosted
+        .invoke("read_viewport_document", target)
+        .await
+        .unwrap();
+    assert_eq!(after["revision"], initial["revision"]);
+}

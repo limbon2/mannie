@@ -133,6 +133,22 @@
     }
   }
 
+  const GESTURE_MODIFIER_KEYS = ['Shift', 'Alt', 'Control', 'Meta'];
+
+  function isAdjustingGesture(): boolean {
+    if (viewport.activeHandle !== null) {
+      return true;
+    }
+    if (viewport.cursor === 'grabbing') {
+      return true;
+    }
+    return viewport.dragging || viewport.drawing || viewport.marqueeing;
+  }
+
+  function isGestureModifierKey(key: string): boolean {
+    return GESTURE_MODIFIER_KEYS.includes(key);
+  }
+
   function handleWindowKeyDown(event: KeyboardEvent): void {
     const outsideTextInput = !isTextInputTarget(event.target) && !hasOpenDialog();
     if (event.key === 'Escape') {
@@ -158,14 +174,15 @@
       }
       return;
     }
-    const adjusting =
-      viewport.activeHandle !== null || viewport.cursor === 'grabbing' || viewport.drawing || viewport.marqueeing;
-    const isGestureModifier = event.key === 'Shift' || event.key === 'Alt';
-    if (adjusting && isGestureModifier) {
+    if (isAdjustingGesture() && isGestureModifierKey(event.key)) {
       if (event.key === 'Alt') {
         event.preventDefault();
       }
-      viewport.updateResizeModifiers({ alt: event.altKey, shift: event.shiftKey });
+      viewport.updateResizeModifiers({
+        alt: event.altKey,
+        ctrl: event.ctrlKey || event.metaKey,
+        shift: event.shiftKey,
+      });
       return;
     }
     const shortcut = historyShortcutOf(event);
@@ -237,14 +254,15 @@
       }
       return;
     }
-    const adjusting =
-      viewport.activeHandle !== null || viewport.cursor === 'grabbing' || viewport.drawing || viewport.marqueeing;
-    const isGestureModifier = event.key === 'Shift' || event.key === 'Alt';
-    if (adjusting && isGestureModifier) {
+    if (isAdjustingGesture() && isGestureModifierKey(event.key)) {
       if (event.key === 'Alt') {
         event.preventDefault();
       }
-      viewport.updateResizeModifiers({ alt: event.altKey, shift: event.shiftKey });
+      viewport.updateResizeModifiers({
+        alt: event.altKey,
+        ctrl: event.ctrlKey || event.metaKey,
+        shift: event.shiftKey,
+      });
     }
   }
 
@@ -301,6 +319,7 @@
       alt: event.altKey,
       bounds,
       client: { x: event.clientX, y: event.clientY },
+      ctrl: event.ctrlKey || event.metaKey,
       pointerId: event.pointerId,
       shift: event.shiftKey,
     });
@@ -315,7 +334,11 @@
   function updatePointerMove(event: CanvasPointerEvent): void {
     const client = { x: event.clientX, y: event.clientY };
     if (viewport.dragActive) {
-      viewport.moveDrag(event.pointerId, client, { alt: event.altKey, shift: event.shiftKey });
+      viewport.moveDrag(event.pointerId, client, {
+        alt: event.altKey,
+        ctrl: event.ctrlKey || event.metaKey,
+        shift: event.shiftKey,
+      });
       return;
     }
     const canHover = viewport.canEditGeometry || viewport.canEditMultiSelection;
@@ -333,7 +356,7 @@
     viewport.endDrag(
       event.pointerId,
       { x: event.clientX, y: event.clientY },
-      { alt: event.altKey, shift: event.shiftKey },
+      { alt: event.altKey, ctrl: event.ctrlKey || event.metaKey, shift: event.shiftKey },
     );
     releaseCapture(event.currentTarget, event.pointerId);
   }
@@ -642,6 +665,7 @@
         data-designer-cursor={viewport.cursor === 'default' ? undefined : viewport.cursor}
         data-designer-dragging={viewport.dragging ? '' : undefined}
         data-designer-drawing={viewport.drawing ? '' : undefined}
+        data-designer-guides={viewport.guideCount > 0 ? String(viewport.guideCount) : undefined}
         data-designer-handle={viewport.activeHandle ?? undefined}
         data-designer-marqueeing={viewport.marqueeing ? '' : undefined}
         data-designer-panning={viewport.panning ? '' : undefined}

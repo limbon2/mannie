@@ -80,6 +80,7 @@ import {
   reduceGroupResize,
   reduceResize,
   type ResizeCursor,
+  resizedRectangle,
   resizedSelection,
   type ResizeHandle,
   type ResizeModifiers,
@@ -114,6 +115,14 @@ import {
   toggleSelectionId,
   type View,
 } from '../utils/canvas-selection.js';
+import {
+  collectSnapTargets,
+  type GuideLine,
+  sameGuides,
+  snapMove,
+  snapResize,
+  type SnapTarget,
+} from '../utils/canvas-snap.js';
 import {
   fitElementsView,
   formatZoomPercent,
@@ -164,6 +173,7 @@ export interface DragStartInput {
   alt?: boolean;
   bounds: LayerRect;
   client: Point;
+  ctrl?: boolean;
   pointerId: number;
   shift?: boolean;
 }
@@ -197,6 +207,16 @@ interface FillDraft {
 interface PresentedFill {
   elementId: string;
   fill: string;
+}
+
+interface SnappedRect {
+  guides: readonly GuideLine[];
+  rect: LayerRect;
+}
+
+interface SnappedTransforms {
+  guides: readonly GuideLine[];
+  transforms: SnapshotTransform[];
 }
 
 interface RotationEdit {
@@ -365,12 +385,15 @@ export class ProjectViewport {
   #presentedView: View | null = null;
   #presentedDraft: LayerRect | null = null;
   #presentedMarquee: LayerRect | null = null;
+  #presentedGuides: readonly GuideLine[] = [];
   #presentedTransforms: readonly SnapshotTransform[] | null = null;
   #gesturePreview = $state.raw<LayerRect | null>(null);
   #draftPreview = $state.raw<LayerRect | null>(null);
   #marqueePreview = $state.raw<LayerRect | null>(null);
+  #guidesPreview = $state.raw<readonly GuideLine[]>([]);
   #transformsPreview = $state.raw<readonly SnapshotTransform[] | null>(null);
   #rotationPreview = $state<number | null>(null);
+  #snapDisabled = false;
   #hoverHandle = $state<ResizeHandle | null>(null);
   #hoverRotate = $state(false);
   #drag: DragState = IDLE_DRAG;
@@ -405,6 +428,130 @@ export class ProjectViewport {
 
   get hasElements(): boolean {
     return this.elements.length > 0;
+  }
+
+  get guideCount(): number {
+    return this.#guidesPreview.length;
+  }
+
+  #snapTargetsFor(excludedIds: readonly string[]): SnapTarget[] {
+    const bounds = this.#placement?.bounds;
+    if (!bounds || !hasGeometry(bounds)) {
+      return [];
+    }
+    const others = this.elements.filter((element) => !excludedIds.includes(element.id));
+    return collectSnapTargets(bounds, this.view, others);
+  }
+
+  #snapSingleMoveRect(
+    startRect: LayerRect,
+    candidateRect: LayerRect,
+    elementId: string,
+    disabled: boolean,
+  ): SnappedRect {
+    const targets = this.#snapTargetsFor([elementId]);
+    const rawDx = candidateRect.x - startRect.x;
+    const rawDy = candidateRect.y - startRect.y;
+    const snapped = snapMove(startRect, rawDx, rawDy, targets, this.view, disabled);
+    return {
+      guides: snapped.guides,
+      rect: movedRectangle(startRect, snapped.dx, snapped.dy),
+    };
+  }
+
+  #snapGroupMoveTransforms(
+    startItems: readonly SnapshotTransform[],
+    candidateItems: readonly SnapshotTransform[],
+    disabled: boolean,
+  ): SnappedTransforms {
+    const startBounds = selectionBounds(startItems);
+    const firstStart = startItems[0];
+    const firstCand = candidateItems[0];
+    const missingStart = !startBounds || !firstStart || !firstCand;
+    if (missingStart) {
+      return { guides: [], transforms: [...candidateItems] };
+    }
+    const excluded = startItems.map((item) => item.elementId);
+    const targets = this.#snapTargetsFor(excluded);
+    const rawDx = firstCand.x - firstStart.x;
+    const rawDy = firstCand.y - firstStart.y;
+    const snapped = snapMove(startBounds, rawDx, rawDy, targets, this.view, disabled);
+    return {
+      guides: snapped.guides,
+      transforms: movedSelection(startItems, snapped.dx, snapped.dy),
+    };
+  }
+
+  #snapSingleResizeRect(
+    startRect: LayerRect,
+    candidateRect: LayerRect,
+    handle: ResizeHandle,
+    rotation: number,
+    modifiers: ResizeModifiers,
+    elementId: string,
+    disabled: boolean,
+  ): SnappedRect {
+    if (rotation !== 0) {
+      return { guides: [], rect: candidateRect };
+    }
+    const targets = this.#snapTargetsFor([elementId]);
+    const snapped = snapResize(startRect, candidateRect, handle, targets, this.view, modifiers, disabled);
+    return { guides: snapped.guides, rect: snapped.rect };
+  }
+
+  #snapGroupResizeTransforms(
+    startItems: readonly SnapshotTransform[],
+    startBounds: LayerRect,
+    startClient: Point,
+    client: Point,
+    handle: ResizeHandle,
+    modifiers: ResizeModifiers,
+    disabled: boolean,
+  ): SnappedTransforms {
+    const view = this.view;
+    const dxDoc = (client.x - startClient.x) / view.zoom;
+    const dyDoc = (client.y - startClient.y) / view.zoom;
+    const rawTarget = resizedRectangle(startBounds, handle, dxDoc, dyDoc, modifiers, 0);
+    const excluded = startItems.map((item) => item.elementId);
+    const targets = this.#snapTargetsFor(excluded);
+    const snapped = snapResize(startBounds, rawTarget, handle, targets, view, modifiers, disabled);
+    if (!snapped.snappedX && !snapped.snappedY) {
+      return {
+        guides: [],
+        transforms: resizedSelection(startItems, startBounds, handle, dxDoc, dyDoc, modifiers),
+      };
+    }
+
+    const west = handle === 'nw' || handle === 'sw' || handle === 'w';
+    const east = handle === 'e' || handle === 'ne' || handle === 'se';
+    const north = handle === 'n' || handle === 'ne' || handle === 'nw';
+    const south = handle === 's' || handle === 'se' || handle === 'sw';
+    let finalDx = dxDoc;
+    let finalDy = dyDoc;
+    if (snapped.snappedX) {
+      if (modifiers.alt) {
+        const halfDelta = (snapped.rect.width - startBounds.width) / 2;
+        finalDx = west ? -halfDelta : halfDelta;
+      } else if (west) {
+        finalDx = snapped.rect.x - startBounds.x;
+      } else if (east) {
+        finalDx = snapped.rect.x + snapped.rect.width - (startBounds.x + startBounds.width);
+      }
+    }
+    if (snapped.snappedY) {
+      if (modifiers.alt) {
+        const halfDelta = (snapped.rect.height - startBounds.height) / 2;
+        finalDy = north ? -halfDelta : halfDelta;
+      } else if (north) {
+        finalDy = snapped.rect.y - startBounds.y;
+      } else if (south) {
+        finalDy = snapped.rect.y + snapped.rect.height - (startBounds.y + startBounds.height);
+      }
+    }
+    return {
+      guides: snapped.guides,
+      transforms: resizedSelection(startItems, startBounds, handle, finalDx, finalDy, modifiers),
+    };
   }
 
   elementById(id: string | null): DocumentElement | null {
@@ -1224,6 +1371,7 @@ export class ProjectViewport {
     if (!this.canSelect || !this.confirmed || !this.#placement || !this.#placementMatches(input.bounds)) {
       return false;
     }
+    this.#snapDisabled = Boolean(input.ctrl);
     if (this.spacePanReady) {
       return this.beginPan(input.pointerId, input.client);
     }
@@ -1419,6 +1567,9 @@ export class ProjectViewport {
   }
 
   moveDrag(pointerId: number, client: Point, modifiers?: ResizeModifiers): void {
+    if (modifiers?.ctrl !== undefined) {
+      this.#snapDisabled = modifiers.ctrl;
+    }
     if (this.#pan.kind !== 'idle') {
       const transition = reducePan(this.#pan, { client, kind: 'move', pointerId });
 
@@ -1526,8 +1677,23 @@ export class ProjectViewport {
         this.#fields.cancelDrafts();
       }
       if (transition.effect.kind === 'preview') {
-        this.#gesturePreview = transition.effect.rect;
-        this.#update();
+        if (this.#resize.kind === 'resizing') {
+          const activeId = this.#wantedSingleId();
+          const snapped = activeId
+            ? this.#snapSingleResizeRect(
+                this.#resize.startRect,
+                transition.effect.rect,
+                this.#resize.handle,
+                this.#resize.rotation,
+                this.#resize.modifiers,
+                activeId,
+                this.#snapDisabled,
+              )
+            : { guides: [], rect: transition.effect.rect };
+          this.#gesturePreview = snapped.rect;
+          this.#guidesPreview = snapped.guides;
+          this.#update();
+        }
       }
       return;
     }
@@ -1547,8 +1713,20 @@ export class ProjectViewport {
         this.#fields.cancelDrafts();
       }
       if (transition.effect.kind === 'preview') {
-        this.#transformsPreview = transition.effect.transforms;
-        this.#update();
+        if (this.#groupResize.kind === 'resizing') {
+          const snapped = this.#snapGroupResizeTransforms(
+            this.#groupResize.startItems,
+            this.#groupResize.startBounds,
+            this.#groupResize.startClient,
+            client,
+            this.#groupResize.handle,
+            this.#groupResize.modifiers,
+            this.#snapDisabled,
+          );
+          this.#transformsPreview = snapped.transforms;
+          this.#guidesPreview = snapped.guides;
+          this.#update();
+        }
       }
       return;
     }
@@ -1562,8 +1740,16 @@ export class ProjectViewport {
         this.#fields.cancelDrafts();
       }
       if (transition.effect.kind === 'preview') {
-        this.#transformsPreview = transition.effect.transforms;
-        this.#update();
+        if (this.#groupDrag.kind === 'dragging') {
+          const snapped = this.#snapGroupMoveTransforms(
+            this.#groupDrag.startItems,
+            transition.effect.transforms,
+            this.#snapDisabled,
+          );
+          this.#transformsPreview = snapped.transforms;
+          this.#guidesPreview = snapped.guides;
+          this.#update();
+        }
       }
       return;
     }
@@ -1579,12 +1765,22 @@ export class ProjectViewport {
       this.#fields.cancelDrafts();
     }
     if (transition.effect.kind === 'preview') {
-      this.#gesturePreview = transition.effect.rect;
-      this.#update();
+      if (this.#drag.kind === 'dragging') {
+        const activeId = this.#wantedSingleId();
+        const snapped = activeId
+          ? this.#snapSingleMoveRect(this.#drag.startRect, transition.effect.rect, activeId, this.#snapDisabled)
+          : { guides: [], rect: transition.effect.rect };
+        this.#gesturePreview = snapped.rect;
+        this.#guidesPreview = snapped.guides;
+        this.#update();
+      }
     }
   }
 
   updateResizeModifiers(modifiers: ResizeModifiers): void {
+    const nextSnapDisabled = modifiers.ctrl ?? this.#snapDisabled;
+    const snapChanged = nextSnapDisabled !== this.#snapDisabled;
+    this.#snapDisabled = nextSnapDisabled;
     if (this.#draw.kind !== 'idle') {
       const transition = reduceDrawRectangle(this.#draw, {
         kind: 'modifiers',
@@ -1649,8 +1845,46 @@ export class ProjectViewport {
       });
 
       this.#groupResize = transition.state;
-      if (transition.effect.kind === 'preview') {
-        this.#transformsPreview = transition.effect.transforms;
+      const shouldUpdate = transition.effect.kind === 'preview' || snapChanged;
+      if (shouldUpdate) {
+        if (this.#groupResize.kind === 'resizing') {
+          const snapped = this.#snapGroupResizeTransforms(
+            this.#groupResize.startItems,
+            this.#groupResize.startBounds,
+            this.#groupResize.startClient,
+            this.#groupResize.lastClient,
+            this.#groupResize.handle,
+            this.#groupResize.modifiers,
+            this.#snapDisabled,
+          );
+          this.#transformsPreview = snapped.transforms;
+          this.#guidesPreview = snapped.guides;
+          this.#update();
+        }
+      }
+      return;
+    }
+    if (this.#groupDrag.kind === 'dragging') {
+      if (snapChanged) {
+        const snapped = this.#snapGroupMoveTransforms(
+          this.#groupDrag.startItems,
+          this.#groupDrag.current,
+          this.#snapDisabled,
+        );
+        this.#transformsPreview = snapped.transforms;
+        this.#guidesPreview = snapped.guides;
+        this.#update();
+      }
+      return;
+    }
+    if (this.#drag.kind === 'dragging') {
+      if (snapChanged) {
+        const activeId = this.#wantedSingleId();
+        const snapped = activeId
+          ? this.#snapSingleMoveRect(this.#drag.startRect, this.#drag.current, activeId, this.#snapDisabled)
+          : { guides: [], rect: this.#drag.current };
+        this.#gesturePreview = snapped.rect;
+        this.#guidesPreview = snapped.guides;
         this.#update();
       }
       return;
@@ -1665,9 +1899,25 @@ export class ProjectViewport {
     });
 
     this.#resize = transition.state;
-    if (transition.effect.kind === 'preview') {
-      this.#gesturePreview = transition.effect.rect;
-      this.#update();
+    const shouldUpdate = transition.effect.kind === 'preview' || snapChanged;
+    if (shouldUpdate) {
+      if (this.#resize.kind === 'resizing') {
+        const activeId = this.#wantedSingleId();
+        const snapped = activeId
+          ? this.#snapSingleResizeRect(
+              this.#resize.startRect,
+              this.#resize.current,
+              this.#resize.handle,
+              this.#resize.rotation,
+              this.#resize.modifiers,
+              activeId,
+              this.#snapDisabled,
+            )
+          : { guides: [], rect: this.#resize.current };
+        this.#gesturePreview = snapped.rect;
+        this.#guidesPreview = snapped.guides;
+        this.#update();
+      }
     }
   }
 
@@ -1719,6 +1969,8 @@ export class ProjectViewport {
       return;
     }
     if (this.#resize.kind !== 'idle') {
+      const disabled = modifiers?.ctrl ?? this.#snapDisabled;
+      const before = this.#resize;
       const transition = reduceResize(this.#resize, {
         alt: modifiers?.alt,
         client,
@@ -1726,10 +1978,37 @@ export class ProjectViewport {
         pointerId,
         shift: modifiers?.shift,
       });
+      if (transition.effect.kind === 'commit') {
+        if (before.kind === 'resizing') {
+          const activeId = this.#wantedSingleId();
+          const usedModifiers: ResizeModifiers = {
+            alt: modifiers?.alt ?? before.modifiers.alt,
+            shift: modifiers?.shift ?? before.modifiers.shift,
+          };
+          const snapped = activeId
+            ? this.#snapSingleResizeRect(
+                before.startRect,
+                transition.effect.rect,
+                before.handle,
+                before.rotation,
+                usedModifiers,
+                activeId,
+                disabled,
+              )
+            : { guides: [], rect: transition.effect.rect };
+          const finalEffect = sameGeometry(snapped.rect, before.startRect)
+            ? ({ kind: 'restore' } as const)
+            : ({ kind: 'commit', rect: snapped.rect } as const);
+          this.#applyResizeEnd({ ...transition, effect: finalEffect });
+          return;
+        }
+      }
       this.#applyResizeEnd(transition);
       return;
     }
     if (this.#groupResize.kind !== 'idle') {
+      const disabled = modifiers?.ctrl ?? this.#snapDisabled;
+      const before = this.#groupResize;
       const transition = reduceGroupResize(this.#groupResize, {
         alt: modifiers?.alt,
         client,
@@ -1737,18 +2016,67 @@ export class ProjectViewport {
         pointerId,
         shift: modifiers?.shift,
       });
+      if (transition.effect.kind === 'commit') {
+        if (before.kind === 'resizing') {
+          const usedModifiers: ResizeModifiers = {
+            alt: modifiers?.alt ?? before.modifiers.alt,
+            shift: modifiers?.shift ?? before.modifiers.shift,
+          };
+          const snapped = this.#snapGroupResizeTransforms(
+            before.startItems,
+            before.startBounds,
+            before.startClient,
+            client,
+            before.handle,
+            usedModifiers,
+            disabled,
+          );
+          const finalEffect = sameTransforms(snapped.transforms, before.startItems)
+            ? ({ kind: 'restore' } as const)
+            : ({ kind: 'commit', transforms: snapped.transforms } as const);
+          this.#applyGroupResizeEnd({ ...transition, effect: finalEffect });
+          return;
+        }
+      }
       this.#applyGroupResizeEnd(transition);
       return;
     }
     if (this.#groupDrag.kind !== 'idle') {
+      const disabled = modifiers?.ctrl ?? this.#snapDisabled;
+      const before = this.#groupDrag;
       const transition = reduceGroupDrag(this.#groupDrag, { client, kind: 'up', pointerId });
+      if (transition.effect.kind === 'commit') {
+        if (before.kind === 'dragging') {
+          const snapped = this.#snapGroupMoveTransforms(before.startItems, transition.effect.transforms, disabled);
+          const finalEffect = sameTransforms(snapped.transforms, before.startItems)
+            ? ({ kind: 'restore' } as const)
+            : ({ kind: 'commit', transforms: snapped.transforms } as const);
+          this.#applyGroupDragEnd({ ...transition, effect: finalEffect });
+          return;
+        }
+      }
       this.#applyGroupDragEnd(transition);
       return;
     }
     if (this.#drag.kind === 'idle') {
       return;
     }
+    const disabled = modifiers?.ctrl ?? this.#snapDisabled;
+    const before = this.#drag;
     const transition = reduceDrag(this.#drag, { client, kind: 'up', pointerId });
+    if (transition.effect.kind === 'commit') {
+      if (before.kind === 'dragging') {
+        const activeId = this.#wantedSingleId();
+        const snapped = activeId
+          ? this.#snapSingleMoveRect(before.startRect, transition.effect.rect, activeId, disabled)
+          : { guides: [], rect: transition.effect.rect };
+        const finalEffect = sameGeometry(snapped.rect, before.startRect)
+          ? ({ kind: 'restore' } as const)
+          : ({ kind: 'commit', rect: snapped.rect } as const);
+        this.#applyDragEnd({ ...transition, effect: finalEffect });
+        return;
+      }
+    }
     this.#applyDragEnd(transition);
   }
 
@@ -1886,6 +2214,7 @@ export class ProjectViewport {
 
   #applyGroupResizeEnd(transition: GroupResizeTransition): void {
     this.#groupResize = transition.state;
+    this.#guidesPreview = [];
     this.#syncGestureFlags();
     if (transition.suppressClick) {
       this.#suppressClick = true;
@@ -1905,6 +2234,7 @@ export class ProjectViewport {
 
   #applyGroupDragEnd(transition: GroupDragTransition): void {
     this.#groupDrag = transition.state;
+    this.#guidesPreview = [];
     this.#syncGestureFlags();
     if (transition.suppressClick) {
       this.#suppressClick = true;
@@ -2009,6 +2339,7 @@ export class ProjectViewport {
 
   #applyResizeEnd(transition: ResizeTransition): void {
     this.#resize = transition.state;
+    this.#guidesPreview = [];
     this.#syncGestureFlags();
     if (transition.suppressClick) {
       this.#suppressClick = true;
@@ -2031,6 +2362,7 @@ export class ProjectViewport {
 
   #applyDragEnd(transition: DragTransition): void {
     this.#drag = transition.state;
+    this.#guidesPreview = [];
     this.#syncGestureFlags();
     if (transition.suppressClick) {
       this.#suppressClick = true;
@@ -2224,8 +2556,10 @@ export class ProjectViewport {
     this.#gesturePreview = null;
     this.#draftPreview = null;
     this.#marqueePreview = null;
+    this.#guidesPreview = [];
     this.#transformsPreview = null;
     this.#rotationPreview = null;
+    this.#snapDisabled = false;
     this.#suppressClick = false;
   }
 
@@ -2392,6 +2726,7 @@ export class ProjectViewport {
     this.#presentedView = null;
     this.#presentedDraft = null;
     this.#presentedMarquee = null;
+    this.#presentedGuides = [];
     this.#presentedTransforms = null;
     this.tool = 'select';
     this.#clearMove();
@@ -2526,6 +2861,7 @@ export class ProjectViewport {
     this.#presentedView = this.#presentedView ?? IDENTITY_VIEW;
     this.#presentedDraft = null;
     this.#presentedMarquee = null;
+    this.#presentedGuides = [];
     this.#presentedTransforms = null;
     this.#presentedFill = null;
     this.#syncActiveTarget(this.#activeEditElement());
@@ -2712,6 +3048,7 @@ export class ProjectViewport {
     this.confirmed = outcome.data;
     this.#presentedDraft = null;
     this.#presentedMarquee = null;
+    this.#presentedGuides = [];
     this.#presentedTransforms = null;
     this.#presentedFill = null;
     const after = outcome.data.elements.map((element) => element.id);
@@ -2754,6 +3091,7 @@ export class ProjectViewport {
     this.confirmed = outcome.data;
     this.#presentedDraft = null;
     this.#presentedMarquee = null;
+    this.#presentedGuides = [];
     this.#presentedTransforms = null;
     this.#presentedFill = null;
     const after = edit.transforms
@@ -3083,6 +3421,7 @@ export class ProjectViewport {
       return;
     }
     this.confirmed = outcome.data;
+    this.#presentedGuides = [];
     this.#presentedFill = null;
     const savedElement = outcome.data.elements.find((candidate) => candidate.id === element.id);
     const savedGeometry = savedElement ? geometryOf(savedElement) : null;
@@ -3225,6 +3564,8 @@ export class ProjectViewport {
       const needDraft = writable && !sameNullableRect(draft, this.#presentedDraft);
       const marquee = writable ? this.#marqueePreview : null;
       const needMarquee = writable && !sameNullableRect(marquee, this.#presentedMarquee);
+      const guides = writable ? this.#guidesPreview : [];
+      const needGuides = writable && !sameGuides(guides, this.#presentedGuides);
       const transforms = writable ? this.#transformsPreview : null;
       const samePresentedTransforms =
         transforms === null
@@ -3234,7 +3575,14 @@ export class ProjectViewport {
       const selection = this.#wantedSelection;
       const needSelection = this.canSelect && !sameSelection(selection, this.selectedIds);
       const previewsSettled =
-        !needFill && !needGeometry && !needRotation && !needView && !needDraft && !needMarquee && !needTransforms;
+        !needFill &&
+        !needGeometry &&
+        !needRotation &&
+        !needView &&
+        !needDraft &&
+        !needMarquee &&
+        !needGuides &&
+        !needTransforms;
       const place = placement && needPlacement && (!placement.visible || previewsSettled);
       let update: () => ReturnType<typeof commands.placeViewport>;
       if (place) {
@@ -3271,6 +3619,8 @@ export class ProjectViewport {
         update = () => commands.setViewportGeometry({ ...activeScope, ...geometry });
       } else if (needRotation) {
         update = () => commands.setViewportRotation({ ...activeScope, rotation });
+      } else if (needGuides) {
+        update = () => commands.setViewportGuides({ ...target, guides: [...guides] });
       } else {
         this.loading = false;
         this.#updating = false;
@@ -3299,6 +3649,7 @@ export class ProjectViewport {
           this.#presentedRotation = savedRotation;
           this.#presentedDraft = null;
           this.#presentedMarquee = null;
+          this.#presentedGuides = [];
           this.#presentedTransforms = null;
           this.#presentedFill = null;
         }
@@ -3334,6 +3685,8 @@ export class ProjectViewport {
         this.#presentedRotation = rotation;
         this.#presentedGeometry = saved;
         this.#presentedFill = null;
+      } else if (needGuides) {
+        this.#presentedGuides = guides;
       }
     }
   }

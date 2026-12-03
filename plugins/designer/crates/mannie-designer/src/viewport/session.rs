@@ -16,10 +16,10 @@ use uuid::Uuid;
 
 use super::{
     CommitViewportTransforms, CreateViewportElement, CreateViewportElements,
-    DeleteViewportElements, DraftRectangle, MarqueeRect, PlaceViewport, ReorderViewportElements,
-    SetViewportColor, SetViewportDraftRectangle, SetViewportMarquee, SetViewportSelection,
-    SetViewportTransforms, SetViewportView, ViewportError, ViewportGeometry, ViewportRotation,
-    ViewportTarget,
+    DeleteViewportElements, DraftRectangle, GuideLine, MarqueeRect, PlaceViewport,
+    ReorderViewportElements, SetViewportColor, SetViewportDraftRectangle, SetViewportGuides,
+    SetViewportMarquee, SetViewportSelection, SetViewportTransforms, SetViewportView,
+    ViewportError, ViewportGeometry, ViewportRotation, ViewportTarget,
 };
 use crate::document::{
     CreatedElement, CreatedElements, DocumentEdit, DocumentElement, DocumentFailure,
@@ -37,6 +37,7 @@ const ROTATION_HANDLE_OFFSET_CSS_PIXELS: f64 = 24.0;
 const MARQUEE_FILL: GraphicsColor = GraphicsColor::new(59, 130, 246);
 const MARQUEE_FILL_ALPHA: u8 = 48;
 const MARQUEE_STROKE: GraphicsColor = GraphicsColor::new(59, 130, 246);
+const GUIDE_COLOR: GraphicsColor = GraphicsColor::new(244, 63, 94);
 
 fn rotate_point(x: f64, y: f64, center_x: f64, center_y: f64, degrees: f64) -> (f64, f64) {
     if degrees == 0.0 {
@@ -252,6 +253,40 @@ fn push_multi_selection_overlays(
     }
 }
 
+fn push_transient_overlays(
+    overlays: &mut Vec<GraphicsOverlay>,
+    marquee: Option<MarqueeRect>,
+    guides: &[GuideLine],
+) {
+    if let Some(marquee) = marquee
+        && overlays.len() < MAX_OVERLAYS
+    {
+        overlays.push(GraphicsOverlay::Marquee(GraphicsMarquee::new(
+            marquee.x,
+            marquee.y,
+            marquee.width,
+            marquee.height,
+            MARQUEE_FILL,
+            MARQUEE_FILL_ALPHA,
+            MARQUEE_STROKE,
+        )));
+    }
+
+    for guide in guides {
+        if overlays.len() >= MAX_OVERLAYS {
+            break;
+        }
+
+        overlays.push(GraphicsOverlay::Line(GraphicsLine::new(
+            guide.x1,
+            guide.y1,
+            guide.x2,
+            guide.y2,
+            GUIDE_COLOR,
+        )));
+    }
+}
+
 #[derive(Debug, Clone)]
 enum ScenePreview {
     Single {
@@ -267,6 +302,7 @@ struct Canvas {
     preview: Option<ScenePreview>,
     draft_rectangle: Option<DraftRectangle>,
     marquee: Option<MarqueeRect>,
+    guides: Vec<GuideLine>,
     selected: Vec<String>,
     view: GraphicsTransform,
     placement: Option<GraphicsPlacement>,
@@ -280,6 +316,7 @@ impl Default for Canvas {
             preview: None,
             draft_rectangle: None,
             marquee: None,
+            guides: Vec::new(),
             selected: Vec::new(),
             view: GraphicsTransform::IDENTITY,
             placement: None,
@@ -294,6 +331,7 @@ impl Canvas {
             preview,
             self.draft_rectangle.as_ref(),
             self.marquee,
+            &self.guides,
             &self.selected,
             self.view,
         )
@@ -309,6 +347,7 @@ impl Canvas {
             preview,
             self.draft_rectangle.as_ref(),
             self.marquee,
+            &self.guides,
             selected,
             self.view,
         )
@@ -319,6 +358,7 @@ impl Canvas {
         preview: Option<&ScenePreview>,
         draft_rectangle: Option<&DraftRectangle>,
         marquee: Option<MarqueeRect>,
+        guides: &[GuideLine],
         selected: &[String],
         view: GraphicsTransform,
     ) -> GraphicsScene {
@@ -389,7 +429,7 @@ impl Canvas {
                 .push(GraphicsOverlay::RectangleOutline(draft_outline));
         }
 
-        let reserved_after = usize::from(marquee.is_some());
+        let reserved_after = usize::from(marquee.is_some()).saturating_add(guides.len());
         match selected_targets.as_slice() {
             [(geometry, rotation)] => {
                 push_single_selection_overlays(&mut scene.overlays, *geometry, *rotation);
@@ -404,21 +444,7 @@ impl Canvas {
             [] => {}
         }
 
-        if let Some(marquee) = marquee
-            && scene.overlays.len() < MAX_OVERLAYS
-        {
-            scene
-                .overlays
-                .push(GraphicsOverlay::Marquee(GraphicsMarquee::new(
-                    marquee.x,
-                    marquee.y,
-                    marquee.width,
-                    marquee.height,
-                    MARQUEE_FILL,
-                    MARQUEE_FILL_ALPHA,
-                    MARQUEE_STROKE,
-                )));
-        }
+        push_transient_overlays(&mut scene.overlays, marquee, guides);
 
         scene
     }
@@ -661,6 +687,7 @@ impl Viewports {
         canvas.preview = None;
         canvas.draft_rectangle = None;
         canvas.marquee = None;
+        canvas.guides.clear();
         canvas.writable = result.is_ok();
 
         let valid_document = canvas.document.clone();
@@ -700,7 +727,9 @@ impl Viewports {
             let cleared_preview = canvas.preview.take().is_some();
             let cleared_draft = canvas.draft_rectangle.take().is_some();
             let cleared_marquee = canvas.marquee.take().is_some();
-            if cleared_preview || cleared_draft || cleared_marquee {
+            let cleared_guides = !canvas.guides.is_empty();
+            canvas.guides.clear();
+            if cleared_preview || cleared_draft || cleared_marquee || cleared_guides {
                 // Replace the hidden surface's draft before its next presentation.
                 surface
                     .draw(self.graphics.as_ref(), canvas.scene(None))
@@ -891,6 +920,7 @@ impl Viewports {
             canvas.preview.as_ref(),
             canvas.draft_rectangle.as_ref(),
             canvas.marquee,
+            &canvas.guides,
             &canvas.selected,
             transform,
         );
@@ -932,6 +962,7 @@ impl Viewports {
             canvas.preview.as_ref(),
             input.draft.as_ref(),
             canvas.marquee,
+            &canvas.guides,
             &canvas.selected,
             canvas.view,
         );
@@ -970,12 +1001,48 @@ impl Viewports {
             canvas.preview.as_ref(),
             canvas.draft_rectangle.as_ref(),
             input.marquee,
+            &canvas.guides,
             &canvas.selected,
             canvas.view,
         );
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
         canvas.marquee = input.marquee;
+        Ok(())
+    }
+
+    pub(super) async fn set_guides(&self, input: SetViewportGuides) -> Result<(), ViewportError> {
+        let surface = self.target(&input.project_id, &input.lease)?;
+        let mut canvas = surface.canvas.lock().await;
+        self.check(&surface)?;
+
+        if !canvas.writable {
+            return Err(ViewportError::StaleRevision);
+        }
+
+        let same_len = canvas.guides.len() == input.guides.len();
+        let same_guides = same_len
+            && canvas
+                .guides
+                .iter()
+                .zip(&input.guides)
+                .all(|(left, right)| left.same(*right));
+        if same_guides {
+            return Ok(());
+        }
+
+        let scene = Canvas::scene_for(
+            canvas.document.as_ref(),
+            canvas.preview.as_ref(),
+            canvas.draft_rectangle.as_ref(),
+            canvas.marquee,
+            &input.guides,
+            &canvas.selected,
+            canvas.view,
+        );
+        surface.draw(self.graphics.as_ref(), scene).await?;
+        self.check(&surface)?;
+        canvas.guides = input.guides;
         Ok(())
     }
 
@@ -1004,14 +1071,22 @@ impl Viewports {
 
         // The host checks its lease and that this scene can be presented
         // before the store admits the write.
-        surface
-            .draw(self.graphics.as_ref(), canvas.scene(Some(&preview)))
-            .await?;
+        let scene = Canvas::scene_for(
+            canvas.document.as_ref(),
+            Some(&preview),
+            None,
+            None,
+            &[],
+            &canvas.selected,
+            canvas.view,
+        );
+        surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
 
         canvas.preview = None;
         canvas.draft_rectangle = None;
         canvas.marquee = None;
+        canvas.guides.clear();
         let current = document
             .element(element_id)
             .ok_or(ViewportError::StaleRevision)?;
@@ -1086,14 +1161,22 @@ impl Viewports {
         let preview = ScenePreview::Transforms(map);
 
         // Verify the active lease and scene validity before touching SQLite.
-        surface
-            .draw(self.graphics.as_ref(), canvas.scene(Some(&preview)))
-            .await?;
+        let scene = Canvas::scene_for(
+            canvas.document.as_ref(),
+            Some(&preview),
+            None,
+            None,
+            &[],
+            &canvas.selected,
+            canvas.view,
+        );
+        surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
 
         canvas.preview = None;
         canvas.draft_rectangle = None;
         canvas.marquee = None;
+        canvas.guides.clear();
 
         let all_unchanged = input.transforms.iter().all(|transform| {
             document
@@ -1182,6 +1265,7 @@ impl Viewports {
             None,
             None,
             None,
+            &[],
             &canvas.selected,
             canvas.view,
         );
@@ -1191,6 +1275,7 @@ impl Viewports {
         canvas.preview = None;
         canvas.draft_rectangle = None;
         canvas.marquee = None;
+        canvas.guides.clear();
 
         let result = self
             .projects
@@ -1300,6 +1385,7 @@ impl Viewports {
             None,
             None,
             None,
+            &[],
             &canvas.selected,
             canvas.view,
         );
@@ -1309,6 +1395,7 @@ impl Viewports {
         canvas.preview = None;
         canvas.draft_rectangle = None;
         canvas.marquee = None;
+        canvas.guides.clear();
 
         let result = self
             .projects
@@ -1385,6 +1472,7 @@ impl Viewports {
             None,
             None,
             None,
+            &[],
             &next_selected,
             canvas.view,
         );
@@ -1394,6 +1482,7 @@ impl Viewports {
         canvas.preview = None;
         canvas.draft_rectangle = None;
         canvas.marquee = None;
+        canvas.guides.clear();
 
         let result = self
             .projects
@@ -1478,6 +1567,7 @@ impl Viewports {
             None,
             None,
             None,
+            &[],
             &canvas.selected,
             canvas.view,
         );
@@ -1487,6 +1577,7 @@ impl Viewports {
         canvas.preview = None;
         canvas.draft_rectangle = None;
         canvas.marquee = None;
+        canvas.guides.clear();
 
         let result = self
             .projects

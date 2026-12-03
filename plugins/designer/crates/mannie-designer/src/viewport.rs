@@ -553,6 +553,55 @@ impl Validate for SetViewportMarquee {
     }
 }
 
+const MAX_GUIDES: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GuideLine {
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+}
+
+impl GuideLine {
+    fn valid(self) -> bool {
+        let bounds = -DOCUMENT_LIMIT..=DOCUMENT_LIMIT;
+        [self.x1, self.y1, self.x2, self.y2]
+            .into_iter()
+            .all(|coord| bounds.contains(&coord))
+    }
+
+    fn same(self, other: Self) -> bool {
+        let same_start =
+            self.x1.to_bits() == other.x1.to_bits() && self.y1.to_bits() == other.y1.to_bits();
+        let same_end =
+            self.x2.to_bits() == other.x2.to_bits() && self.y2.to_bits() == other.y2.to_bits();
+        same_start && same_end
+    }
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetViewportGuides {
+    project_id: String,
+    lease: String,
+    guides: Vec<GuideLine>,
+}
+
+impl Validate for SetViewportGuides {
+    fn validate(&self) -> Result<(), InputRefusal> {
+        validate_target(&self.project_id, &self.lease)?;
+        let invalid_count = self.guides.len() > MAX_GUIDES;
+        let invalid_line = self.guides.iter().any(|guide| !guide.valid());
+        if invalid_count || invalid_line {
+            return Err(InputRefusal::new("guides"));
+        }
+
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SetViewportView {
@@ -822,6 +871,16 @@ impl CommandSpec for SetViewportMarqueeCommand {
     type Error = ViewportError;
 }
 
+struct SetViewportGuidesCommand;
+
+impl CommandSpec for SetViewportGuidesCommand {
+    const NAME: &'static str = "set_viewport_guides";
+    const DOCS: &'static str = "Previews or clears transient snapping guide lines on the viewport.";
+    type Input = SetViewportGuides;
+    type Output = ();
+    type Error = ViewportError;
+}
+
 struct ReorderViewportElementsCommand;
 
 impl CommandSpec for ReorderViewportElementsCommand {
@@ -852,7 +911,32 @@ pub(crate) fn interface(base: Interface) -> Interface {
         .command::<DeleteViewportElementsCommand>()
         .command::<SetViewportDraftRectangleCommand>()
         .command::<SetViewportMarqueeCommand>()
+        .command::<SetViewportGuidesCommand>()
         .command::<ReorderViewportElementsCommand>()
+}
+
+fn register_overlay_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handlers {
+    let drafting = Arc::clone(viewports);
+    let marqueeing = Arc::clone(viewports);
+    let guiding = Arc::clone(viewports);
+    let reordering = Arc::clone(viewports);
+
+    base.command::<SetViewportDraftRectangleCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&drafting);
+        async move { viewports.set_draft_rectangle(input).await }
+    })
+    .command::<SetViewportMarqueeCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&marqueeing);
+        async move { viewports.set_marquee(input).await }
+    })
+    .command::<SetViewportGuidesCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&guiding);
+        async move { viewports.set_guides(input).await }
+    })
+    .command::<ReorderViewportElementsCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&reordering);
+        async move { viewports.reorder_elements(input).await }
+    })
 }
 
 fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handlers {
@@ -866,94 +950,82 @@ fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handler
     let creating = Arc::clone(viewports);
     let creating_many = Arc::clone(viewports);
     let deleting = Arc::clone(viewports);
-    let drafting = Arc::clone(viewports);
-    let marqueeing = Arc::clone(viewports);
-    let reordering = Arc::clone(viewports);
 
-    base.command::<CommitViewportColorCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&saving_color);
-        async move {
-            viewports
-                .commit(
-                    input.project_id,
-                    &input.lease,
-                    &input.element_id,
-                    input.revision,
-                    DocumentEdit::Fill(input.fill),
-                )
-                .await
-        }
-    })
-    .command::<SetViewportGeometryCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&previewing_geometry);
-        async move { viewports.preview_geometry(input).await }
-    })
-    .command::<CommitViewportGeometryCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&saving_geometry);
-        async move {
-            let edit = DocumentEdit::Geometry(input.geometry());
+    let base = base
+        .command::<CommitViewportColorCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&saving_color);
+            async move {
+                viewports
+                    .commit(
+                        input.project_id,
+                        &input.lease,
+                        &input.element_id,
+                        input.revision,
+                        DocumentEdit::Fill(input.fill),
+                    )
+                    .await
+            }
+        })
+        .command::<SetViewportGeometryCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&previewing_geometry);
+            async move { viewports.preview_geometry(input).await }
+        })
+        .command::<CommitViewportGeometryCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&saving_geometry);
+            async move {
+                let edit = DocumentEdit::Geometry(input.geometry());
 
-            viewports
-                .commit(
-                    input.project_id,
-                    &input.lease,
-                    &input.element_id,
-                    input.revision,
-                    edit,
-                )
-                .await
-        }
-    })
-    .command::<SetViewportRotationCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&previewing_rotation);
-        async move { viewports.preview_rotation(input).await }
-    })
-    .command::<CommitViewportRotationCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&saving_rotation);
-        async move {
-            viewports
-                .commit(
-                    input.project_id,
-                    &input.lease,
-                    &input.element_id,
-                    input.revision,
-                    DocumentEdit::Rotation(input.rotation),
-                )
-                .await
-        }
-    })
-    .command::<SetViewportTransformsCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&previewing_transforms);
-        async move { viewports.preview_transforms(input).await }
-    })
-    .command::<CommitViewportTransformsCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&saving_transforms);
-        async move { viewports.commit_transforms(input).await }
-    })
-    .command::<CreateViewportElementCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&creating);
-        async move { viewports.create_element(input).await }
-    })
-    .command::<CreateViewportElementsCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&creating_many);
-        async move { viewports.create_elements(input).await }
-    })
-    .command::<DeleteViewportElementsCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&deleting);
-        async move { viewports.delete_elements(input).await }
-    })
-    .command::<SetViewportDraftRectangleCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&drafting);
-        async move { viewports.set_draft_rectangle(input).await }
-    })
-    .command::<SetViewportMarqueeCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&marqueeing);
-        async move { viewports.set_marquee(input).await }
-    })
-    .command::<ReorderViewportElementsCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&reordering);
-        async move { viewports.reorder_elements(input).await }
-    })
+                viewports
+                    .commit(
+                        input.project_id,
+                        &input.lease,
+                        &input.element_id,
+                        input.revision,
+                        edit,
+                    )
+                    .await
+            }
+        })
+        .command::<SetViewportRotationCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&previewing_rotation);
+            async move { viewports.preview_rotation(input).await }
+        })
+        .command::<CommitViewportRotationCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&saving_rotation);
+            async move {
+                viewports
+                    .commit(
+                        input.project_id,
+                        &input.lease,
+                        &input.element_id,
+                        input.revision,
+                        DocumentEdit::Rotation(input.rotation),
+                    )
+                    .await
+            }
+        })
+        .command::<SetViewportTransformsCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&previewing_transforms);
+            async move { viewports.preview_transforms(input).await }
+        })
+        .command::<CommitViewportTransformsCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&saving_transforms);
+            async move { viewports.commit_transforms(input).await }
+        })
+        .command::<CreateViewportElementCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&creating);
+            async move { viewports.create_element(input).await }
+        })
+        .command::<CreateViewportElementsCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&creating_many);
+            async move { viewports.create_elements(input).await }
+        })
+        .command::<DeleteViewportElementsCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&deleting);
+            async move { viewports.delete_elements(input).await }
+        });
+
+    register_overlay_handlers(base, viewports)
 }
 
 pub(crate) fn handlers(
