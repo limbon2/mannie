@@ -1652,4 +1652,46 @@ describe('adding multiple rectangles', () => {
     session.selectById(null);
     await vi.waitFor(() => expect(session.selectedId).toBeNull());
   });
+
+  it('selects the topmost overlapping element of three, lets selected handles win and clears on empty canvas', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
+    const widePlacement = { bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true };
+    session.place(widePlacement);
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenLastCalledWith(expect.objectContaining({ placement: widePlacement })),
+    );
+
+    // Three overlapping rectangles:
+    // #1 ('rectangle'): (64..304, 64..224)
+    // #2 ('created-1'): (88..328, 88..248)
+    // #3 ('created-2'): (112..352, 112..272)
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(3));
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-2'));
+
+    // Click exposed bottom-only corner (70, 70) -> selects #1.
+    session.select({ bounds: wideRect, client: { x: 70, y: 70 }, kind: 'point' });
+    await vi.waitFor(() => expect(session.selectedId).toBe('rectangle'));
+
+    // While #1 is selected, its SE resize handle at (304, 224) lies inside #2 and #3,
+    // and handle priority wins over the overlapping upper bodies!
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 304, y: 224 }, pointerId: 1 })).toBe(true);
+    expect(session.activeHandle).toBe('se');
+    session.cancelDrag(1);
+
+    // Click pairwise overlap of #1 and #2 at (95, 95) -> selects #2 (middle beats bottom).
+    session.select({ bounds: wideRect, client: { x: 95, y: 95 }, kind: 'point' });
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-1'));
+
+    // Click triple overlap of #1, #2 and #3 at (150, 150) -> selects #3 (topmost beats all).
+    session.select({ bounds: wideRect, client: { x: 150, y: 150 }, kind: 'point' });
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-2'));
+
+    // Click empty canvas -> clears selection cleanly.
+    session.select({ bounds: wideRect, client: { x: 10, y: 10 }, kind: 'point' });
+    await vi.waitFor(() => expect(session.selectedId).toBeNull());
+  });
 });

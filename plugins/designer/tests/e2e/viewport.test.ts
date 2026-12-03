@@ -2117,6 +2117,42 @@ describe('Designer native viewport', () => {
     await browser.keys(Key.ArrowUp);
     await expect($(`[data-designer-layer="${secondId}"]`)).toHaveAttribute('data-designer-layer-selected', '');
     await expect(xField).toHaveValue('88');
+
+    // Row 17: Overlap selection across three overlapping rectangles agrees with the Layers list.
+    // Move the 3rd drawn rectangle to (112, 112) so all three overlap at (150, 150):
+    // #1 (firstId): (64..304, 64..224), #2 (secondId): (88..328, 88..248), #3 (thirdDrawnId): (112..232, 112..202).
+    const thirdDrawnId = String(drawnRows[2]?.id);
+    await $(`[data-designer-layer="${thirdDrawnId}"]`).click();
+    await xField.click();
+    await replaceFocusedValue('112');
+    await browser.keys(Key.Enter);
+    await yField.click();
+    await replaceFocusedValue('112');
+    await browser.keys(Key.Enter);
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT)[2]?.y === 112);
+
+    // Click exposed bottom-only corner (70, 70) -> firstId selected in fields and Layers list.
+    await clickCanvas(70, 70);
+    await expect($(`[data-designer-layer="${firstId}"]`)).toHaveAttribute('data-designer-layer-selected', '');
+    await expect(xField).toHaveValue('64');
+
+    // Click pairwise overlap of #1 and #2 at (95, 95) -> secondId wins over firstId.
+    await clickCanvas(95, 95);
+    await expect($(`[data-designer-layer="${secondId}"]`)).toHaveAttribute('data-designer-layer-selected', '');
+    await expect(xField).toHaveValue('88');
+
+    // Click triple overlap at (150, 150) -> topmost thirdDrawnId wins over #2 and #1.
+    await clickCanvas(150, 150);
+    await expect($(`[data-designer-layer="${thirdDrawnId}"]`)).toHaveAttribute('data-designer-layer-selected', '');
+    await expect(xField).toHaveValue('112');
+
+    // Click empty canvas -> selection clears in both canvas and Layers list.
+    await clickCanvas(10, 10);
+    await expect(xField).toBeDisabled();
+    const selectedLayerCount = await browser.execute(
+      () => document.querySelectorAll('[data-designer-layer-selected]').length,
+    );
+    expect(selectedLayerCount).toBe(0);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

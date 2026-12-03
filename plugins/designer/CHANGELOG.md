@@ -21,3 +21,4 @@ Each change to the plugin adds one line under Unreleased, below its kind of chan
 - Adds the Add rectangle action and Shift+R shortcut to create, persist and select additional rectangles at a deterministic visible offset with single-step undo.
 - Adds Select (V) and Rectangle (R) tools to preview and draw a rectangle directly on the canvas, committing at the top of the stacking order and returning to Select.
 - Adds a scrollable Layers list in the Designer sidebar showing elements in paint order with two-way selection sync, keyboard navigation and loading, empty and error states.
+- Resolves clicks and drags on overlapping elements to the topmost painted hit in agreement with the renderer and the Layers list while preserving handle priority and empty-click clearing.

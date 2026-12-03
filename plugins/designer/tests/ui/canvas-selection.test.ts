@@ -44,13 +44,45 @@ describe('canvas selection in document coordinates', () => {
     expect(click(85, 60, 'rect')).toBe('rect');
   });
 
-  it('selects the topmost element when elements overlap and clears on empty canvas', () => {
-    const top = { ...element, id: 'top', x: 5, y: 25 };
-    expect(hitTopElement({ x: 15, y: 40 }, bounds, [element, top], clip)?.id).toBe('top');
-    expect(hitTopElement({ x: 10, y: 31 }, bounds, [element, top], clip)?.id).toBe('rect');
-    expect(nextSelection('top', { bounds, client: { x: 10, y: 31 }, kind: 'point' }, [element, top], clip)).toBe(
-      'rect',
-    );
+  it('selects the topmost element across every overlap of three elements including rotated fall-through', () => {
+    const wideBounds = { height: 400, width: 600, x: 0, y: 0 };
+    const bottom = { height: 120, hue: 0, id: 'bottom', rotation: 0, width: 120, x: 40, y: 40 };
+    const middle = { height: 120, hue: 120, id: 'middle', rotation: 0, width: 120, x: 80, y: 80 };
+    const top = { height: 120, hue: 240, id: 'top', rotation: 0, width: 120, x: 120, y: 40 };
+    const stack = [bottom, middle, top];
+
+    // Triple overlap (x in [120..160), y in [80..160)) selects top.
+    expect(hitTopElement({ x: 140, y: 120 }, wideBounds, stack, wideBounds)?.id).toBe('top');
+    // Pairwise bottom + middle (x in [80..120), y in [80..160)) selects middle.
+    expect(hitTopElement({ x: 100, y: 120 }, wideBounds, stack, wideBounds)?.id).toBe('middle');
+    // Pairwise bottom + top (x in [120..160), y in [40..80)) selects top.
+    expect(hitTopElement({ x: 140, y: 60 }, wideBounds, stack, wideBounds)?.id).toBe('top');
+    // Pairwise middle + top (x in [160..200), y in [80..160)) selects top.
+    expect(hitTopElement({ x: 180, y: 120 }, wideBounds, stack, wideBounds)?.id).toBe('top');
+    // Solo regions hit each element individually.
+    expect(hitTopElement({ x: 60, y: 60 }, wideBounds, stack, wideBounds)?.id).toBe('bottom');
+    expect(hitTopElement({ x: 100, y: 180 }, wideBounds, stack, wideBounds)?.id).toBe('middle');
+    expect(hitTopElement({ x: 220, y: 60 }, wideBounds, stack, wideBounds)?.id).toBe('top');
+
+    // Empty canvas clears selection.
+    expect(
+      nextSelection('top', { bounds: wideBounds, client: { x: 10, y: 10 }, kind: 'point' }, stack, wideBounds),
+    ).toBeNull();
+
+    // Rotating the top element exposes an underlying element at the vacated corner.
+    const narrowTop = { height: 40, hue: 240, id: 'top', rotation: 90, width: 120, x: 80, y: 100 };
+    const rotatedStack = [bottom, middle, narrowTop];
+    // Original left arm of narrowTop at (90, 120) is vacated after 90-degree rotation, falling through to middle.
+    expect(hitTopElement({ x: 90, y: 120 }, wideBounds, rotatedStack, wideBounds)?.id).toBe('middle');
+    // Rotated vertical arm at (140, 75) hits top (and beats bottom underneath).
+    expect(hitTopElement({ x: 140, y: 75 }, wideBounds, rotatedStack, wideBounds)?.id).toBe('top');
+
+    // Zoomed and panned view preserves topmost overlap order.
+    const zoomed = { origin: { x: 40, y: 40 }, zoom: 2 };
+    // Doc (140, 120) maps to client (200, 160).
+    expect(hitTopElement({ x: 200, y: 160 }, wideBounds, stack, wideBounds, zoomed)?.id).toBe('top');
+    // Doc (100, 120) maps to client (120, 160).
+    expect(hitTopElement({ x: 120, y: 160 }, wideBounds, stack, wideBounds, zoomed)?.id).toBe('middle');
   });
 
   it('selects from the keyboard, clears with Escape and refuses unavailable geometry', () => {

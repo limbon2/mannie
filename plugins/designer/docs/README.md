@@ -49,6 +49,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Add a rectangle](add-rectangle.md) creates, persists and selects a new rectangle at a deterministic visible offset with its own stable ID and single-step undo.
 - [Draw a rectangle](draw-rectangle.md) switches to a rectangle tool (`R`) to preview a dragged rectangle natively, commit it at the top of the stacking order and return to the select tool (`V`).
 - [Layers list](layers-list.md) shows the active project's elements in paint order inside the Designer sidebar with two-way selection sync, keyboard navigation and loading, empty and error states.
+- [Overlap selection](overlap-selection.md) resolves clicks and drags across overlapping elements from topmost to bottommost in agreement with the renderer and the Layers list.
 
 ## Design
 
