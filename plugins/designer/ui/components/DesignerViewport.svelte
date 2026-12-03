@@ -6,6 +6,8 @@
   import { formatCount } from '@mannie/plugin-sdk/format';
   import Redo2Icon from '@mannie/plugin-sdk/icons/redo-2';
   import Undo2Icon from '@mannie/plugin-sdk/icons/undo-2';
+  import ZoomInIcon from '@mannie/plugin-sdk/icons/zoom-in';
+  import ZoomOutIcon from '@mannie/plugin-sdk/icons/zoom-out';
   import { onMount, untrack } from 'svelte';
 
   import type { ProjectView } from '../generated/bindings.js';
@@ -15,6 +17,7 @@
   import { historyShortcutOf } from '../utils/canvas-history.js';
   import { nudgeDirectionOf } from '../utils/canvas-move.js';
   import { hasGeometry } from '../utils/canvas-selection.js';
+  import { zoomShortcutOf } from '../utils/canvas-view.js';
   import { watchViewport } from '../utils/viewport-placement.js';
 
   import GeometryFields from './GeometryFields.svelte';
@@ -25,6 +28,7 @@
 
   type CanvasClick = MouseEvent & { currentTarget: HTMLElement };
   type CanvasPointerEvent = PointerEvent & { currentTarget: HTMLElement };
+  type CanvasWheelEvent = WheelEvent & { currentTarget: HTMLElement };
 
   let { project }: Props = $props();
 
@@ -119,13 +123,27 @@
       return;
     }
     const shortcut = historyShortcutOf(event);
-    const canHandleHistory = shortcut !== null && !isTextInputTarget(event.target) && !hasOpenDialog();
-    if (canHandleHistory) {
+    const outsideTextInput = !isTextInputTarget(event.target) && !hasOpenDialog();
+    const hasHistoryShortcut = shortcut !== null;
+    if (hasHistoryShortcut && outsideTextInput) {
       event.preventDefault();
       if (shortcut === 'undo') {
         viewport.undo();
       } else {
         viewport.redo();
+      }
+      return;
+    }
+    const zoomShortcut = zoomShortcutOf(event);
+    const hasZoomShortcut = zoomShortcut !== null;
+    if (hasZoomShortcut && outsideTextInput) {
+      event.preventDefault();
+      if (zoomShortcut === 'in') {
+        viewport.zoomIn();
+      } else if (zoomShortcut === 'out') {
+        viewport.zoomOut();
+      } else {
+        viewport.resetZoom();
       }
     }
   }
@@ -223,6 +241,20 @@
     if (!viewport.dragActive) {
       viewport.leaveCanvas();
     }
+  }
+
+  function handleCanvasWheel(event: CanvasWheelEvent): void {
+    const placeholder = event.currentTarget.parentElement;
+    if (!placeholder || !viewport.canSelect) {
+      return;
+    }
+    event.preventDefault();
+    viewport.zoomWheel(
+      placeholder.getBoundingClientRect(),
+      { x: event.clientX, y: event.clientY },
+      event.deltaY,
+      event.deltaMode,
+    );
   }
 
   function activateCanvas(event: CanvasClick): void {
@@ -330,6 +362,44 @@
         <Redo2Icon class="size-4" />
         <span>{m.designer_redo()}</span>
       </Button>
+
+      <Button
+        aria-label={m.designer_zoom_out()}
+        data-designer-zoom-out=""
+        disabled={!viewport.canZoomOut}
+        size="sm"
+        title={m.designer_zoom_out()}
+        variant="outline"
+        onclick={() => viewport.zoomOut()}
+      >
+        <ZoomOutIcon class="size-4" />
+      </Button>
+
+      <Button
+        class="min-w-16 tabular-nums"
+        aria-label={m.designer_zoom_reset()}
+        data-designer-zoom={String(Math.round(viewport.view.zoom * 100))}
+        data-designer-zoom-reset=""
+        disabled={!viewport.canSelect}
+        size="sm"
+        title={m.designer_zoom_reset()}
+        variant="outline"
+        onclick={() => viewport.resetZoom()}
+      >
+        <span>{viewport.zoomLabel}</span>
+      </Button>
+
+      <Button
+        aria-label={m.designer_zoom_in()}
+        data-designer-zoom-in=""
+        disabled={!viewport.canZoomIn}
+        size="sm"
+        title={m.designer_zoom_in()}
+        variant="outline"
+        onclick={() => viewport.zoomIn()}
+      >
+        <ZoomInIcon class="size-4" />
+      </Button>
     </div>
   </div>
 
@@ -394,6 +464,7 @@
         onpointerleave={handlePointerLeave}
         onpointermove={updatePointerMove}
         onpointerup={finishPointerMove}
+        onwheel={handleCanvasWheel}
       />
     </div>
 

@@ -420,3 +420,58 @@ async fn rotation_previews_commits_once_and_refuses_out_of_range_angles_before_t
         .unwrap();
     assert_eq!(read, saved);
 }
+
+#[tokio::test]
+async fn viewport_view_updates_the_scene_transform_and_refuses_out_of_bounds_values() {
+    let graphics = RecordingGraphics::default();
+    let hosted = HostedPlugin::new(mannie_plugin(), graphics.options()).await;
+
+    hosted.turn_on().await;
+
+    let (_viewport, scope, _) = open_viewport(&hosted, &graphics).await;
+    let (_target, _edit, _initial) = select_rectangle(&hosted, &graphics, &scope.project).await;
+
+    hosted
+        .invoke(
+            "set_viewport_view",
+            json!({
+                "projectId": scope.project,
+                "lease": "lease-1",
+                "originX": 32.0,
+                "originY": -16.0,
+                "zoom": 2.0
+            }),
+        )
+        .await
+        .unwrap();
+    let scene = drawn_scene(&graphics);
+    assert_eq!(
+        scene.view,
+        mannie_plugin_sdk::services::graphics::GraphicsTransform::new(32.0, -16.0, 2.0)
+    );
+    assert_eq!(scene.overlays.len(), 7);
+
+    // Out-of-bounds origins and zoom levels are refused before reaching the host.
+    for (origin_x, origin_y, zoom) in [
+        (0.0, 0.0, 0.04),
+        (0.0, 0.0, 64.5),
+        (-32_769.0, 0.0, 1.0),
+        (0.0, 32_769.0, 1.0),
+    ] {
+        let refusal = hosted
+            .invoke(
+                "set_viewport_view",
+                json!({
+                    "projectId": scope.project,
+                    "lease": "lease-1",
+                    "originX": origin_x,
+                    "originY": origin_y,
+                    "zoom": zoom
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.code(), "invalid_input");
+    }
+    assert_eq!(graphics.calls(), Vec::new());
+}

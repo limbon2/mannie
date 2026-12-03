@@ -56,9 +56,28 @@ import {
   type RotateState,
   type RotateTransition,
 } from '../utils/canvas-rotate.js';
-import { hitsElement, nextSelection, type Point, type SelectionInput } from '../utils/canvas-selection.js';
+import {
+  hasGeometry,
+  hitsElement,
+  IDENTITY_VIEW,
+  nextSelection,
+  type Point,
+  type SelectionInput,
+  type View,
+} from '../utils/canvas-selection.js';
+import {
+  formatZoomPercent,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  nextZoomStop,
+  sameView,
+  wheelZoomTarget,
+  zoomAtPoint,
+  zoomAtViewportCenter,
+} from '../utils/canvas-view.js';
 
 import { projectHistory } from './canvas-history.svelte.js';
+import { projectViews } from './canvas-view.svelte.js';
 import { GeometryFields } from './geometry-fields.svelte.js';
 
 const NUDGE_COMMIT_DELAY_MS = 350;
@@ -188,6 +207,7 @@ export class ProjectViewport {
   readonly #fields = new GeometryFields();
   #presentedGeometry: LayerRect | null = null;
   #presentedRotation: number | null = null;
+  #presentedView: View | null = null;
   #gesturePreview = $state.raw<LayerRect | null>(null);
   #rotationPreview = $state<number | null>(null);
   #hoverHandle = $state<ResizeHandle | null>(null);
@@ -273,6 +293,71 @@ export class ProjectViewport {
     this.#cancelHue();
     this.#fields.cancelDrafts();
     this.#commits.push({ direction: 'redo', field: 'history' });
+    this.#update();
+  }
+
+  get view(): View {
+    return projectViews.get(this.projectId);
+  }
+
+  get zoomLabel(): string {
+    return formatZoomPercent(this.view.zoom);
+  }
+
+  get canZoomIn(): boolean {
+    const belowMax = this.view.zoom < MAX_ZOOM;
+    return this.canSelect && belowMax;
+  }
+
+  get canZoomOut(): boolean {
+    const aboveMin = this.view.zoom > MIN_ZOOM;
+    return this.canSelect && aboveMin;
+  }
+
+  zoomWheel(bounds: LayerRect, client: Point, deltaY: number, deltaMode = 0): void {
+    const canZoom = this.canSelect && this.#placement !== null && this.#placementMatches(bounds) && !this.dragActive;
+    if (!canZoom) {
+      return;
+    }
+    const target = wheelZoomTarget(this.view.zoom, deltaY, deltaMode);
+    const next = zoomAtPoint(this.view, bounds, client, target);
+    if (sameView(next, this.view)) {
+      return;
+    }
+    projectViews.set(this.projectId, next);
+    this.#update();
+  }
+
+  zoomIn(): void {
+    const bounds = this.#placement?.bounds;
+    if (!this.canZoomIn || !bounds || !hasGeometry(bounds)) {
+      return;
+    }
+    const target = nextZoomStop(this.view.zoom, 'in');
+    projectViews.set(this.projectId, zoomAtViewportCenter(this.view, bounds, target));
+    this.#update();
+  }
+
+  zoomOut(): void {
+    const bounds = this.#placement?.bounds;
+    if (!this.canZoomOut || !bounds || !hasGeometry(bounds)) {
+      return;
+    }
+    const target = nextZoomStop(this.view.zoom, 'out');
+    projectViews.set(this.projectId, zoomAtViewportCenter(this.view, bounds, target));
+    this.#update();
+  }
+
+  resetZoom(): void {
+    const bounds = this.#placement?.bounds;
+    if (!this.canSelect || !bounds || !hasGeometry(bounds)) {
+      return;
+    }
+    const next = this.view.zoom === 1 ? IDENTITY_VIEW : zoomAtViewportCenter(this.view, bounds, 1);
+    if (sameView(next, this.view)) {
+      return;
+    }
+    projectViews.set(this.projectId, next);
     this.#update();
   }
 
@@ -422,13 +507,14 @@ export class ProjectViewport {
       return;
     }
     const rotatable = { ...current, rotation: this.#currentRotation() };
-    if (hitRotationHandle(client, bounds, rotatable, this.#placement.clip)) {
+    const view = this.view;
+    if (hitRotationHandle(client, bounds, rotatable, this.#placement.clip, view)) {
       this.#hoverRotate = true;
       this.#hoverHandle = null;
       return;
     }
     this.#hoverRotate = false;
-    this.#hoverHandle = hitResizeHandle(client, bounds, rotatable, this.#placement.clip);
+    this.#hoverHandle = hitResizeHandle(client, bounds, rotatable, this.#placement.clip, view);
   }
 
   leaveCanvas(): void {
@@ -448,10 +534,11 @@ export class ProjectViewport {
     }
     const rotation = this.#currentRotation();
     const rotatable = { ...current, rotation };
+    const view = this.view;
 
     const isSelected = this.selectedId === this.confirmed.element.id && this.#wantedSelection === this.selectedId;
     if (isSelected) {
-      if (hitRotationHandle(input.client, input.bounds, rotatable, this.#placement.clip)) {
+      if (hitRotationHandle(input.client, input.bounds, rotatable, this.#placement.clip, view)) {
         this.#cancelHue();
         const transition = reduceRotate(IDLE_ROTATE, {
           bounds: input.bounds,
@@ -461,6 +548,7 @@ export class ProjectViewport {
           rect: current,
           rotation,
           shift: input.shift,
+          view,
         });
 
         this.#rotate = transition.state;
@@ -468,7 +556,7 @@ export class ProjectViewport {
         this.#update();
         return true;
       }
-      const handle = hitResizeHandle(input.client, input.bounds, rotatable, this.#placement.clip);
+      const handle = hitResizeHandle(input.client, input.bounds, rotatable, this.#placement.clip, view);
       if (handle !== null) {
         this.#cancelHue();
         const transition = reduceResize(IDLE_RESIZE, {
@@ -480,6 +568,7 @@ export class ProjectViewport {
           rect: current,
           rotation,
           shift: input.shift,
+          view,
         });
 
         this.#resize = transition.state;
@@ -489,7 +578,7 @@ export class ProjectViewport {
       }
     }
 
-    if (!hitsElement(input.client, input.bounds, rotatable, this.#placement.clip)) {
+    if (!hitsElement(input.client, input.bounds, rotatable, this.#placement.clip, view)) {
       return false;
     }
     this.#cancelHue();
@@ -499,6 +588,7 @@ export class ProjectViewport {
       kind: 'down',
       pointerId: input.pointerId,
       rect: current,
+      view,
     });
 
     this.#drag = transition.state;
@@ -849,13 +939,15 @@ export class ProjectViewport {
     }
     this.flushNudge();
     const element = { ...this.confirmed.element, ...this.#presentedGeometry, rotation: this.#currentRotation() };
+    const view = this.view;
     const isSelectedPoint = input.kind === 'point' && this.#wantedSelection === this.confirmed.element.id;
-    const hitRotate = isSelectedPoint && hitRotationHandle(input.client, input.bounds, element, this.#placement.clip);
+    const hitRotate =
+      isSelectedPoint && hitRotationHandle(input.client, input.bounds, element, this.#placement.clip, view);
     const hitResize =
-      isSelectedPoint && hitResizeHandle(input.client, input.bounds, element, this.#placement.clip) !== null;
+      isSelectedPoint && hitResizeHandle(input.client, input.bounds, element, this.#placement.clip, view) !== null;
     const selectedHandle = hitRotate || hitResize;
     if (!selectedHandle) {
-      this.#wantedSelection = nextSelection(this.#wantedSelection, input, element, this.#placement.clip);
+      this.#wantedSelection = nextSelection(this.#wantedSelection, input, element, this.#placement.clip, view);
     }
     if (this.#wantedSelection === null) {
       this.#hoverHandle = null;
@@ -962,6 +1054,7 @@ export class ProjectViewport {
     this.#sentHue = null;
     this.#presentedGeometry = null;
     this.#presentedRotation = null;
+    this.#presentedView = null;
     this.#clearMove();
     this.#fields.reset(null, 0);
     this.#wantedSelection = null;
@@ -1104,6 +1197,7 @@ export class ProjectViewport {
     this.#sentHue = this.hue;
     this.#presentedGeometry = geometryOf(outcome.data.element);
     this.#presentedRotation = normalizeRotation(outcome.data.element.rotation ?? 0);
+    this.#presentedView = this.#presentedView ?? IDENTITY_VIEW;
     this.#fields.reset(this.#presentedGeometry, this.#presentedRotation);
     const retry = this.#retryEdit;
 
@@ -1322,13 +1416,23 @@ export class ProjectViewport {
         writable && geometry && this.#presentedGeometry && !sameGeometry(geometry, this.#presentedGeometry);
       const needRotation =
         writable && rotation !== null && this.#presentedRotation !== null && rotation !== this.#presentedRotation;
+      const view = this.view;
+      const needView = writable && this.#presentedView !== null && !sameView(view, this.#presentedView);
       const selection = this.#wantedSelection;
       const needSelection = this.canSelect && selection !== this.selectedId;
-      const previewsSettled = !needHue && !needGeometry && !needRotation;
+      const previewsSettled = !needHue && !needGeometry && !needRotation && !needView;
       const place = placement && needPlacement && (!placement.visible || previewsSettled);
       let update: () => ReturnType<typeof commands.placeViewport>;
       if (place) {
         update = () => commands.placeViewport({ ...target, placement });
+      } else if (needView) {
+        update = () =>
+          commands.setViewportView({
+            ...target,
+            originX: view.origin.x,
+            originY: view.origin.y,
+            zoom: view.zoom,
+          });
       } else if (needHue) {
         update = () => commands.setViewportColor({ ...target, hue });
       } else if (needSelection) {
@@ -1368,6 +1472,8 @@ export class ProjectViewport {
           this.#presentedGeometry = saved;
           this.#presentedRotation = savedRotation;
         }
+      } else if (needView) {
+        this.#presentedView = view;
       } else if (needHue) {
         this.#sentHue = hue;
         this.#presentedGeometry = saved;

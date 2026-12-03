@@ -14,8 +14,8 @@ use mannie_plugin_sdk::services::graphics::{
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::{
-    PlaceViewport, SetViewportColor, SetViewportSelection, ViewportError, ViewportGeometry,
-    ViewportRotation, ViewportTarget,
+    PlaceViewport, SetViewportColor, SetViewportSelection, SetViewportView, ViewportError,
+    ViewportGeometry, ViewportRotation, ViewportTarget,
 };
 use crate::document::{DocumentEdit, DocumentFailure, DocumentSnapshot};
 use crate::plugin::{DESIGNER, Projects};
@@ -71,18 +71,31 @@ fn validated_scene(scene: GraphicsScene) -> Result<GraphicsScene, ViewportError>
     Ok(scene)
 }
 
-#[derive(Default)]
 struct Canvas {
     document: Option<DocumentSnapshot>,
     writable: bool,
     preview: Option<DocumentEdit>,
     selected: Option<String>,
+    view: GraphicsTransform,
     placement: Option<GraphicsPlacement>,
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Self {
+            document: None,
+            writable: false,
+            preview: None,
+            selected: None,
+            view: GraphicsTransform::IDENTITY,
+            placement: None,
+        }
+    }
 }
 
 impl Canvas {
     fn scene(&self, edit: Option<DocumentEdit>) -> GraphicsScene {
-        self.scene_with_selection(edit, self.selected.as_deref())
+        self.scene_with_state(edit, self.selected.as_deref(), self.view)
     }
 
     fn scene_with_selection(
@@ -90,7 +103,16 @@ impl Canvas {
         edit: Option<DocumentEdit>,
         selected: Option<&str>,
     ) -> GraphicsScene {
-        let mut scene = empty_scene();
+        self.scene_with_state(edit, selected, self.view)
+    }
+
+    fn scene_with_state(
+        &self,
+        edit: Option<DocumentEdit>,
+        selected: Option<&str>,
+        view: GraphicsTransform,
+    ) -> GraphicsScene {
+        let mut scene = GraphicsScene::new(BACKGROUND, view, vec![], vec![]);
 
         if let Some(document) = &self.document {
             let element = &document.element;
@@ -518,6 +540,30 @@ impl Viewports {
         self.check(&surface)?;
         canvas.preview = preview;
         canvas.selected = input.element_id;
+        Ok(())
+    }
+
+    pub(super) async fn set_view(&self, input: SetViewportView) -> Result<(), ViewportError> {
+        let surface = self.target(&input.project_id, &input.lease)?;
+        let mut canvas = surface.canvas.lock().await;
+        self.check(&surface)?;
+
+        if !canvas.writable {
+            return Err(ViewportError::StaleRevision);
+        }
+
+        let transform = input.transform();
+        let same_view = canvas.view.origin_x.to_bits() == transform.origin_x.to_bits()
+            && canvas.view.origin_y.to_bits() == transform.origin_y.to_bits()
+            && canvas.view.zoom.to_bits() == transform.zoom.to_bits();
+        if same_view {
+            return Ok(());
+        }
+
+        let scene = canvas.scene_with_state(canvas.preview, canvas.selected.as_deref(), transform);
+        surface.draw(self.graphics.as_ref(), scene).await?;
+        self.check(&surface)?;
+        canvas.view = transform;
         Ok(())
     }
 

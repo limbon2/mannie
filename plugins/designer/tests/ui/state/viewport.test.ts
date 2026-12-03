@@ -9,10 +9,12 @@ import type {
   ViewportRotation,
 } from '../../../ui/generated/bindings.js';
 import { projectHistory } from '../../../ui/state/canvas-history.svelte.js';
+import { projectViews } from '../../../ui/state/canvas-view.svelte.js';
 import { ProjectViewport } from '../../../ui/state/viewport.svelte.js';
 import { formatGeometryValue, geometryOf } from '../../../ui/utils/canvas-geometry.js';
 import { MAX_HISTORY_ENTRIES } from '../../../ui/utils/canvas-history.js';
 import { rotationHandleClientPoint } from '../../../ui/utils/canvas-rotate.js';
+import { clientPoint } from '../../../ui/utils/canvas-selection.js';
 
 type Deliver = (items: readonly Ipc.ChannelMessage<GraphicsEvent>[]) => void;
 const core = vi.hoisted(() => ({
@@ -27,6 +29,7 @@ const core = vi.hoisted(() => ({
   setViewportGeometry: vi.fn(),
   setViewportRotation: vi.fn(),
   setViewportSelection: vi.fn(),
+  setViewportView: vi.fn(),
   unsubscribe: vi.fn(),
 }));
 
@@ -42,6 +45,7 @@ vi.mock('../../../ui/generated/bindings.js', () => ({
     setViewportGeometry: core.setViewportGeometry,
     setViewportRotation: core.setViewportRotation,
     setViewportSelection: core.setViewportSelection,
+    setViewportView: core.setViewportView,
   },
 }));
 vi.mock('@mannie/plugin-sdk/ipc', async (original) => ({
@@ -108,12 +112,14 @@ async function selectedViewport(): Promise<ProjectViewport> {
 beforeEach(() => {
   core.deliver.length = 0;
   projectHistory.clearAll();
+  projectViews.clearAll();
   vi.resetAllMocks();
   core.followViewport.mockResolvedValue({ data: 2, status: 'ok' });
   core.setViewportColor.mockResolvedValue(ok);
   core.setViewportGeometry.mockResolvedValue(ok);
   core.setViewportRotation.mockResolvedValue(ok);
   core.setViewportSelection.mockResolvedValue(ok);
+  core.setViewportView.mockResolvedValue(ok);
   core.placeViewport.mockResolvedValue(ok);
   core.readViewportDocument.mockResolvedValue(readResult());
   let saved = snapshot().element;
@@ -1360,5 +1366,46 @@ describe('rotating the rectangle with the handle and angle field', () => {
     session.redo();
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(5));
     expect(session.confirmed?.element.rotation).toBe(90);
+  });
+});
+
+describe('zooming the camera view', () => {
+  it('zooms around the pointer, steps presets, resets to 100% and keeps hit testing aligned without store writes', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
+    session.place({ bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true });
+    await vi.waitFor(() => expect(session.canZoomIn).toBe(true));
+
+    // Wheel zoom around the rectangle's top-left corner (64, 64).
+    await vi.waitFor(() => {
+      session.zoomWheel(wideRect, { x: 64, y: 64 }, -346.573_59);
+      expect(session.view.zoom).toBeCloseTo(2, 2);
+    });
+    await vi.waitFor(() =>
+      expect(core.setViewportView).toHaveBeenLastCalledWith(expect.objectContaining({ zoom: session.view.zoom })),
+    );
+    // Point (64, 64) stays fixed at client (64, 64), and moving 20 CSS px right moves 10 doc units.
+    const topLeftClient = clientPoint({ x: 64, y: 64 }, wideRect, session.view);
+    expect(topLeftClient.x).toBeCloseTo(64, 4);
+    expect(topLeftClient.y).toBeCloseTo(64, 4);
+
+    // Dragging by 40 CSS pixels at 200% zoom moves the element by 20 document units.
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 80, y: 80 }, pointerId: 1 })).toBe(true);
+    session.moveDrag(1, { x: 120, y: 80 });
+    session.endDrag(1, { x: 120, y: 80 });
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
+    expect(session.confirmed?.element.x).toBeCloseTo(84, 1);
+
+    // Resetting zoom returns to 100%, and zooming out/in steps presets cleanly without adding commits.
+    const commitsBefore = core.commitViewportGeometry.mock.calls.length;
+    session.resetZoom();
+    expect(session.view.zoom).toBe(1);
+    expect(session.zoomLabel).toContain('100');
+    session.zoomIn();
+    expect(session.view.zoom).toBe(1.25);
+    session.zoomOut();
+    expect(session.view.zoom).toBe(1);
+    await vi.waitFor(() => expect(core.setViewportView).toHaveBeenLastCalledWith(expect.objectContaining({ zoom: 1 })));
+    expect(core.commitViewportGeometry).toHaveBeenCalledTimes(commitsBefore);
   });
 });

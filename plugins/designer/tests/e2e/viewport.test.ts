@@ -47,6 +47,7 @@ const RESIZE_PROJECT = 'Resize rectangle';
 const HISTORY_PROJECT = 'Undo redo';
 const HISTORY_SECOND_PROJECT = 'Undo redo separate';
 const ROTATE_PROJECT = 'Rotate rectangle';
+const ZOOM_PROJECT = 'Zoom camera';
 const GEOMETRY_FIELDS = ['x', 'y', 'width', 'height'] as const;
 const visibleTestWindow = process.platform === 'win32' && process.env.MANNIE_E2E_SHOW_WINDOW !== undefined;
 const readScreen = fileURLToPath(new URL('./support/screen-pixels.ps1', import.meta.url));
@@ -1798,6 +1799,77 @@ describe('Designer native viewport', () => {
     await $(SLIDER).waitForEnabled();
     await clickCanvas(184, 36);
     await expect(angleField).toHaveValue('90');
+  });
+
+  it('zooms around the pointer, steps zoom controls to 200 percent with double-sized framebuffer pixels and resets to 100 percent', async function () {
+    if (process.platform !== 'win32') {
+      this.skip();
+    }
+    await createProject(ZOOM_PROJECT);
+    await $(SLIDER).waitForEnabled();
+    await checkHue(0, RED);
+
+    const zoomIn = $('[data-designer-zoom-in]');
+    const zoomOut = $('[data-designer-zoom-out]');
+    const zoomReset = $('[data-designer-zoom-reset]');
+    const xField = $(geometryField('x'));
+    const baseRevision = Number(storedElement(ZOOM_PROJECT).revision);
+
+    await expect(zoomReset).toHaveAttribute('data-designer-zoom', '100');
+    // Step zoom in three times: 100% -> 125% -> 150% -> 200%.
+    await zoomIn.click();
+    await expect(zoomReset).toHaveAttribute('data-designer-zoom', '125');
+    await zoomIn.click();
+    await expect(zoomReset).toHaveAttribute('data-designer-zoom', '150');
+    await zoomIn.click();
+    await expect(zoomReset).toHaveAttribute('data-designer-zoom', '200');
+
+    // Reset back to 100% via Ctrl+0, then wheel-zoom at the rectangle's top-left corner (64, 64).
+    await browser.keys([Key.Ctrl, '0']);
+    await expect(zoomReset).toHaveAttribute('data-designer-zoom', '100');
+    await zoomOut.click();
+    await expect(zoomReset).toHaveAttribute('data-designer-zoom', '75');
+    await zoomReset.click();
+    await expect(zoomReset).toHaveAttribute('data-designer-zoom', '100');
+
+    // Wheel-zoom cleanly at (64, 64) to reach 200% keeping (64, 64) pinned at local (64, 64).
+    await browser.execute((selector) => {
+      const button = document.querySelector<HTMLElement>(selector);
+      const rect = button?.getBoundingClientRect();
+      if (!button || !rect) {
+        throw new Error('canvas missing');
+      }
+      button.dispatchEvent(
+        new WheelEvent('wheel', {
+          bubbles: true,
+          cancelable: true,
+          clientX: rect.x + 64,
+          clientY: rect.y + 64,
+          deltaY: -Math.LN2 / 0.002,
+        }),
+      );
+    }, CANVAS);
+    await expect(zoomReset).toHaveAttribute('data-designer-zoom', '200');
+
+    // At 200% anchored at (64, 64), the 240x160 rectangle spans CSS x in [64, 544], y in [64, 384] (twice its size!).
+    // Clicking at CSS (400, 200) — well outside the 100% bounds [64..304, 64..224] — hits and selects the zoomed rectangle!
+    await clickCanvas(400, 200);
+    await expect(xField).toBeEnabled();
+    await expect(xField).toHaveValue('64');
+
+    // Sample the real framebuffer at CSS (400, 200) (inside 200% rectangle) -> RED!
+    await withFramebufferCenter(400, 200, async () => {
+      await browser.waitUntil(
+        async () => {
+          const [surface] = await graphicsSurfaces();
+          return sameColor(surface?.center, RED);
+        },
+        { timeoutMsg: '200 percent zoomed rectangle did not paint at twice its CSS size' },
+      );
+    });
+
+    // Zooming changed no stored document data.
+    expect(storedElement(ZOOM_PROJECT).revision).toBe(baseRevision);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

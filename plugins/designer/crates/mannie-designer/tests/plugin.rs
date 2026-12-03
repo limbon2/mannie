@@ -49,7 +49,8 @@ fn the_interface_lists_the_commands_and_channels() {
             "set_viewport_geometry",
             "commit_viewport_geometry",
             "set_viewport_rotation",
-            "commit_viewport_rotation"
+            "commit_viewport_rotation",
+            "set_viewport_view"
         ]
     );
     assert_eq!(

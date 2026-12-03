@@ -7,7 +7,8 @@ use mannie_plugin_sdk::ipc::{
     ChannelSpec, CommandSpec, Handlers, InputRefusal, Interface, PluginError, Validate,
 };
 use mannie_plugin_sdk::services::graphics::{
-    GraphicsApi, GraphicsError, GraphicsEvent, GraphicsPlacement,
+    DOCUMENT_LIMIT, GraphicsApi, GraphicsError, GraphicsEvent, GraphicsPlacement,
+    GraphicsTransform, MAX_ZOOM, MIN_ZOOM,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -198,6 +199,38 @@ impl Validate for ViewportRotation {
     }
 }
 
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetViewportView {
+    project_id: String,
+    lease: String,
+    origin_x: f64,
+    origin_y: f64,
+    zoom: f64,
+}
+
+impl SetViewportView {
+    fn transform(&self) -> GraphicsTransform {
+        GraphicsTransform::new(self.origin_x, self.origin_y, self.zoom)
+    }
+}
+
+impl Validate for SetViewportView {
+    fn validate(&self) -> Result<(), InputRefusal> {
+        validate_target(&self.project_id, &self.lease)?;
+
+        let bounds = -DOCUMENT_LIMIT..=DOCUMENT_LIMIT;
+        let origins_fit = bounds.contains(&self.origin_x) && bounds.contains(&self.origin_y);
+        let zoom_fits = (MIN_ZOOM..=MAX_ZOOM).contains(&self.zoom);
+
+        if !(origins_fit && zoom_fits) {
+            return Err(InputRefusal::new("view"));
+        }
+
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type, thiserror::Error)]
 #[serde(tag = "code", rename_all = "snake_case")]
 enum ViewportError {
@@ -347,6 +380,16 @@ impl CommandSpec for CommitViewportRotationCommand {
     type Error = ViewportError;
 }
 
+struct SetViewportViewCommand;
+
+impl CommandSpec for SetViewportViewCommand {
+    const NAME: &'static str = "set_viewport_view";
+    const DOCS: &'static str = "Sets the camera origin and zoom for the active viewport lease.";
+    type Input = SetViewportView;
+    type Output = ();
+    type Error = ViewportError;
+}
+
 pub(crate) fn interface(base: Interface) -> Interface {
     base.channel::<FollowViewportChannel>()
         .command::<PlaceViewportCommand>()
@@ -358,6 +401,7 @@ pub(crate) fn interface(base: Interface) -> Interface {
         .command::<CommitViewportGeometryCommand>()
         .command::<SetViewportRotationCommand>()
         .command::<CommitViewportRotationCommand>()
+        .command::<SetViewportViewCommand>()
 }
 
 pub(crate) fn handlers(
@@ -374,6 +418,7 @@ pub(crate) fn handlers(
     let previewing_geometry = Arc::clone(&viewports);
     let saving_geometry = Arc::clone(&viewports);
     let previewing_rotation = Arc::clone(&viewports);
+    let saving_rotation = Arc::clone(&viewports);
     let saving_color = Arc::clone(&viewports);
     base.channel::<FollowViewportChannel, _, _>(move |input| {
         let viewports = Arc::clone(&opening);
@@ -434,7 +479,7 @@ pub(crate) fn handlers(
         async move { viewports.preview_rotation(input).await }
     })
     .command::<CommitViewportRotationCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&viewports);
+        let viewports = Arc::clone(&saving_rotation);
         async move {
             viewports
                 .commit(
@@ -446,5 +491,9 @@ pub(crate) fn handlers(
                 )
                 .await
         }
+    })
+    .command::<SetViewportViewCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&viewports);
+        async move { viewports.set_view(input).await }
     })
 }

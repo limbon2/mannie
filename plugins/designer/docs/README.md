@@ -43,6 +43,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Resize](resize.md) resizes the selected rectangle from its corner and edge handles, with Shift for aspect ratio and Alt for centered scaling.
 - [Undo and redo](undo-redo.md) reverses and reapplies completed geometry and fill edits per project for the current window session.
 - [Rotate](rotate.md) rotates the selected rectangle from a native rotation handle or an Angle field, with Shift snapping to 15-degree increments and rotated hit testing.
+- [Zoom](zoom.md) zooms the canvas around the pointer with the wheel or toolbar and keyboard controls from 5% to 6,400%, keeping hit testing and handle sizes aligned.
 
 ## Design
 
