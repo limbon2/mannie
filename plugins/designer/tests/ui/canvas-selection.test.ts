@@ -3,12 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { documentPoint, nextSelection } from '../../ui/utils/canvas-selection.js';
 
 const element = {
-  id: 'rect',
+  height: 40,
   hue: 27,
+  id: 'rect',
+  rotation: 0,
+  width: 50,
   x: -10,
   y: 20,
-  width: 50,
-  height: 40,
 };
 const bounds = {
   x: -5,

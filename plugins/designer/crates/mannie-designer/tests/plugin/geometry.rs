@@ -356,3 +356,67 @@ async fn resizing_updates_corner_handles_and_refuses_invalid_dimensions_before_t
     }
     assert_eq!(graphics.calls(), Vec::new());
 }
+
+#[tokio::test]
+async fn rotation_previews_commits_once_and_refuses_out_of_range_angles_before_the_host() {
+    let graphics = RecordingGraphics::default();
+    let hosted = HostedPlugin::new(mannie_plugin(), graphics.options()).await;
+
+    hosted.turn_on().await;
+
+    let (_viewport, scope, _) = open_viewport(&hosted, &graphics).await;
+    let (target, edit, _initial) = select_rectangle(&hosted, &graphics, &scope.project).await;
+    let mut rotate = json!({
+        "projectId": scope.project,
+        "lease": "lease-1",
+        "elementId": edit["elementId"],
+        "revision": edit["revision"],
+        "rotation": 45.0
+    });
+
+    hosted
+        .invoke("set_viewport_rotation", rotate.clone())
+        .await
+        .unwrap();
+    let preview = drawn_scene(&graphics);
+    let expected = GraphicsRectangle::new(64.0, 64.0, 240.0, 160.0, GraphicsColor::new(255, 0, 0))
+        .with_rotation(45.0);
+    assert_eq!(*rectangle(&preview), expected);
+    assert_eq!(preview.overlays, selection_overlays(expected));
+
+    let saved = hosted
+        .invoke("commit_viewport_rotation", rotate.clone())
+        .await
+        .unwrap();
+    assert_eq!(drawn_scene(&graphics), preview);
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["element"]["rotation"], 45.0);
+
+    // Committing the same rotation writes nothing and keeps the revision unchanged.
+    rotate["revision"] = saved["revision"].clone();
+    let unchanged = hosted
+        .invoke("commit_viewport_rotation", rotate.clone())
+        .await
+        .unwrap();
+    assert_eq!(unchanged, saved);
+    graphics.calls();
+
+    // Invalid angles are refused by the plugin before reaching the host.
+    for invalid_angle in [-0.5, 360.0, 720.0] {
+        let mut bad = rotate.clone();
+        bad["rotation"] = json!(invalid_angle);
+
+        for command in ["set_viewport_rotation", "commit_viewport_rotation"] {
+            let refusal = hosted.invoke(command, bad.clone()).await.unwrap_err();
+            assert_eq!(refusal.code(), "invalid_input");
+        }
+    }
+    assert_eq!(graphics.calls(), Vec::new());
+
+    // Reading back confirms persistence.
+    let read = hosted
+        .invoke("read_viewport_document", target)
+        .await
+        .unwrap();
+    assert_eq!(read, saved);
+}

@@ -48,6 +48,14 @@ import {
   type ResizeState,
   type ResizeTransition,
 } from '../utils/canvas-resize.js';
+import {
+  hitRotationHandle,
+  IDLE_ROTATE,
+  normalizeRotation,
+  reduceRotate,
+  type RotateState,
+  type RotateTransition,
+} from '../utils/canvas-rotate.js';
 import { hitsElement, nextSelection, type Point, type SelectionInput } from '../utils/canvas-selection.js';
 
 import { projectHistory } from './canvas-history.svelte.js';
@@ -102,12 +110,24 @@ interface HistoryEdit {
   field: 'history';
 }
 
-type Edit = GeometryEdit | HistoryEdit | PositionEdit | RectangleEdit | { field: 'hue'; value: number };
+type Edit =
+  | GeometryEdit
+  | HistoryEdit
+  | PositionEdit
+  | RectangleEdit
+  | { field: 'hue'; value: number }
+  | { field: 'rotation'; value: number };
 
 interface FailedEdit {
   edit: Edit;
   elementId: string;
   revision: number;
+}
+
+function isGeometryCommit(edit: Edit): boolean {
+  const isHue = edit.field === 'hue';
+  const isRotation = edit.field === 'rotation';
+  return !isHue && !isRotation;
 }
 
 function graphicsFailure(code: ViewportError['code']): ViewportFailure {
@@ -153,6 +173,7 @@ export class ProjectViewport {
   dragActive = $state(false);
   dragging = $state(false);
   resizing = $state(false);
+  rotating = $state(false);
   activeHandle = $state<ResizeHandle | null>(null);
   #generation = 0;
   #subscription: SubscriptionId | null = null;
@@ -166,10 +187,14 @@ export class ProjectViewport {
   #commits: Edit[] = [];
   readonly #fields = new GeometryFields();
   #presentedGeometry: LayerRect | null = null;
+  #presentedRotation: number | null = null;
   #gesturePreview = $state.raw<LayerRect | null>(null);
+  #rotationPreview = $state<number | null>(null);
   #hoverHandle = $state<ResizeHandle | null>(null);
+  #hoverRotate = $state(false);
   #drag: DragState = IDLE_DRAG;
   #resize: ResizeState = IDLE_RESIZE;
+  #rotate: RotateState = IDLE_ROTATE;
   #nudge: NudgeState = IDLE_NUDGE;
   #nudgePending = $state(false);
   #suppressClick = false;
@@ -251,9 +276,24 @@ export class ProjectViewport {
     this.#update();
   }
 
+  #currentRotation(): number {
+    const raw = this.#rotationPreview ?? this.#presentedRotation ?? this.#fields.acceptedRotation;
+    return normalizeRotation(raw);
+  }
+
   get cursor(): ResizeCursor {
-    const handle = this.activeHandle ?? (this.canEditGeometry ? this.#hoverHandle : null);
-    return handleCursor(handle);
+    if (this.#rotate.kind !== 'idle') {
+      return 'grabbing';
+    }
+    const rotation = this.#currentRotation();
+    if (this.activeHandle !== null) {
+      return handleCursor(this.activeHandle, rotation);
+    }
+    if (this.canEditGeometry && this.#hoverRotate) {
+      return 'grab';
+    }
+    const handle = this.canEditGeometry ? this.#hoverHandle : null;
+    return handleCursor(handle, rotation);
   }
 
   geometryText(field: GeometryField): string {
@@ -266,9 +306,24 @@ export class ProjectViewport {
     return this.#fields.text(field);
   }
 
+  rotationText(): string {
+    if (this.selectedId === null) {
+      return '';
+    }
+    if (this.#rotationPreview !== null) {
+      return formatGeometryValue(this.#rotationPreview);
+    }
+    return this.#fields.rotationText();
+  }
+
   geometryInvalid(field: GeometryField): boolean {
     const selected = this.selectedId !== null;
     return selected && this.#fields.invalid(field);
+  }
+
+  rotationInvalid(): boolean {
+    const selected = this.selectedId !== null;
+    return selected && this.#fields.rotationInvalid();
   }
 
   changeGeometry(field: GeometryField, text: string): void {
@@ -279,6 +334,17 @@ export class ProjectViewport {
     this.cancelDrag();
     this.#cancelHue();
     this.#fields.change(field, text);
+    this.#update();
+  }
+
+  changeRotation(text: string): void {
+    if (!this.canEditGeometry) {
+      return;
+    }
+    this.flushNudge();
+    this.cancelDrag();
+    this.#cancelHue();
+    this.#fields.changeRotation(text);
     this.#update();
   }
 
@@ -293,8 +359,24 @@ export class ProjectViewport {
     this.#update();
   }
 
+  commitRotation(): void {
+    if (!this.canEditGeometry) {
+      return;
+    }
+    const next = this.#fields.commitRotation();
+    if (next !== null) {
+      this.#commits.push({ field: 'rotation', value: next });
+    }
+    this.#update();
+  }
+
   cancelGeometry(field: GeometryField): void {
     this.#fields.cancel(field);
+    this.#update();
+  }
+
+  cancelRotation(): void {
+    this.#fields.cancelRotation();
     this.#update();
   }
 
@@ -330,15 +412,28 @@ export class ProjectViewport {
       !this.dragActive;
     if (!canHover || !this.confirmed || !this.#placement) {
       this.#hoverHandle = null;
+      this.#hoverRotate = false;
       return;
     }
     const current = this.#presentedGeometry ?? this.#fields.accepted ?? geometryOf(this.confirmed.element);
-
-    this.#hoverHandle = current ? hitResizeHandle(client, bounds, current, this.#placement.clip) : null;
+    if (!current) {
+      this.#hoverHandle = null;
+      this.#hoverRotate = false;
+      return;
+    }
+    const rotatable = { ...current, rotation: this.#currentRotation() };
+    if (hitRotationHandle(client, bounds, rotatable, this.#placement.clip)) {
+      this.#hoverRotate = true;
+      this.#hoverHandle = null;
+      return;
+    }
+    this.#hoverRotate = false;
+    this.#hoverHandle = hitResizeHandle(client, bounds, rotatable, this.#placement.clip);
   }
 
   leaveCanvas(): void {
     this.#hoverHandle = null;
+    this.#hoverRotate = false;
   }
 
   beginDrag(input: DragStartInput): boolean {
@@ -351,10 +446,29 @@ export class ProjectViewport {
     if (!current) {
       return false;
     }
+    const rotation = this.#currentRotation();
+    const rotatable = { ...current, rotation };
 
     const isSelected = this.selectedId === this.confirmed.element.id && this.#wantedSelection === this.selectedId;
     if (isSelected) {
-      const handle = hitResizeHandle(input.client, input.bounds, current, this.#placement.clip);
+      if (hitRotationHandle(input.client, input.bounds, rotatable, this.#placement.clip)) {
+        this.#cancelHue();
+        const transition = reduceRotate(IDLE_ROTATE, {
+          bounds: input.bounds,
+          client: input.client,
+          kind: 'down',
+          pointerId: input.pointerId,
+          rect: current,
+          rotation,
+          shift: input.shift,
+        });
+
+        this.#rotate = transition.state;
+        this.#syncGestureFlags();
+        this.#update();
+        return true;
+      }
+      const handle = hitResizeHandle(input.client, input.bounds, rotatable, this.#placement.clip);
       if (handle !== null) {
         this.#cancelHue();
         const transition = reduceResize(IDLE_RESIZE, {
@@ -364,6 +478,7 @@ export class ProjectViewport {
           kind: 'down',
           pointerId: input.pointerId,
           rect: current,
+          rotation,
           shift: input.shift,
         });
 
@@ -374,7 +489,7 @@ export class ProjectViewport {
       }
     }
 
-    if (!hitsElement(input.client, input.bounds, current, this.#placement.clip)) {
+    if (!hitsElement(input.client, input.bounds, rotatable, this.#placement.clip)) {
       return false;
     }
     this.#cancelHue();
@@ -393,6 +508,26 @@ export class ProjectViewport {
   }
 
   moveDrag(pointerId: number, client: Point, modifiers?: ResizeModifiers): void {
+    if (this.#rotate.kind !== 'idle') {
+      const wasPending = this.#rotate.kind === 'pending';
+      const transition = reduceRotate(this.#rotate, {
+        client,
+        kind: 'move',
+        pointerId,
+        shift: modifiers?.shift,
+      });
+
+      this.#rotate = transition.state;
+      this.#syncGestureFlags();
+      if (wasPending && this.rotating) {
+        this.#fields.cancelDrafts();
+      }
+      if (transition.effect.kind === 'preview') {
+        this.#rotationPreview = transition.effect.rotation;
+        this.#update();
+      }
+      return;
+    }
     if (this.#resize.kind !== 'idle') {
       const wasPending = this.#resize.kind === 'pending';
       const transition = reduceResize(this.#resize, {
@@ -432,6 +567,19 @@ export class ProjectViewport {
   }
 
   updateResizeModifiers(modifiers: ResizeModifiers): void {
+    if (this.#rotate.kind !== 'idle') {
+      const transition = reduceRotate(this.#rotate, {
+        kind: 'modifiers',
+        shift: modifiers.shift,
+      });
+
+      this.#rotate = transition.state;
+      if (transition.effect.kind === 'preview') {
+        this.#rotationPreview = transition.effect.rotation;
+        this.#update();
+      }
+      return;
+    }
     if (this.#resize.kind === 'idle') {
       return;
     }
@@ -449,6 +597,16 @@ export class ProjectViewport {
   }
 
   endDrag(pointerId: number, client: Point, modifiers?: ResizeModifiers): void {
+    if (this.#rotate.kind !== 'idle') {
+      const transition = reduceRotate(this.#rotate, {
+        client,
+        kind: 'up',
+        pointerId,
+        shift: modifiers?.shift,
+      });
+      this.#applyRotateEnd(transition);
+      return;
+    }
     if (this.#resize.kind !== 'idle') {
       const transition = reduceResize(this.#resize, {
         alt: modifiers?.alt,
@@ -468,6 +626,15 @@ export class ProjectViewport {
   }
 
   cancelDrag(pointerId?: number): boolean {
+    if (this.#rotate.kind !== 'idle') {
+      const wrongPointer = pointerId !== undefined && this.#rotate.pointerId !== pointerId;
+      if (wrongPointer) {
+        return false;
+      }
+      const transition = reduceRotate(this.#rotate, { kind: 'cancel', pointerId });
+      this.#applyRotateEnd(transition);
+      return true;
+    }
     if (this.#resize.kind !== 'idle') {
       const wrongPointer = pointerId !== undefined && this.#resize.pointerId !== pointerId;
       if (wrongPointer) {
@@ -490,10 +657,34 @@ export class ProjectViewport {
   }
 
   #syncGestureFlags(): void {
+    const dragging = this.#drag.kind !== 'idle';
+    const resizing = this.#resize.kind !== 'idle';
+    const rotating = this.#rotate.kind !== 'idle';
+
     this.activeHandle = this.#resize.kind === 'idle' ? null : this.#resize.handle;
-    this.dragActive = this.#drag.kind !== 'idle' || this.#resize.kind !== 'idle';
+    this.dragActive = dragging || resizing || rotating;
     this.dragging = this.#drag.kind === 'dragging';
     this.resizing = this.#resize.kind === 'resizing';
+    this.rotating = this.#rotate.kind === 'rotating';
+  }
+
+  #applyRotateEnd(transition: RotateTransition): void {
+    this.#rotate = transition.state;
+    this.#syncGestureFlags();
+    if (transition.suppressClick) {
+      this.#suppressClick = true;
+    }
+    if (transition.effect.kind === 'commit') {
+      const { rotation } = transition.effect;
+
+      this.#rotationPreview = null;
+      this.#fields.acceptRotation(rotation);
+      this.#commits.push({ field: 'rotation', value: rotation });
+      this.#update();
+    } else if (transition.effect.kind === 'restore') {
+      this.#rotationPreview = null;
+      this.#update();
+    }
   }
 
   #applyResizeEnd(transition: ResizeTransition): void {
@@ -633,14 +824,18 @@ export class ProjectViewport {
     this.#heldNudgeKeys = [];
     this.#drag = IDLE_DRAG;
     this.#resize = IDLE_RESIZE;
+    this.#rotate = IDLE_ROTATE;
     this.#nudge = IDLE_NUDGE;
     this.#nudgePending = false;
     this.activeHandle = null;
     this.#hoverHandle = null;
+    this.#hoverRotate = false;
     this.dragActive = false;
     this.dragging = false;
     this.resizing = false;
+    this.rotating = false;
     this.#gesturePreview = null;
+    this.#rotationPreview = null;
     this.#suppressClick = false;
   }
 
@@ -653,16 +848,18 @@ export class ProjectViewport {
       return;
     }
     this.flushNudge();
-    const element = { ...this.confirmed.element, ...this.#presentedGeometry };
-    const selectedHandle =
-      input.kind === 'point' &&
-      this.#wantedSelection === this.confirmed.element.id &&
-      hitResizeHandle(input.client, input.bounds, element, this.#placement.clip) !== null;
+    const element = { ...this.confirmed.element, ...this.#presentedGeometry, rotation: this.#currentRotation() };
+    const isSelectedPoint = input.kind === 'point' && this.#wantedSelection === this.confirmed.element.id;
+    const hitRotate = isSelectedPoint && hitRotationHandle(input.client, input.bounds, element, this.#placement.clip);
+    const hitResize =
+      isSelectedPoint && hitResizeHandle(input.client, input.bounds, element, this.#placement.clip) !== null;
+    const selectedHandle = hitRotate || hitResize;
     if (!selectedHandle) {
       this.#wantedSelection = nextSelection(this.#wantedSelection, input, element, this.#placement.clip);
     }
     if (this.#wantedSelection === null) {
       this.#hoverHandle = null;
+      this.#hoverRotate = false;
       this.#fields.cancelDrafts();
     }
     this.#update();
@@ -764,8 +961,9 @@ export class ProjectViewport {
     this.#appliedPlacement = null;
     this.#sentHue = null;
     this.#presentedGeometry = null;
+    this.#presentedRotation = null;
     this.#clearMove();
-    this.#fields.reset(null);
+    this.#fields.reset(null, 0);
     this.#wantedSelection = null;
     this.selectedId = null;
     this.#visible = false;
@@ -880,7 +1078,8 @@ export class ProjectViewport {
     this.hue = this.confirmed?.element.hue ?? 0;
     this.#sentHue = this.hue;
     this.#presentedGeometry = this.confirmed ? geometryOf(this.confirmed.element) : null;
-    this.#fields.reset(this.#presentedGeometry);
+    this.#presentedRotation = this.confirmed ? normalizeRotation(this.confirmed.element.rotation ?? 0) : null;
+    this.#fields.reset(this.#presentedGeometry, this.#presentedRotation ?? 0);
     this.loading = false;
   }
 
@@ -904,7 +1103,8 @@ export class ProjectViewport {
     this.hue = outcome.data.element.hue;
     this.#sentHue = this.hue;
     this.#presentedGeometry = geometryOf(outcome.data.element);
-    this.#fields.reset(this.#presentedGeometry);
+    this.#presentedRotation = normalizeRotation(outcome.data.element.rotation ?? 0);
+    this.#fields.reset(this.#presentedGeometry, this.#presentedRotation);
     const retry = this.#retryEdit;
 
     this.#retryEdit = null;
@@ -930,6 +1130,10 @@ export class ProjectViewport {
         const hue = edit.direction === 'undo' ? entry.before : entry.after;
         return commands.commitViewportColor({ ...scope, hue });
       }
+      if (entry.kind === 'rotation') {
+        const rotation = edit.direction === 'undo' ? entry.before : entry.after;
+        return commands.commitViewportRotation({ ...scope, rotation });
+      }
       const rect = edit.direction === 'undo' ? entry.before : entry.after;
       return commands.commitViewportGeometry({ ...scope, ...rect });
     });
@@ -952,8 +1156,13 @@ export class ProjectViewport {
     this.#lastCommit = outcome.data.element.hue;
     this.#sentHue = outcome.data.element.hue;
     this.#presentedGeometry = geometryOf(outcome.data.element);
-    if (!this.#commits.some((pending) => pending.field !== 'hue')) {
+    this.#presentedRotation = normalizeRotation(outcome.data.element.rotation ?? 0);
+    const hasPendingGeometry = this.#commits.some(isGeometryCommit);
+    if (!hasPendingGeometry) {
       this.#fields.accept(this.#presentedGeometry);
+    }
+    if (!this.#commits.some((pending) => pending.field === 'rotation')) {
+      this.#fields.acceptRotation(this.#presentedRotation);
     }
   }
 
@@ -965,6 +1174,7 @@ export class ProjectViewport {
     const { element, revision } = document;
     const previousGeometry = geometryOf(element);
     const previousHue = element.hue;
+    const previousRotation = normalizeRotation(element.rotation ?? 0);
     const scope = { ...target, elementId: element.id, revision };
     let targetGeometry: LayerRect | null = null;
     if (edit.field === 'rectangle') {
@@ -980,12 +1190,19 @@ export class ProjectViewport {
       if (sameGeometry(targetGeometry, previousGeometry)) {
         return;
       }
+    } else if (edit.field === 'rotation') {
+      if (edit.value === previousRotation) {
+        return;
+      }
     } else if (edit.value === element[edit.field]) {
       return;
     }
     const outcome = await call(() => {
       if (edit.field === 'hue') {
         return commands.commitViewportColor({ ...scope, hue: edit.value });
+      }
+      if (edit.field === 'rotation') {
+        return commands.commitViewportRotation({ ...scope, rotation: edit.value });
       }
       if (edit.field === 'rectangle') {
         return commands.commitViewportGeometry({ ...scope, ...edit.rect });
@@ -1021,6 +1238,7 @@ export class ProjectViewport {
     this.#lastCommit = outcome.data.element.hue;
     this.#sentHue = outcome.data.element.hue;
     this.#presentedGeometry = geometryOf(outcome.data.element);
+    this.#presentedRotation = normalizeRotation(outcome.data.element.rotation ?? 0);
     if (edit.field === 'hue') {
       if (outcome.data.element.hue !== previousHue) {
         projectHistory.push(this.projectId, {
@@ -1028,6 +1246,15 @@ export class ProjectViewport {
           before: previousHue,
           elementId: element.id,
           kind: 'hue',
+        });
+      }
+    } else if (edit.field === 'rotation') {
+      if (this.#presentedRotation !== previousRotation) {
+        projectHistory.push(this.projectId, {
+          after: this.#presentedRotation,
+          before: previousRotation,
+          elementId: element.id,
+          kind: 'rotation',
         });
       }
     } else if (
@@ -1042,8 +1269,12 @@ export class ProjectViewport {
         kind: 'geometry',
       });
     }
-    if (!this.#commits.some((pending) => pending.field !== 'hue')) {
+    const hasPendingGeometry = this.#commits.some(isGeometryCommit);
+    if (!hasPendingGeometry) {
       this.#fields.accept(this.#presentedGeometry);
+    }
+    if (!this.#commits.some((pending) => pending.field === 'rotation')) {
+      this.#fields.acceptRotation(this.#presentedRotation);
     }
   }
 
@@ -1084,12 +1315,17 @@ export class ProjectViewport {
       const writable = document !== null && this.documentError === null;
       const needHue = writable && hue !== this.#sentHue;
       const saved = document && geometryOf(document.element);
+      const savedRotation = document ? normalizeRotation(document.element.rotation ?? 0) : null;
       const geometry = this.#gesturePreview ?? this.#fields.preview ?? saved;
+      const rotation = this.#rotationPreview ?? this.#fields.rotationPreview ?? savedRotation;
       const needGeometry =
         writable && geometry && this.#presentedGeometry && !sameGeometry(geometry, this.#presentedGeometry);
+      const needRotation =
+        writable && rotation !== null && this.#presentedRotation !== null && rotation !== this.#presentedRotation;
       const selection = this.#wantedSelection;
       const needSelection = this.canSelect && selection !== this.selectedId;
-      const place = placement && needPlacement && (!placement.visible || (!needHue && !needGeometry));
+      const previewsSettled = !needHue && !needGeometry && !needRotation;
+      const place = placement && needPlacement && (!placement.visible || previewsSettled);
       let update: () => ReturnType<typeof commands.placeViewport>;
       if (place) {
         update = () => commands.placeViewport({ ...target, placement });
@@ -1101,6 +1337,10 @@ export class ProjectViewport {
         const scope = { ...target, elementId: document.element.id, revision: document.revision };
 
         update = () => commands.setViewportGeometry({ ...scope, ...geometry });
+      } else if (needRotation) {
+        const scope = { ...target, elementId: document.element.id, revision: document.revision };
+
+        update = () => commands.setViewportRotation({ ...scope, rotation });
       } else {
         this.loading = false;
         this.#updating = false;
@@ -1126,17 +1366,25 @@ export class ProjectViewport {
         }
         if (!placement.visible) {
           this.#presentedGeometry = saved;
+          this.#presentedRotation = savedRotation;
         }
       } else if (needHue) {
         this.#sentHue = hue;
         this.#presentedGeometry = saved;
+        this.#presentedRotation = savedRotation;
       } else if (needSelection) {
         this.selectedId = selection;
         if (selection === null) {
           this.#presentedGeometry = saved;
+          this.#presentedRotation = savedRotation;
         }
       } else if (needGeometry) {
         this.#presentedGeometry = geometry;
+        this.#sentHue = document.element.hue;
+        this.#presentedRotation = savedRotation;
+      } else if (needRotation) {
+        this.#presentedRotation = rotation;
+        this.#presentedGeometry = saved;
         this.#sentHue = document.element.hue;
       }
     }

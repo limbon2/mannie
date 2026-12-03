@@ -109,6 +109,26 @@ pub const OUTLINE_DEVICE_PIXELS: f32 = 2.0;
 pub const MIN_HANDLE_CSS_PIXELS: f64 = 1.0;
 /// Largest accepted handle size in CSS pixels.
 pub const MAX_HANDLE_CSS_PIXELS: f64 = 64.0;
+/// Maximum absolute screen-space offset in CSS pixels for handles and overlay lines.
+pub const MAX_OFFSET_CSS_PIXELS: f64 = 256.0;
+/// Maximum absolute rotation angle in degrees accepted on scene primitives.
+pub const MAX_ROTATION_DEGREES: f64 = 360.0;
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes fields by reference"
+)]
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes fields by reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 /// The document point at the full viewport's top left and its magnification.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -144,7 +164,7 @@ impl GraphicsTransform {
     }
 }
 
-/// An axis-aligned rectangle in document coordinates with an opaque color.
+/// A rectangle in document coordinates with an opaque color and optional clockwise rotation.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -159,6 +179,9 @@ pub struct GraphicsRectangle {
     pub height: f64,
     /// Fill or outline color.
     pub color: GraphicsColor,
+    /// Clockwise rotation about the rectangle's center, in degrees.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation: f64,
 }
 
 impl GraphicsRectangle {
@@ -170,35 +193,57 @@ impl GraphicsRectangle {
             width,
             height,
             color,
+            rotation: 0.0,
         }
+    }
+
+    /// Sets the clockwise rotation in degrees about the rectangle's center.
+    #[must_use]
+    pub const fn with_rotation(mut self, rotation: f64) -> Self {
+        self.rotation = rotation;
+        self
     }
 
     fn valid(self) -> bool {
         let bounds = -DOCUMENT_LIMIT..=DOCUMENT_LIMIT;
-        self.width > 0.0
-            && self.height > 0.0
-            && [self.x, self.y, self.x + self.width, self.y + self.height]
-                .into_iter()
-                .all(|edge| bounds.contains(&edge))
+        let rotation_bounds = -MAX_ROTATION_DEGREES..=MAX_ROTATION_DEGREES;
+        let positive_size = self.width > 0.0 && self.height > 0.0;
+        let edges_fit = [self.x, self.y, self.x + self.width, self.y + self.height]
+            .into_iter()
+            .all(|edge| bounds.contains(&edge));
+        let valid_rotation = rotation_bounds.contains(&self.rotation);
+        positive_size && edges_fit && valid_rotation
     }
 }
 
-/// A square handle anchored at a document point, sized in CSS pixels so it
+/// A handle anchored at a document point, sized in CSS pixels so it
 /// keeps its on-screen size across zoom changes.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct GraphicsHandle {
-    /// Center coordinate on the horizontal axis, in document units.
+    /// Anchor coordinate on the horizontal axis, in document units.
     pub x: f64,
-    /// Center coordinate on the vertical axis, in document units.
+    /// Anchor coordinate on the vertical axis, in document units.
     pub y: f64,
-    /// Width and height of the square handle, in CSS pixels.
+    /// Width and height of the handle, in CSS pixels.
     pub size: f64,
     /// Interior fill color.
     pub fill: GraphicsColor,
     /// Border stroke color.
     pub stroke: GraphicsColor,
+    /// Screen-space horizontal offset from the projected anchor, in CSS pixels.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset_x: f64,
+    /// Screen-space vertical offset from the projected anchor, in CSS pixels.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset_y: f64,
+    /// Clockwise rotation about the handle's center, in degrees.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation: f64,
+    /// Draws a circular handle when true and a square handle when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub round: bool,
 }
 
 impl GraphicsHandle {
@@ -216,13 +261,118 @@ impl GraphicsHandle {
             size,
             fill,
             stroke,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            rotation: 0.0,
+            round: false,
         }
+    }
+
+    /// Sets the screen-space CSS pixel offset from the projected document anchor.
+    #[must_use]
+    pub const fn with_offset(mut self, offset_x: f64, offset_y: f64) -> Self {
+        self.offset_x = offset_x;
+        self.offset_y = offset_y;
+        self
+    }
+
+    /// Sets the clockwise rotation of the handle in degrees.
+    #[must_use]
+    pub const fn with_rotation(mut self, rotation: f64) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
+    /// Selects a circular handle when true.
+    #[must_use]
+    pub const fn with_round(mut self, round: bool) -> Self {
+        self.round = round;
+        self
     }
 
     fn valid(self) -> bool {
         let bounds = -DOCUMENT_LIMIT..=DOCUMENT_LIMIT;
         let sizes = MIN_HANDLE_CSS_PIXELS..=MAX_HANDLE_CSS_PIXELS;
-        bounds.contains(&self.x) && bounds.contains(&self.y) && sizes.contains(&self.size)
+        let offsets = -MAX_OFFSET_CSS_PIXELS..=MAX_OFFSET_CSS_PIXELS;
+        let rotations = -MAX_ROTATION_DEGREES..=MAX_ROTATION_DEGREES;
+        let anchor_fits = bounds.contains(&self.x) && bounds.contains(&self.y);
+        let size_fits = sizes.contains(&self.size);
+        let offset_fits = offsets.contains(&self.offset_x) && offsets.contains(&self.offset_y);
+        let rotation_fits = rotations.contains(&self.rotation);
+        anchor_fits && size_fits && offset_fits && rotation_fits
+    }
+}
+
+/// A straight two-device-pixel overlay segment between two anchored points.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct GraphicsLine {
+    /// Start anchor on the horizontal axis, in document units.
+    pub x1: f64,
+    /// Start anchor on the vertical axis, in document units.
+    pub y1: f64,
+    /// End anchor on the horizontal axis, in document units.
+    pub x2: f64,
+    /// End anchor on the vertical axis, in document units.
+    pub y2: f64,
+    /// Start horizontal screen-space offset, in CSS pixels.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset_x1: f64,
+    /// Start vertical screen-space offset, in CSS pixels.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset_y1: f64,
+    /// End horizontal screen-space offset, in CSS pixels.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset_x2: f64,
+    /// End vertical screen-space offset, in CSS pixels.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset_y2: f64,
+    /// Stroke color.
+    pub color: GraphicsColor,
+}
+
+impl GraphicsLine {
+    /// A line connecting `(x1, y1)` and `(x2, y2)` in document coordinates.
+    pub const fn new(x1: f64, y1: f64, x2: f64, y2: f64, color: GraphicsColor) -> Self {
+        Self {
+            x1,
+            y1,
+            x2,
+            y2,
+            offset_x1: 0.0,
+            offset_y1: 0.0,
+            offset_x2: 0.0,
+            offset_y2: 0.0,
+            color,
+        }
+    }
+
+    /// Sets the CSS pixel offsets applied to the start and end anchors.
+    #[must_use]
+    pub const fn with_offsets(mut self, start: (f64, f64), end: (f64, f64)) -> Self {
+        self.offset_x1 = start.0;
+        self.offset_y1 = start.1;
+        self.offset_x2 = end.0;
+        self.offset_y2 = end.1;
+        self
+    }
+
+    fn valid(self) -> bool {
+        let bounds = -DOCUMENT_LIMIT..=DOCUMENT_LIMIT;
+        let offsets = -MAX_OFFSET_CSS_PIXELS..=MAX_OFFSET_CSS_PIXELS;
+        let points_fit = [self.x1, self.y1, self.x2, self.y2]
+            .into_iter()
+            .all(|coord| bounds.contains(&coord));
+        let offsets_fit = [
+            self.offset_x1,
+            self.offset_y1,
+            self.offset_x2,
+            self.offset_y2,
+        ]
+        .into_iter()
+        .all(|offset| offsets.contains(&offset));
+        points_fit && offsets_fit
     }
 }
 
@@ -240,8 +390,10 @@ pub enum GraphicsShape {
 pub enum GraphicsOverlay {
     /// Strokes the rectangle's transformed edges with a two-device-pixel pen.
     RectangleOutline(GraphicsRectangle),
-    /// Paints a filled, two-device-pixel-stroked square centered on a document point.
+    /// Paints a filled, two-device-pixel-stroked handle anchored at a document point.
     Handle(GraphicsHandle),
+    /// Paints a two-device-pixel segment between two anchored points.
+    Line(GraphicsLine),
 }
 
 /// The complete drawing state for one frame.
@@ -292,6 +444,7 @@ impl GraphicsScene {
         let overlays_valid = self.overlays.iter().all(|overlay| match overlay {
             GraphicsOverlay::RectangleOutline(rect) => rect.valid(),
             GraphicsOverlay::Handle(handle) => handle.valid(),
+            GraphicsOverlay::Line(line) => line.valid(),
         });
 
         if !(shapes_valid && overlays_valid) {
@@ -627,6 +780,59 @@ mod tests {
             );
             assert!(!scene.valid());
         }
+    }
+
+    #[test]
+    fn rotated_primitives_handles_and_lines_stay_within_bounds() {
+        let white = GraphicsColor::new(255, 255, 255);
+        let dark = GraphicsColor::new(24, 24, 27);
+        let rotated = GraphicsRectangle::new(10.0, 20.0, 40.0, 30.0, white).with_rotation(45.0);
+        assert!(rotated.valid());
+        assert!(!rotated.with_rotation(361.0).valid());
+        assert!(!rotated.with_rotation(f64::NAN).valid());
+
+        let round_handle = GraphicsHandle::new(10.0, 20.0, 10.0, white, dark)
+            .with_offset(0.0, -24.0)
+            .with_rotation(45.0)
+            .with_round(true);
+        assert!(round_handle.valid());
+        assert!(
+            !round_handle
+                .with_offset(MAX_OFFSET_CSS_PIXELS + 1.0, 0.0)
+                .valid()
+        );
+        assert!(!round_handle.with_rotation(f64::INFINITY).valid());
+
+        let line =
+            GraphicsLine::new(10.0, 20.0, 10.0, 20.0, white).with_offsets((0.0, 0.0), (0.0, -24.0));
+        assert!(line.valid());
+        assert!(
+            !GraphicsScene::new(
+                white,
+                GraphicsTransform::IDENTITY,
+                vec![],
+                vec![GraphicsOverlay::Line(GraphicsLine::new(
+                    -DOCUMENT_LIMIT - 1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    white
+                ))],
+            )
+            .valid()
+        );
+        assert!(
+            !GraphicsScene::new(
+                white,
+                GraphicsTransform::IDENTITY,
+                vec![],
+                vec![GraphicsOverlay::Line(line.with_offsets(
+                    (0.0, 0.0),
+                    (MAX_OFFSET_CSS_PIXELS + 1.0, 0.0)
+                ))],
+            )
+            .valid()
+        );
     }
 
     #[test]

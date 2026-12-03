@@ -23,10 +23,15 @@ impl RectangleGeometry {
     }
 }
 
+pub(crate) fn valid_rotation(rotation: f64) -> bool {
+    rotation.is_finite() && (0.0..360.0).contains(&rotation)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum DocumentEdit {
     Hue(u16),
     Geometry(RectangleGeometry),
+    Rotation(f64),
 }
 
 impl DocumentEdit {
@@ -39,11 +44,14 @@ impl DocumentEdit {
                 element.width = geometry.width;
                 element.height = geometry.height;
             }
+            Self::Rotation(rotation) => {
+                element.rotation = if rotation == 0.0 { 0.0 } else { rotation };
+            }
         }
     }
 }
 
-/// Geometry and hue that the plugin confirmed for one element.
+/// Geometry, rotation and hue that the plugin confirmed for one element.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DocumentElement {
@@ -52,6 +60,7 @@ pub(crate) struct DocumentElement {
     pub(crate) y: f64,
     pub(crate) width: f64,
     pub(crate) height: f64,
+    pub(crate) rotation: f64,
     pub(crate) hue: u16,
 }
 
@@ -63,6 +72,7 @@ impl DocumentElement {
             y: 64.0,
             width: 240.0,
             height: 160.0,
+            rotation: 0.0,
             hue: 0,
         }
     }
@@ -77,7 +87,11 @@ impl DocumentElement {
     }
 
     pub(crate) fn valid(&self) -> bool {
-        self.geometry().valid() && self.hue <= 360 && Uuid::try_parse(&self.id).is_ok()
+        let valid_geometry = self.geometry().valid();
+        let valid_angle = valid_rotation(self.rotation);
+        let valid_hue = self.hue <= 360;
+        let valid_id = Uuid::try_parse(&self.id).is_ok();
+        valid_geometry && valid_angle && valid_hue && valid_id
     }
 }
 

@@ -6,22 +6,26 @@ import type {
   DocumentSnapshot,
   GraphicsEvent,
   ViewportGeometry,
+  ViewportRotation,
 } from '../../../ui/generated/bindings.js';
 import { projectHistory } from '../../../ui/state/canvas-history.svelte.js';
 import { ProjectViewport } from '../../../ui/state/viewport.svelte.js';
 import { formatGeometryValue, geometryOf } from '../../../ui/utils/canvas-geometry.js';
 import { MAX_HISTORY_ENTRIES } from '../../../ui/utils/canvas-history.js';
+import { rotationHandleClientPoint } from '../../../ui/utils/canvas-rotate.js';
 
 type Deliver = (items: readonly Ipc.ChannelMessage<GraphicsEvent>[]) => void;
 const core = vi.hoisted(() => ({
   deliver: [] as Deliver[],
   commitViewportColor: vi.fn(),
   commitViewportGeometry: vi.fn(),
+  commitViewportRotation: vi.fn(),
   followViewport: vi.fn(),
   placeViewport: vi.fn(),
   readViewportDocument: vi.fn(),
   setViewportColor: vi.fn(),
   setViewportGeometry: vi.fn(),
+  setViewportRotation: vi.fn(),
   setViewportSelection: vi.fn(),
   unsubscribe: vi.fn(),
 }));
@@ -31,10 +35,12 @@ vi.mock('../../../ui/generated/bindings.js', () => ({
   commands: {
     commitViewportColor: core.commitViewportColor,
     commitViewportGeometry: core.commitViewportGeometry,
+    commitViewportRotation: core.commitViewportRotation,
     placeViewport: core.placeViewport,
     readViewportDocument: core.readViewportDocument,
     setViewportColor: core.setViewportColor,
     setViewportGeometry: core.setViewportGeometry,
+    setViewportRotation: core.setViewportRotation,
     setViewportSelection: core.setViewportSelection,
   },
 }));
@@ -61,12 +67,13 @@ const shown = {
 };
 const ok = { data: null, status: 'ok' };
 
-function snapshot(hue = 0, revision = 1): DocumentSnapshot {
+function snapshot(hue = 0, revision = 1, rotation = 0): DocumentSnapshot {
   return {
     element: {
       height: 160,
       hue,
       id: 'rectangle',
+      rotation,
       width: 240,
       x: 64,
       y: 64,
@@ -105,6 +112,7 @@ beforeEach(() => {
   core.followViewport.mockResolvedValue({ data: 2, status: 'ok' });
   core.setViewportColor.mockResolvedValue(ok);
   core.setViewportGeometry.mockResolvedValue(ok);
+  core.setViewportRotation.mockResolvedValue(ok);
   core.setViewportSelection.mockResolvedValue(ok);
   core.placeViewport.mockResolvedValue(ok);
   core.readViewportDocument.mockResolvedValue(readResult());
@@ -115,7 +123,18 @@ beforeEach(() => {
   });
   core.commitViewportGeometry.mockImplementation((input: ViewportGeometry) => {
     const { height, width, x, y } = input;
-    saved = { ...saved, height, width, x, y };
+
+    saved = {
+      ...saved,
+      height,
+      width,
+      x,
+      y,
+    };
+    return Promise.resolve({ data: { element: saved, revision: input.revision + 1 }, status: 'ok' });
+  });
+  core.commitViewportRotation.mockImplementation((input: ViewportRotation) => {
+    saved = { ...saved, rotation: input.rotation };
     return Promise.resolve({ data: { element: saved, revision: input.revision + 1 }, status: 'ok' });
   });
 });
@@ -247,8 +266,18 @@ describe('the selected rectangle geometry fields', () => {
 });
 
 describe('moving the rectangle by pointer drag and arrow keys', () => {
-  const fullCanvas = { height: 320, width: 400, x: 10, y: 20 };
-  const fullShown = { bounds: fullCanvas, clip: fullCanvas, scaleFactor: 1, visible: true };
+  const fullCanvas = {
+    height: 320,
+    width: 400,
+    x: 10,
+    y: 20,
+  };
+  const fullShown = {
+    bounds: fullCanvas,
+    clip: fullCanvas,
+    scaleFactor: 1,
+    visible: true,
+  };
 
   async function readyFullViewport(): Promise<ProjectViewport> {
     const session = new ProjectViewport('move');
@@ -425,7 +454,13 @@ describe('moving the rectangle by pointer drag and arrow keys', () => {
       await vi.advanceTimersByTimeAsync(350);
       await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
       expect(core.commitViewportGeometry).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ revision: 1, x: 65, y: 74, width: 240, height: 160 }),
+        expect.objectContaining({
+          revision: 1,
+          x: 65,
+          y: 74,
+          width: 240,
+          height: 160,
+        }),
       );
 
       // A failed move commit restores confirmed coordinates and retries the exact move on Retry.
@@ -455,8 +490,18 @@ describe('moving the rectangle by pointer drag and arrow keys', () => {
 });
 
 describe('resizing the rectangle with corner and edge handles', () => {
-  const fullCanvas = { height: 400, width: 500, x: 10, y: 20 };
-  const fullShown = { bounds: fullCanvas, clip: fullCanvas, scaleFactor: 1, visible: true };
+  const fullCanvas = {
+    height: 400,
+    width: 500,
+    x: 10,
+    y: 20,
+  };
+  const fullShown = {
+    bounds: fullCanvas,
+    clip: fullCanvas,
+    scaleFactor: 1,
+    visible: true,
+  };
 
   async function selectedFullViewport(): Promise<ProjectViewport> {
     const session = new ProjectViewport('resize');
@@ -510,7 +555,12 @@ describe('resizing the rectangle with corner and edge handles', () => {
     pending.resolve(ok);
     await vi.waitFor(() => expect(core.setViewportGeometry).toHaveBeenCalledTimes(2));
     expect(core.setViewportGeometry).toHaveBeenLastCalledWith(
-      expect.objectContaining({ height: 200, width: 300, x: 64, y: 64 }),
+      expect.objectContaining({
+        height: 200,
+        width: 300,
+        x: 64,
+        y: 64,
+      }),
     );
 
     session.endDrag(2, { x: se.x + 60, y: se.y + 40 });
@@ -545,7 +595,13 @@ describe('resizing the rectangle with corner and edge handles', () => {
     session.endDrag(1, { x: eastMid.x + 40, y: eastMid.y + 80 });
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
     expect(core.commitViewportGeometry).toHaveBeenLastCalledWith(
-      expect.objectContaining({ height: 160, revision: 1, width: 280, x: 64, y: 64 }),
+      expect.objectContaining({
+        height: 160,
+        revision: 1,
+        width: 280,
+        x: 64,
+        y: 64,
+      }),
     );
 
     // Toggling Shift and Alt mid-drag updates the live preview without moving the pointer.
@@ -572,7 +628,13 @@ describe('resizing the rectangle with corner and edge handles', () => {
     session.endDrag(2, { x: se.x + 70, y: se.y + 10 }, { alt: true, shift: true });
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(3));
     expect(core.commitViewportGeometry).toHaveBeenLastCalledWith(
-      expect.objectContaining({ height: 240, revision: 2, width: 420, x: -6, y: 24 }),
+      expect.objectContaining({
+        height: 240,
+        revision: 2,
+        width: 420,
+        x: -6,
+        y: 24,
+      }),
     );
   });
 
@@ -629,7 +691,12 @@ describe('resizing the rectangle with corner and edge handles', () => {
 
     session.retryDocument();
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
-    expect(session.confirmed?.element).toMatchObject({ height: 170, width: 254, x: 50, y: 54 });
+    expect(session.confirmed?.element).toMatchObject({
+      height: 170,
+      width: 254,
+      x: 50,
+      y: 54,
+    });
     expect(core.commitViewportGeometry).toHaveBeenCalledTimes(2);
   });
 });
@@ -986,7 +1053,15 @@ describe('undo and redo history', () => {
       y: number;
     }
 
-    const states: RecordedState[] = [{ height: 160, hue: 0, width: 240, x: 64, y: 64 }];
+    const states: RecordedState[] = [
+      {
+        height: 160,
+        hue: 0,
+        width: 240,
+        x: 64,
+        y: 64,
+      },
+    ];
     const capture = (): RecordedState => {
       const el = session.confirmed?.element;
       const geometry = el ? geometryOf(el) : null;
@@ -1012,8 +1087,18 @@ describe('undo and redo history', () => {
     await waitForRev(3);
 
     // 3. Drag move (single entry)
-    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
-    session.place({ bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true });
+    const wideRect = {
+      height: 400,
+      width: 600,
+      x: 0,
+      y: 0,
+    };
+    session.place({
+      bounds: wideRect,
+      clip: wideRect,
+      scaleFactor: 1,
+      visible: true,
+    });
     await vi.waitFor(() =>
       expect(session.beginDrag({ bounds: wideRect, client: { x: 100, y: 100 }, pointerId: 1 })).toBe(true),
     );
@@ -1106,8 +1191,18 @@ describe('undo and redo history', () => {
     await vi.waitFor(() => expect(first.canEdit).toBe(true));
 
     // Cancelled drag adds no entry.
-    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
-    first.place({ bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true });
+    const wideRect = {
+      height: 400,
+      width: 600,
+      x: 0,
+      y: 0,
+    };
+    first.place({
+      bounds: wideRect,
+      clip: wideRect,
+      scaleFactor: 1,
+      visible: true,
+    });
     await vi.waitFor(() => expect(first.canSelect).toBe(true));
     first.beginDrag({ bounds: wideRect, client: { x: 100, y: 100 }, pointerId: 1 });
     first.moveDrag(1, { x: 140, y: 140 });
@@ -1180,5 +1275,90 @@ describe('undo and redo history', () => {
     }
     await vi.waitFor(() => expect(session.confirmed?.element.hue).toBe(MAX_HISTORY_ENTRIES + 3));
     expect(projectHistory.stack('drawing').past).toHaveLength(MAX_HISTORY_ENTRIES);
+  });
+});
+
+describe('rotating the rectangle with the handle and angle field', () => {
+  it('rotates via the handle with live Shift snapping, cancels cleanly and supports the angle field and undo', async () => {
+    const session = await selectedViewport();
+    const wideRect = {
+      height: 400,
+      width: 600,
+      x: 0,
+      y: 0,
+    };
+    session.place({
+      bounds: wideRect,
+      clip: wideRect,
+      scaleFactor: 1,
+      visible: true,
+    });
+
+    const rectGeometry = {
+      height: 160,
+      width: 240,
+      x: 64,
+      y: 64,
+    };
+    const handle = rotationHandleClientPoint(rectGeometry, 0, wideRect);
+    await vi.waitFor(() => {
+      session.hoverCanvas(wideRect, handle);
+      expect(session.cursor).toBe('grab');
+    });
+
+    // Drag rotation handle 90 degrees clockwise to the right of center (184, 144).
+    expect(session.beginDrag({ bounds: wideRect, client: handle, pointerId: 1 })).toBe(true);
+    expect(session.cursor).toBe('grabbing');
+    // Move to ~20 degrees clockwise, then toggle Shift to snap to 15 degrees.
+    const pos20 = {
+      x: 184 + 104 * Math.sin((20 * Math.PI) / 180),
+      y: 144 - 104 * Math.cos((20 * Math.PI) / 180),
+    };
+    session.moveDrag(1, pos20, { alt: false, shift: false });
+    expect(session.rotating).toBe(true);
+    expect(session.rotationText()).toBe('20');
+    session.updateResizeModifiers({ alt: false, shift: true });
+    expect(session.rotationText()).toBe('15');
+    session.endDrag(1, pos20, { alt: false, shift: true });
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
+    expect(session.confirmed?.element.rotation).toBe(15);
+
+    // Angle field rejects out-of-range values and commits normalized values.
+    session.changeRotation('500');
+    session.commitRotation();
+    expect(session.rotationInvalid()).toBe(true);
+    expect(session.confirmed?.revision).toBe(2);
+
+    session.changeRotation('90');
+    await vi.waitFor(() =>
+      expect(core.setViewportRotation).toHaveBeenLastCalledWith(expect.objectContaining({ rotation: 90 })),
+    );
+    session.commitRotation();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(3));
+    expect(session.confirmed?.element.rotation).toBe(90);
+
+    // At 90 degrees, clicking inside the old left arm (x=75, y=144) misses and clears selection.
+    session.select({ bounds: wideRect, client: { x: 75, y: 144 }, kind: 'point' });
+    await vi.waitFor(() => expect(session.selectedId).toBeNull());
+    // Clicking inside the new top arm (x=184, y=35) selects the rotated rectangle.
+    session.select({ bounds: wideRect, client: { x: 184, y: 35 }, kind: 'point' });
+    await vi.waitFor(() => expect(session.selectedId).toBe('rectangle'));
+
+    // Cancelling a handle drag restores 90 degrees without writing.
+    const handle90 = rotationHandleClientPoint(rectGeometry, 90, wideRect);
+    expect(session.beginDrag({ bounds: wideRect, client: handle90, pointerId: 2 })).toBe(true);
+    session.moveDrag(2, { x: 184, y: 248 }, { alt: false, shift: false });
+    expect(session.rotationText()).toBe('180');
+    session.cancelDrag(2);
+    expect(session.rotationText()).toBe('90');
+    expect(session.confirmed?.revision).toBe(3);
+
+    // Undo and redo restore and reapply rotation.
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(4));
+    expect(session.confirmed?.element.rotation).toBe(15);
+    session.redo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(5));
+    expect(session.confirmed?.element.rotation).toBe(90);
   });
 });

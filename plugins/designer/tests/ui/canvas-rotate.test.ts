@@ -1,0 +1,164 @@
+import { describe, expect, it } from 'vitest';
+
+import { handleCursor, hitResizeHandle, resizedRectangle } from '../../ui/utils/canvas-resize.js';
+import {
+  hitRotationHandle,
+  IDLE_ROTATE,
+  normalizeRotation,
+  parseRotationInput,
+  reduceRotate,
+  rotatedBoundingBox,
+  rotatedCorners,
+  rotationHandleClientPoint,
+  snapRotation,
+} from '../../ui/utils/canvas-rotate.js';
+import { hitsElement } from '../../ui/utils/canvas-selection.js';
+
+const BOUNDS = {
+  height: 400,
+  width: 600,
+  x: 0,
+  y: 0,
+};
+const RECT = {
+  height: 40,
+  width: 120,
+  x: 60,
+  y: 100,
+};
+
+describe('rotation math and hit testing', () => {
+  it('normalizes, snaps and parses angles cleanly', () => {
+    expect(normalizeRotation(0)).toBe(0);
+    expect(normalizeRotation(-0)).toBe(0);
+    expect(normalizeRotation(360)).toBe(0);
+    expect(normalizeRotation(-45)).toBe(315);
+    expect(normalizeRotation(405)).toBe(45);
+    expect(normalizeRotation(Number.NaN)).toBe(0);
+
+    expect(snapRotation(7)).toBe(0);
+    expect(snapRotation(8)).toBe(15);
+    expect(snapRotation(354)).toBe(0);
+    expect(snapRotation(44)).toBe(45);
+
+    expect(parseRotationInput('45')).toBe(45);
+    expect(parseRotationInput('-45')).toBe(315);
+    expect(parseRotationInput('360')).toBe(0);
+    expect(parseRotationInput('-360')).toBe(0);
+    expect(parseRotationInput('12.5')).toBe(12.5);
+    expect(parseRotationInput('361')).toBeNull();
+    expect(parseRotationInput('-361')).toBeNull();
+    expect(parseRotationInput('')).toBeNull();
+    expect(parseRotationInput('abc')).toBeNull();
+  });
+
+  it('computes rotated corners, bounding boxes and constant-offset handle coordinates across zooms', () => {
+    const corners = rotatedCorners(RECT, 90);
+    expect(corners[0].x).toBeCloseTo(140, 6);
+    expect(corners[0].y).toBeCloseTo(60, 6);
+
+    const box = rotatedBoundingBox(RECT, 90);
+    expect(box.x).toBeCloseTo(100, 6);
+    expect(box.y).toBeCloseTo(60, 6);
+    expect(box.width).toBeCloseTo(40, 6);
+    expect(box.height).toBeCloseTo(120, 6);
+
+    const wideBounds = {
+      height: 1000,
+      width: 1000,
+      x: 0,
+      y: 0,
+    };
+    for (const zoom of [0.5, 1, 4]) {
+      const view = { origin: { x: 20, y: 10 }, zoom };
+      const handle0 = rotationHandleClientPoint(RECT, 0, wideBounds, view);
+      const topCenter0Y = (RECT.y - view.origin.y) * zoom;
+      expect(handle0.y).toBeCloseTo(topCenter0Y - 24, 6);
+      expect(hitRotationHandle(handle0, wideBounds, { ...RECT, rotation: 0 }, wideBounds, view)).toBe(true);
+
+      const handle90 = rotationHandleClientPoint(RECT, 90, wideBounds, view);
+      const rightMid90X = (140 - view.origin.x) * zoom;
+      expect(handle90.x).toBeCloseTo(rightMid90X + 24, 6);
+      expect(hitRotationHandle(handle90, wideBounds, { ...RECT, rotation: 90 }, wideBounds, view)).toBe(true);
+    }
+  });
+
+  it('hit-tests rotated bodies and handles at their drawn position instead of unrotated bounds', () => {
+    const rotated = { ...RECT, rotation: 90 };
+    // Inside the 90-degree vertical bar (top arm: x=120, y=75) hits; old left arm (x=75, y=120) misses.
+    expect(hitsElement({ x: 120, y: 75 }, BOUNDS, rotated, BOUNDS)).toBe(true);
+    expect(hitsElement({ x: 75, y: 120 }, BOUNDS, rotated, BOUNDS)).toBe(false);
+
+    // Original NW corner (60, 100) rotated 90 degrees clockwise about (120, 120) moves to (140, 60).
+    expect(hitResizeHandle({ x: 140, y: 60 }, BOUNDS, rotated, BOUNDS)).toBe('nw');
+    expect(hitResizeHandle({ x: 60, y: 100 }, BOUNDS, rotated, BOUNDS)).toBeNull();
+    expect(handleCursor('e', 90)).toBe('ns-resize');
+    expect(handleCursor('n', 90)).toBe('ew-resize');
+
+    // Dragging the rotated east edge downward (+20 in world Y = +20 in local X) grows width by 20.
+    const resized = resizedRectangle(RECT, 'e', 0, 20, { alt: false, shift: false }, 90);
+    expect(resized.width).toBeCloseTo(140, 6);
+    expect(resized.height).toBeCloseTo(40, 6);
+  });
+
+  it('reduces pointer rotation with threshold, Shift snapping, live toggle, cancel and commit', () => {
+    // Handle starts straight above center (120, 120) at (120, 76).
+    let transition = reduceRotate(IDLE_ROTATE, {
+      bounds: BOUNDS,
+      client: { x: 120, y: 76 },
+      kind: 'down',
+      pointerId: 1,
+      rect: RECT,
+      rotation: 0,
+      shift: false,
+    });
+    expect(transition.state.kind).toBe('pending');
+
+    // 2px jitter stays pending.
+    transition = reduceRotate(transition.state, { client: { x: 122, y: 76 }, kind: 'move', pointerId: 1 });
+    expect(transition.state.kind).toBe('pending');
+    expect(transition.effect.kind).toBe('none');
+
+    // Move ~20 degrees clockwise from straight up (sin 20° ≈ 0.342, cos 20° ≈ 0.940 at radius 44).
+    const pos20 = { x: 120 + 44 * Math.sin((20 * Math.PI) / 180), y: 120 - 44 * Math.cos((20 * Math.PI) / 180) };
+
+    transition = reduceRotate(transition.state, {
+      client: pos20,
+      kind: 'move',
+      pointerId: 1,
+      shift: false,
+    });
+    expect(transition.state.kind).toBe('rotating');
+    expect(transition.effect).toEqual({ kind: 'preview', rotation: 20 });
+
+    // Toggling Shift mid-drag snaps immediately to 15 degrees.
+    transition = reduceRotate(transition.state, { kind: 'modifiers', shift: true });
+    expect(transition.effect).toEqual({ kind: 'preview', rotation: 15 });
+
+    // Releasing commits the snapped angle.
+    const ended = reduceRotate(transition.state, {
+      client: pos20,
+      kind: 'up',
+      pointerId: 1,
+      shift: true,
+    });
+    expect(ended.state).toEqual(IDLE_ROTATE);
+    expect(ended.effect).toEqual({ kind: 'commit', rotation: 15 });
+    expect(ended.suppressClick).toBe(true);
+
+    // Cancelling restores without committing.
+    const started = reduceRotate(IDLE_ROTATE, {
+      bounds: BOUNDS,
+      client: { x: 120, y: 76 },
+      kind: 'down',
+      pointerId: 2,
+      rect: RECT,
+      rotation: 30,
+    });
+    const moved = reduceRotate(started.state, { client: { x: 164, y: 120 }, kind: 'move', pointerId: 2 });
+    expect(moved.effect).toEqual({ kind: 'preview', rotation: 120 });
+    const cancelled = reduceRotate(moved.state, { kind: 'cancel', pointerId: 2 });
+    expect(cancelled.effect).toEqual({ kind: 'restore' });
+    expect(cancelled.state).toEqual(IDLE_ROTATE);
+  });
+});

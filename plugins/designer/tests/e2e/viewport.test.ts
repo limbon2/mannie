@@ -28,14 +28,25 @@ const DOCUMENT_ERROR = '[data-designer-document-error]';
 const RED = [255, 0, 0];
 const NEAR_RED = [255, 4, 0];
 const BACKGROUND = [32, 34, 38];
-const SEED = { height: 160, width: 240, x: 64, y: 64 };
-const SECOND_RECTANGLE = { height: 118, width: 190, x: 47, y: 87 };
+const SEED = {
+  height: 160,
+  width: 240,
+  x: 64,
+  y: 64,
+};
+const SECOND_RECTANGLE = {
+  height: 118,
+  width: 190,
+  x: 47,
+  y: 87,
+};
 const GEOMETRY_PROJECT = 'Geometry edits';
 const GEOMETRY_REFERENCE = 'Geometry reference';
 const MOVE_PROJECT = 'Move rectangle';
 const RESIZE_PROJECT = 'Resize rectangle';
 const HISTORY_PROJECT = 'Undo redo';
 const HISTORY_SECOND_PROJECT = 'Undo redo separate';
+const ROTATE_PROJECT = 'Rotate rectangle';
 const GEOMETRY_FIELDS = ['x', 'y', 'width', 'height'] as const;
 const visibleTestWindow = process.platform === 'win32' && process.env.MANNIE_E2E_SHOW_WINDOW !== undefined;
 const readScreen = fileURLToPath(new URL('./support/screen-pixels.ps1', import.meta.url));
@@ -60,7 +71,7 @@ function plantLegacyProject(): void {
   try {
     const version = Number(database.prepare('PRAGMA user_version').get()?.user_version);
     expect(database.prepare("SELECT version FROM store_modules WHERE module = 'designer'").get()).toEqual({
-      version: 2,
+      version: 3,
     });
     expect(database.prepare('SELECT count(*) AS count FROM designer_projects').get()).toEqual({ count: 0 });
     database.exec(`
@@ -70,7 +81,7 @@ function plantLegacyProject(): void {
       INSERT INTO designer_projects (id, name, created_at)
       VALUES ('0199e0f2-0000-7000-8000-000000000001', 'First rectangle', 1);
       UPDATE store_modules SET version = 1 WHERE module = 'designer';
-      PRAGMA user_version = ${String(version - 1)};
+      PRAGMA user_version = ${String(version - 2)};
       COMMIT;
     `);
   } finally {
@@ -82,7 +93,7 @@ function storedElement(name: string): Record<string, unknown> {
   const database = openValidationStore();
   try {
     const statement = database.prepare(`
-      SELECT e.id, e.x, e.y, e.width, e.height, e.hue, p.document_revision AS revision
+      SELECT e.id, e.x, e.y, e.width, e.height, e.hue, e.rotation, p.document_revision AS revision
       FROM designer_elements e JOIN designer_projects p ON p.id = e.project_id WHERE p.name = ?
     `);
     const rows = statement.all(name);
@@ -169,6 +180,7 @@ async function withFramebufferCenter(x: number, y: number, sample: () => Promise
         throw new Error('the Designer viewport is missing');
       }
       const style = { width: canvas.style.width, height: canvas.style.height };
+
       canvas.style.width = `${String(width)}px`;
       canvas.style.height = `${String(height)}px`;
       return style;
@@ -281,7 +293,12 @@ async function clickCanvas(x: number, y: number): Promise<void> {
       id: 'designer-canvas',
       parameters: { pointerType: 'mouse' },
       actions: [
-        { type: 'pointerMove', duration: 0, x: Math.round(point.x), y: Math.round(point.y) },
+        {
+          type: 'pointerMove',
+          duration: 0,
+          x: Math.round(point.x),
+          y: Math.round(point.y),
+        },
         { type: 'pointerDown', button: 0 },
         { type: 'pointerUp', button: 0 },
       ],
@@ -371,6 +388,7 @@ async function checkScreenPixels(color: readonly number[], rectangle = SEED): Pr
   try {
     await browser.waitUntil(async () => {
       const bounds = await rectangleScreenBounds(rectangle);
+
       sampled = (await desktopWindow('Sample', bounds)).split(/\r?\n/).join(' / ');
       return sampled === [color, color, BACKGROUND, BACKGROUND, BACKGROUND, BACKGROUND].map(String).join(' / ');
     });
@@ -387,6 +405,7 @@ async function checkPlacement(): Promise<void> {
     await browser.waitUntil(async () => {
       const expected = await viewportBounds();
       const [surface] = await graphicsSurfaces();
+
       last = JSON.stringify({ expected, surface });
       if (!expected || !surface?.visible) {
         return false;
@@ -408,6 +427,7 @@ describe('Designer native viewport', () => {
   async function checkTestWindow(): Promise<void> {
     if (visibleTestWindow) {
       await browser.maximizeWindow();
+
       restoreStacking = (await desktopWindow('Show')) === 'False';
     } else if (process.platform === 'win32') {
       expect(await desktopWindow('Offscreen')).toBe('True');
@@ -566,7 +586,12 @@ describe('Designer native viewport', () => {
           id: 'designer-slider',
           parameters: { pointerType: 'mouse' },
           actions: [
-            { type: 'pointerMove', duration: 0, x: points.startX, y: points.y },
+            {
+              type: 'pointerMove',
+              duration: 0,
+              x: points.startX,
+              y: points.y,
+            },
             { type: 'pointerDown', button: 0 },
           ],
         },
@@ -578,7 +603,14 @@ describe('Designer native viewport', () => {
             type: 'pointer',
             id: 'designer-slider',
             parameters: { pointerType: 'mouse' },
-            actions: [{ type: 'pointerMove', duration: 0, x: points.x, y: points.y }],
+            actions: [
+              {
+                type: 'pointerMove',
+                duration: 0,
+                x: points.x,
+                y: points.y,
+              },
+            ],
           },
         ]);
         // The button stays down while we verify the frame the driver actually swapped.
@@ -896,9 +928,19 @@ describe('Designer native viewport', () => {
           id: 'designer-move',
           parameters: { pointerType: 'mouse' },
           actions: [
-            { type: 'pointerMove', duration: 0, x: startX, y: startY },
+            {
+              type: 'pointerMove',
+              duration: 0,
+              x: startX,
+              y: startY,
+            },
             { type: 'pointerDown', button: 0 },
-            { type: 'pointerMove', duration: 0, x: moveX, y: moveY },
+            {
+              type: 'pointerMove',
+              duration: 0,
+              x: moveX,
+              y: moveY,
+            },
           ],
         },
       ]);
@@ -983,7 +1025,12 @@ describe('Designer native viewport', () => {
           id: 'designer-move',
           parameters: { pointerType: 'mouse' },
           actions: [
-            { type: 'pointerMove', duration: 0, x: grab.x + previewOffset.dx + 4, y: grab.y + previewOffset.dy },
+            {
+              type: 'pointerMove',
+              duration: 0,
+              x: grab.x + previewOffset.dx + 4,
+              y: grab.y + previewOffset.dy,
+            },
           ],
         },
       ]);
@@ -1197,9 +1244,19 @@ describe('Designer native viewport', () => {
         {
           actions: [
             ...waitForKeys,
-            { duration: 0, type: 'pointerMove', x: startX, y: startY },
+            {
+              duration: 0,
+              type: 'pointerMove',
+              x: startX,
+              y: startY,
+            },
             { button: 0, type: 'pointerDown' },
-            { duration: 0, type: 'pointerMove', x: moveX, y: moveY },
+            {
+              duration: 0,
+              type: 'pointerMove',
+              x: moveX,
+              y: moveY,
+            },
           ],
           id: 'designer-resize',
           parameters: { pointerType: 'mouse' },
@@ -1236,7 +1293,14 @@ describe('Designer native viewport', () => {
     try {
       await browser.performActions([
         {
-          actions: [{ duration: 0, type: 'pointerMove', x: seStart.x, y: seStart.y }],
+          actions: [
+            {
+              duration: 0,
+              type: 'pointerMove',
+              x: seStart.x,
+              y: seStart.y,
+            },
+          ],
           id: 'designer-hover',
           parameters: { pointerType: 'mouse' },
           type: 'pointer',
@@ -1246,7 +1310,14 @@ describe('Designer native viewport', () => {
 
       await browser.performActions([
         {
-          actions: [{ duration: 0, type: 'pointerMove', x: eastStart.x, y: eastStart.y }],
+          actions: [
+            {
+              duration: 0,
+              type: 'pointerMove',
+              x: eastStart.x,
+              y: eastStart.y,
+            },
+          ],
           id: 'designer-hover',
           parameters: { pointerType: 'mouse' },
           type: 'pointer',
@@ -1269,7 +1340,12 @@ describe('Designer native viewport', () => {
     expect(storedElement(RESIZE_PROJECT)).toEqual(original);
 
     // 2. Corner resize from SE keeps NW anchored and commits once.
-    const afterSe = { height: 180, width: 280, x: 64, y: 64 };
+    const afterSe = {
+      height: 180,
+      width: 280,
+      x: 64,
+      y: 64,
+    };
     try {
       await dragHandle(seStart.x, seStart.y, seStart.x + 40, seStart.y + 20);
       await expect(widthField).toHaveValue(String(afterSe.width));
@@ -1304,7 +1380,12 @@ describe('Designer native viewport', () => {
     expect(storedElement(RESIZE_PROJECT).revision).toBe(baseRevision + 1);
 
     // 4. Corner resize from NW keeps SE anchored at (344, 244) and commits once.
-    const afterNw = { height: 190, width: 294, x: 50, y: 54 };
+    const afterNw = {
+      height: 190,
+      width: 294,
+      x: 50,
+      y: 54,
+    };
     try {
       await dragHandle(nwAfterSe.x, nwAfterSe.y, nwAfterSe.x - 14, nwAfterSe.y - 10);
       await expect(xField).toHaveValue(String(afterNw.x));
@@ -1320,7 +1401,12 @@ describe('Designer native viewport', () => {
 
     // 5. Edge resize from E resizes width alone (ignoring Y motion) and commits once.
     const eastEdge = await canvasPoint(afterNw.x + afterNw.width, afterNw.y + afterNw.height / 2);
-    const afterEast = { height: 190, width: 240, x: 50, y: 54 };
+    const afterEast = {
+      height: 190,
+      width: 240,
+      x: 50,
+      y: 54,
+    };
     try {
       await dragHandle(eastEdge.x, eastEdge.y, eastEdge.x - 54, eastEdge.y + 60);
       await expect(xField).toHaveValue(String(afterEast.x));
@@ -1336,7 +1422,12 @@ describe('Designer native viewport', () => {
 
     // 6. Edge resize from N resizes Y and height alone and commits once.
     const northEdge = await canvasPoint(afterEast.x + afterEast.width / 2, afterEast.y);
-    const afterNorth = { height: 160, width: 240, x: 50, y: 84 };
+    const afterNorth = {
+      height: 160,
+      width: 240,
+      x: 50,
+      y: 84,
+    };
     try {
       await dragHandle(northEdge.x, northEdge.y, northEdge.x + 40, northEdge.y + 30);
       await expect(xField).toHaveValue(String(afterNorth.x));
@@ -1352,7 +1443,12 @@ describe('Designer native viewport', () => {
 
     // 7. Shift-constrained resize from SE keeps the 3:2 aspect ratio (240x160 -> 300x200).
     const seConstrained = await canvasPoint(afterNorth.x + afterNorth.width, afterNorth.y + afterNorth.height);
-    const afterShift = { height: 200, width: 300, x: 50, y: 84 };
+    const afterShift = {
+      height: 200,
+      width: 300,
+      x: 50,
+      y: 84,
+    };
     try {
       await dragHandle(seConstrained.x, seConstrained.y, seConstrained.x + 60, seConstrained.y + 10, { shift: true });
       await expect(widthField).toHaveValue(String(afterShift.width));
@@ -1367,7 +1463,12 @@ describe('Designer native viewport', () => {
 
     // 8. Alt-centered edge resize from E keeps center X=200 and Y/height untouched (300 -> 240, x: 50 -> 80).
     const eastCentered = await canvasPoint(afterShift.x + afterShift.width, afterShift.y + afterShift.height / 2);
-    const afterAlt = { height: 200, width: 240, x: 80, y: 84 };
+    const afterAlt = {
+      height: 200,
+      width: 240,
+      x: 80,
+      y: 84,
+    };
     try {
       await dragHandle(eastCentered.x, eastCentered.y, eastCentered.x - 30, eastCentered.y, { alt: true });
       await expect(xField).toHaveValue(String(afterAlt.x));
@@ -1383,7 +1484,12 @@ describe('Designer native viewport', () => {
 
     // 9. Shift+Alt combined corner resize from SE keeps center (200, 184) and 6:5 ratio (240x200 -> 300x250).
     const seBoth = await canvasPoint(afterAlt.x + afterAlt.width, afterAlt.y + afterAlt.height);
-    const afterBoth = { height: 250, width: 300, x: 50, y: 59 };
+    const afterBoth = {
+      height: 250,
+      width: 300,
+      x: 50,
+      y: 59,
+    };
     try {
       await dragHandle(seBoth.x, seBoth.y, seBoth.x + 30, seBoth.y + 5, { alt: true, shift: true });
       await expect(xField).toHaveValue(String(afterBoth.x));
@@ -1435,7 +1541,15 @@ describe('Designer native viewport', () => {
     await checkSelectionEdge(true, SEED);
 
     const baseRevision = Number(storedElement(HISTORY_PROJECT).revision);
-    const states = [{ height: SEED.height, hue: 0, width: SEED.width, x: SEED.x, y: SEED.y }];
+    const states = [
+      {
+        height: SEED.height,
+        hue: 0,
+        width: SEED.width,
+        x: SEED.x,
+        y: SEED.y,
+      },
+    ];
 
     const commitField = async (field: keyof typeof SEED, value: string, expectedRev: number) => {
       await $(geometryField(field)).click();
@@ -1538,10 +1652,13 @@ describe('Designer native viewport', () => {
 
     // Undo once, make a new edit, and confirm redo clears.
     expectedRevision += 1;
+
     await undoButton.click();
     await browser.waitUntil(() => storedElement(HISTORY_PROJECT).revision === expectedRevision);
     await expect(redoButton).toBeEnabled();
+
     expectedRevision += 1;
+
     await commitField('height', '150', expectedRevision);
     await expect(redoButton).toBeDisabled();
 
@@ -1554,6 +1671,133 @@ describe('Designer native viewport', () => {
     await expect(undoButton).toBeDisabled();
     await expect(redoButton).toBeDisabled();
     expect(storedElement(HISTORY_PROJECT)).toMatchObject({ height: 150 });
+  });
+
+  it('rotates via the handle and angle field, snaps with Shift, hit-tests the rotated shape and persists', async function () {
+    if (process.platform !== 'win32') {
+      this.skip();
+    }
+    await createProject(ROTATE_PROJECT);
+    await $(SLIDER).waitForEnabled();
+    await checkHue(0, RED);
+
+    const canvas = $(CANVAS);
+    const angleField = $('[data-designer-geometry="rotation"]');
+    const undoButton = $('[data-designer-undo]');
+    const baseRevision = Number(storedElement(ROTATE_PROJECT).revision);
+
+    // Select seeded rectangle (64, 64, 240x160; center = (184, 144), top-center = (184, 64)).
+    await clickCanvas(SEED.x + 24, SEED.y + 24);
+    await checkSelectionEdge(true, SEED);
+    await expect(angleField).toHaveValue('0');
+
+    const pointOf = async (localX: number, localY: number) =>
+      browser.execute(
+        (selector, dx, dy) => {
+          const rect = document.querySelector(selector)?.getBoundingClientRect();
+          if (!rect) {
+            throw new Error('the Designer viewport is missing');
+          }
+          return { x: Math.round(rect.x + dx), y: Math.round(rect.y + dy) };
+        },
+        PLACEHOLDER,
+        localX,
+        localY,
+      );
+
+    // Drag rotation handle (184, 40) with Shift ~20 degrees clockwise -> snaps to 15 degrees.
+    const handleStart = await pointOf(184, 40);
+    const dragTo20 = await pointOf(
+      184 + 104 * Math.sin((20 * Math.PI) / 180),
+      144 - 104 * Math.cos((20 * Math.PI) / 180),
+    );
+    try {
+      await browser.performActions([
+        { actions: [{ type: 'keyDown', value: Key.Shift }], id: 'designer-rot-keys', type: 'key' },
+        {
+          actions: [
+            { duration: 0, type: 'pause' },
+            {
+              duration: 0,
+              type: 'pointerMove',
+              x: handleStart.x,
+              y: handleStart.y,
+            },
+            { button: 0, type: 'pointerDown' },
+            {
+              duration: 0,
+              type: 'pointerMove',
+              x: dragTo20.x,
+              y: dragTo20.y,
+            },
+            { button: 0, type: 'pointerUp' },
+          ],
+          id: 'designer-rot',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => storedElement(ROTATE_PROJECT).revision === baseRevision + 1);
+    expect(storedElement(ROTATE_PROJECT)).toMatchObject({ rotation: 15 });
+    await expect(angleField).toHaveValue('15');
+
+    // Type 90 into the Angle field and commit on Enter.
+    await angleField.click();
+    await replaceFocusedValue('90');
+    await browser.keys(Key.Enter);
+    await browser.waitUntil(() => storedElement(ROTATE_PROJECT).revision === baseRevision + 2);
+    expect(storedElement(ROTATE_PROJECT)).toMatchObject({ rotation: 90 });
+    await expect(angleField).toHaveValue('90');
+
+    // At 90 degrees, (64, 64, 240x160) about (184, 144) occupies x in [104, 264], y in [24, 264].
+    // The old left arm (75, 144) is now empty background and clears selection.
+    await clickCanvas(75, 144);
+    await expect(angleField).toBeDisabled();
+    // The new top arm (184, 36) lies inside the rotated rectangle and selects it.
+    await clickCanvas(184, 36);
+    await expect(angleField).toBeEnabled();
+    await expect(angleField).toHaveValue('90');
+    await expect(canvas).toBeEnabled();
+
+    // Sample the real framebuffer at the rotated top arm (fill) vs old left arm (background).
+    await withFramebufferCenter(184, 36, async () => {
+      await browser.waitUntil(
+        async () => {
+          const [surface] = await graphicsSurfaces();
+          return sameColor(surface?.center, RED);
+        },
+        { timeoutMsg: 'rotated rectangle did not paint at its rotated top arm' },
+      );
+    });
+    await withFramebufferCenter(75, 144, async () => {
+      await browser.waitUntil(
+        async () => {
+          const [surface] = await graphicsSurfaces();
+          return sameColor(surface?.center, BACKGROUND);
+        },
+        { timeoutMsg: 'old unrotated left arm was still painted after 90-degree rotation' },
+      );
+    });
+
+    // Undo restores 15 degrees; redo returns to 90 degrees.
+    await undoButton.click();
+    await browser.waitUntil(() => storedElement(ROTATE_PROJECT).revision === baseRevision + 3);
+    expect(storedElement(ROTATE_PROJECT)).toMatchObject({ rotation: 15 });
+    await browser.keys([Key.Ctrl, 'y']);
+    await browser.waitUntil(() => storedElement(ROTATE_PROJECT).revision === baseRevision + 4);
+    expect(storedElement(ROTATE_PROJECT)).toMatchObject({ rotation: 90 });
+
+    // Reloading preserves the 90-degree angle.
+    await browser.refresh();
+    await waitForApp();
+    await $(ENTRY).click();
+    await clickWithText('[data-designer-projects] button', ROTATE_PROJECT);
+    await $(SLIDER).waitForEnabled();
+    await clickCanvas(184, 36);
+    await expect(angleField).toHaveValue('90');
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

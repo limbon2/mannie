@@ -11,7 +11,7 @@ use mannie_plugin_harness::host::{CallFailure, HostedPlugin};
 use mannie_plugin_sdk::ipc::{ChannelMessage, PluginStream};
 use mannie_plugin_sdk::manifest::Manifest;
 use mannie_plugin_sdk::services::graphics::{
-    GraphicsColor, GraphicsError, GraphicsHandle, GraphicsOverlay, GraphicsPlacement,
+    GraphicsColor, GraphicsError, GraphicsHandle, GraphicsLine, GraphicsOverlay, GraphicsPlacement,
     GraphicsRectangle, GraphicsScene, GraphicsShape, GraphicsView,
 };
 use serde_json::{Value, json};
@@ -47,7 +47,9 @@ fn the_interface_lists_the_commands_and_channels() {
             "commit_viewport_color",
             "set_viewport_selection",
             "set_viewport_geometry",
-            "commit_viewport_geometry"
+            "commit_viewport_geometry",
+            "set_viewport_rotation",
+            "commit_viewport_rotation"
         ]
     );
     assert_eq!(
@@ -227,17 +229,54 @@ fn rectangle(scene: &GraphicsScene) -> &GraphicsRectangle {
 fn selection_overlays(rect: GraphicsRectangle) -> Vec<GraphicsOverlay> {
     let white = GraphicsColor::new(255, 255, 255);
     let dark = GraphicsColor::new(24, 24, 27);
-    let outline = GraphicsRectangle::new(rect.x, rect.y, rect.width, rect.height, white);
+    let outline = GraphicsRectangle::new(rect.x, rect.y, rect.width, rect.height, white)
+        .with_rotation(rect.rotation);
     let right = rect.x + rect.width;
     let bottom = rect.y + rect.height;
-
-    vec![
+    let center_x = rect.x + rect.width / 2.0;
+    let center_y = rect.y + rect.height / 2.0;
+    let rotate = |x: f64, y: f64| {
+        if rect.rotation == 0.0 {
+            return (x, y);
+        }
+        let (sin, cos) = rect.rotation.to_radians().sin_cos();
+        let dx = x - center_x;
+        let dy = y - center_y;
+        (
+            center_x + dx * cos - dy * sin,
+            center_y + dx * sin + dy * cos,
+        )
+    };
+    let (top_x, top_y) = rotate(center_x, rect.y);
+    let (sin, cos) = rect.rotation.to_radians().sin_cos();
+    let stem_x = 24.0 * sin;
+    let stem_y = -24.0 * cos;
+    let mut overlays = vec![
         GraphicsOverlay::RectangleOutline(outline),
-        GraphicsOverlay::Handle(GraphicsHandle::new(rect.x, rect.y, 8.0, white, dark)),
-        GraphicsOverlay::Handle(GraphicsHandle::new(right, rect.y, 8.0, white, dark)),
-        GraphicsOverlay::Handle(GraphicsHandle::new(right, bottom, 8.0, white, dark)),
-        GraphicsOverlay::Handle(GraphicsHandle::new(rect.x, bottom, 8.0, white, dark)),
-    ]
+        GraphicsOverlay::Line(
+            GraphicsLine::new(top_x, top_y, top_x, top_y, white)
+                .with_offsets((0.0, 0.0), (stem_x, stem_y)),
+        ),
+    ];
+
+    for (corner_x, corner_y) in [
+        (rect.x, rect.y),
+        (right, rect.y),
+        (right, bottom),
+        (rect.x, bottom),
+    ] {
+        let (x, y) = rotate(corner_x, corner_y);
+        overlays.push(GraphicsOverlay::Handle(
+            GraphicsHandle::new(x, y, 8.0, white, dark).with_rotation(rect.rotation),
+        ));
+    }
+
+    overlays.push(GraphicsOverlay::Handle(
+        GraphicsHandle::new(top_x, top_y, 10.0, white, dark)
+            .with_offset(stem_x, stem_y)
+            .with_round(true),
+    ));
+    overlays
 }
 
 fn drawn_scene(graphics: &RecordingGraphics) -> GraphicsScene {
@@ -476,7 +515,7 @@ async fn selection_requires_the_current_element_project_and_lease() {
         .invoke("set_viewport_selection", selection.clone())
         .await
         .unwrap();
-    assert_eq!(drawn_scene(&graphics).overlays.len(), 5);
+    assert_eq!(drawn_scene(&graphics).overlays.len(), 7);
 
     let mut second = hosted
         .open_channel("follow_viewport", json!({"projectId": scope.project}))

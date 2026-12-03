@@ -107,8 +107,14 @@ async fn an_upgrade_and_concurrent_first_opens_keep_one_stable_rectangle() {
             designer.edit_document(FIRST, &saved, edit).await,
             Err(DocumentFailure::StaleRevision)
         );
+        let rotated = designer
+            .edit_document(FIRST, &moved, DocumentEdit::Rotation(45.5))
+            .await
+            .unwrap();
+        assert_eq!(rotated.element.rotation, 45.5);
+        assert_eq!(rotated.revision, 4);
         assert_eq!(designer.document(SECOND, 5000).await.unwrap(), second);
-        moved
+        rotated
     };
 
     let (_store, reopened) = open(&path, MODULE);
@@ -225,6 +231,18 @@ fn a_document_rectangles_edges_and_fill_stay_within_the_limits() {
         },
         DocumentElement {
             hue: 361,
+            ..element.clone()
+        },
+        DocumentElement {
+            rotation: -1.0,
+            ..element.clone()
+        },
+        DocumentElement {
+            rotation: 360.0,
+            ..element.clone()
+        },
+        DocumentElement {
+            rotation: f64::NAN,
             ..element.clone()
         },
         DocumentElement {

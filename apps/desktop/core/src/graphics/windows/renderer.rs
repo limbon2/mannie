@@ -127,6 +127,24 @@ impl Renderer {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "bounded rotation degrees fit Skia's f32 angle"
+)]
+fn draw_rotated_rect(canvas: &Canvas, rect: skia_safe::Rect, rotation: f64, paint: &mut Paint) {
+    if rotation == 0.0 {
+        paint.set_anti_alias(false);
+        canvas.draw_rect(rect, paint);
+        return;
+    }
+
+    paint.set_anti_alias(true);
+    canvas.save();
+    canvas.rotate(rotation as f32, Some(rect.center()));
+    canvas.draw_rect(rect, paint);
+    canvas.restore();
+}
+
 fn paint_scene(canvas: &Canvas, area: &DrawingArea, scene: &GraphicsScene) {
     canvas.clear(color(scene.background));
 
@@ -134,7 +152,12 @@ fn paint_scene(canvas: &Canvas, area: &DrawingArea, scene: &GraphicsScene) {
 
     for GraphicsShape::Rectangle(rect) in &scene.shapes {
         fill_paint.set_color(color(rect.color));
-        canvas.draw_rect(area.rectangle(*rect, scene.view), &fill_paint);
+        draw_rotated_rect(
+            canvas,
+            area.rectangle(*rect, scene.view),
+            rect.rotation,
+            &mut fill_paint,
+        );
     }
 
     // Stroke in device space, then let the framebuffer clip the original edges.
@@ -147,15 +170,40 @@ fn paint_scene(canvas: &Canvas, area: &DrawingArea, scene: &GraphicsScene) {
         match overlay {
             GraphicsOverlay::RectangleOutline(rect) => {
                 stroke_paint.set_color(color(rect.color));
-                canvas.draw_rect(area.rectangle(*rect, scene.view), &stroke_paint);
+                draw_rotated_rect(
+                    canvas,
+                    area.rectangle(*rect, scene.view),
+                    rect.rotation,
+                    &mut stroke_paint,
+                );
+            }
+            GraphicsOverlay::Line(line) => {
+                let (start, end) = area.line(*line, scene.view);
+                let vertical = (start.x - end.x).abs() < f32::EPSILON;
+                let horizontal = (start.y - end.y).abs() < f32::EPSILON;
+                stroke_paint
+                    .set_anti_alias(!(vertical || horizontal))
+                    .set_color(color(line.color));
+                canvas.draw_line(start, end, &stroke_paint);
             }
             GraphicsOverlay::Handle(handle) => {
                 let rect = area.handle(*handle, scene.view);
 
-                fill_paint.set_color(color(handle.fill));
-                canvas.draw_rect(rect, &fill_paint);
-                stroke_paint.set_color(color(handle.stroke));
-                canvas.draw_rect(rect, &stroke_paint);
+                if handle.round {
+                    fill_paint
+                        .set_anti_alias(true)
+                        .set_color(color(handle.fill));
+                    canvas.draw_oval(rect, &fill_paint);
+                    stroke_paint
+                        .set_anti_alias(true)
+                        .set_color(color(handle.stroke));
+                    canvas.draw_oval(rect, &stroke_paint);
+                } else {
+                    fill_paint.set_color(color(handle.fill));
+                    draw_rotated_rect(canvas, rect, handle.rotation, &mut fill_paint);
+                    stroke_paint.set_color(color(handle.stroke));
+                    draw_rotated_rect(canvas, rect, handle.rotation, &mut stroke_paint);
+                }
             }
         }
     }
@@ -207,7 +255,8 @@ impl Drop for Renderer {
 #[cfg(test)]
 mod tests {
     use mannie_plugin_sdk::services::graphics::{
-        GraphicsHandle, GraphicsPlacement, GraphicsRect, GraphicsRectangle, GraphicsTransform,
+        GraphicsHandle, GraphicsLine, GraphicsPlacement, GraphicsRect, GraphicsRectangle,
+        GraphicsTransform,
     };
     use windows::Win32::Foundation::RECT;
 
@@ -352,5 +401,53 @@ mod tests {
                 color(handle_fill)
             );
         }
+    }
+
+    #[test]
+    fn rotated_rectangles_and_offset_round_handles_paint_at_the_rotated_pixels() {
+        let background = GraphicsColor::new(32, 34, 38);
+        let fill = GraphicsColor::new(255, 0, 0);
+        let white = GraphicsColor::new(255, 255, 255);
+        let dark = GraphicsColor::new(24, 24, 27);
+        // A 120x40 rectangle centered at (120, 120), rotated 90 degrees clockwise,
+        // occupies x in [100, 140], y in [60, 180] instead of its old [60, 180] x [100, 140].
+        let rect = GraphicsRectangle::new(60.0, 100.0, 120.0, 40.0, fill).with_rotation(90.0);
+        let bounds = GraphicsRect::new(0.0, 0.0, 256.0, 256.0);
+        let client = RECT {
+            left: 0,
+            top: 0,
+            right: 256,
+            bottom: 256,
+        };
+        let placement = GraphicsPlacement::new(bounds, bounds, 1.0, true);
+        let area = DrawingArea::from_placement(&placement, client).unwrap();
+        let mut target = skia_safe::surfaces::raster_n32_premul((area.width, area.height)).unwrap();
+        let scene = GraphicsScene::new(
+            background,
+            GraphicsTransform::IDENTITY,
+            vec![GraphicsShape::Rectangle(rect)],
+            vec![
+                GraphicsOverlay::Line(
+                    GraphicsLine::new(140.0, 120.0, 140.0, 120.0, white)
+                        .with_offsets((0.0, 0.0), (24.0, 0.0)),
+                ),
+                GraphicsOverlay::Handle(
+                    GraphicsHandle::new(140.0, 120.0, 10.0, white, dark)
+                        .with_offset(24.0, 0.0)
+                        .with_round(true),
+                ),
+            ],
+        );
+
+        paint_scene(target.canvas(), &area, &scene);
+
+        let pixels = target.peek_pixels().unwrap();
+        // Inside rotated shape (top arm of vertical bar).
+        assert_eq!(pixels.get_color((120, 75)), color(fill));
+        // Inside old unrotated bounds (left arm), now background.
+        assert_eq!(pixels.get_color((75, 120)), color(background));
+        // Stem line at x = 150, y = 120 and circular rotation handle center at x = 164, y = 120.
+        assert_eq!(pixels.get_color((150, 120)), color(white));
+        assert_eq!(pixels.get_color((164, 120)), color(white));
     }
 }

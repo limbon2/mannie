@@ -28,6 +28,7 @@
     <PlusIcon />
     <span class="sr-only">{m.designer_projects_add()}</span>
   </Sidebar.GroupAction>
+
   <Sidebar.GroupContent>
     {#if projectLibrary.status === 'loading'}
       <p class="px-2 text-xs text-muted-foreground" data-designer-projects-loading="">

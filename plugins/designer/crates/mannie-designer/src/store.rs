@@ -46,6 +46,12 @@ const MIGRATIONS: &[Migration] = &[
          CREATE INDEX designer_elements_by_project_order
             ON designer_elements (project_id, stacking_position)",
     ),
+    Migration::new(
+        3,
+        "keep the rotation angle of each canvas element",
+        "ALTER TABLE designer_elements ADD COLUMN rotation REAL NOT NULL DEFAULT 0
+            CHECK (rotation >= 0 AND rotation < 360)",
+    ),
 ];
 
 const SELECT_PROJECTS: &str =
@@ -56,7 +62,8 @@ const INSERT_PROJECT: &str =
 
 // The left join distinguishes a missing project, an unopened document, and an
 // initialized document whose element is gone in a single consistent read.
-const SELECT_DOCUMENT: &str = "SELECT p.document_revision, e.id, e.x, e.y, e.width, e.height, e.hue
+const SELECT_DOCUMENT: &str =
+    "SELECT p.document_revision, e.id, e.x, e.y, e.width, e.height, e.hue, e.rotation
     FROM designer_projects p LEFT JOIN designer_elements e ON e.project_id = p.id
     WHERE p.id = ?1 ORDER BY e.stacking_position, e.id LIMIT 2";
 const ADVANCE_REVISION: &str =
@@ -68,6 +75,8 @@ const INSERT_SEED: &str = "INSERT INTO designer_elements
 const SET_HUE: &str = "UPDATE designer_elements SET hue = ?3 WHERE project_id = ?1 AND id = ?2";
 const SET_GEOMETRY: &str = "UPDATE designer_elements SET x = ?3, y = ?4, width = ?5, height = ?6
     WHERE project_id = ?1 AND id = ?2";
+const SET_ROTATION: &str =
+    "UPDATE designer_elements SET rotation = ?3 WHERE project_id = ?1 AND id = ?2";
 
 pub(crate) const MODULE: StoreModule = StoreModule::new(
     PREFIX,
@@ -80,6 +89,7 @@ pub(crate) const MODULE: StoreModule = StoreModule::new(
         INSERT_SEED,
         SET_HUE,
         SET_GEOMETRY,
+        SET_ROTATION,
     ],
 );
 
@@ -193,6 +203,7 @@ impl DesignerStore {
             height: row.get(5)?,
             hue: u16::try_from(row.get::<u32>(6)?)
                 .map_err(|_out_of_range| StoreError::InvalidValue { column: 6 })?,
+            rotation: row.get(7)?,
         };
 
         if revision == 0 || !element.valid() {
@@ -261,6 +272,10 @@ impl DesignerStore {
                 .bind(geometry.y)
                 .bind(geometry.width)
                 .bind(geometry.height),
+            DocumentEdit::Rotation(rotation) => Statement::new(SET_ROTATION)
+                .bind(project_id)
+                .bind(element_id)
+                .bind(if rotation == 0.0 { 0.0 } else { rotation }),
         };
         let batch = revision_batch(project_id, confirmed.revision).push(update, Expect::Changes(1));
 

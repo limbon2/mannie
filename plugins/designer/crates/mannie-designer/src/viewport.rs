@@ -12,7 +12,7 @@ use mannie_plugin_sdk::services::graphics::{
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::document::{DocumentEdit, DocumentSnapshot, RectangleGeometry};
+use crate::document::{DocumentEdit, DocumentSnapshot, RectangleGeometry, valid_rotation};
 use crate::plugin::Projects;
 
 mod session;
@@ -175,6 +175,29 @@ impl Validate for ViewportGeometry {
     }
 }
 
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ViewportRotation {
+    project_id: String,
+    lease: String,
+    element_id: String,
+    revision: u32,
+    rotation: f64,
+}
+
+impl Validate for ViewportRotation {
+    fn validate(&self) -> Result<(), InputRefusal> {
+        validate_target(&self.project_id, &self.lease)?;
+        uuid::Uuid::try_parse(&self.element_id).map_err(|_error| InputRefusal::new("elementId"))?;
+
+        if !valid_rotation(self.rotation) {
+            return Err(InputRefusal::new("rotation"));
+        }
+
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type, thiserror::Error)]
 #[serde(tag = "code", rename_all = "snake_case")]
 enum ViewportError {
@@ -304,6 +327,26 @@ impl CommandSpec for CommitViewportGeometryCommand {
     type Error = ViewportError;
 }
 
+struct SetViewportRotationCommand;
+
+impl CommandSpec for SetViewportRotationCommand {
+    const NAME: &'static str = "set_viewport_rotation";
+    const DOCS: &'static str = "Previews rectangle rotation against its confirmed revision.";
+    type Input = ViewportRotation;
+    type Output = ();
+    type Error = ViewportError;
+}
+
+struct CommitViewportRotationCommand;
+
+impl CommandSpec for CommitViewportRotationCommand {
+    const NAME: &'static str = "commit_viewport_rotation";
+    const DOCS: &'static str = "Saves one completed rotation edit against its confirmed revision.";
+    type Input = ViewportRotation;
+    type Output = DocumentSnapshot;
+    type Error = ViewportError;
+}
+
 pub(crate) fn interface(base: Interface) -> Interface {
     base.channel::<FollowViewportChannel>()
         .command::<PlaceViewportCommand>()
@@ -313,6 +356,8 @@ pub(crate) fn interface(base: Interface) -> Interface {
         .command::<SetViewportSelectionCommand>()
         .command::<SetViewportGeometryCommand>()
         .command::<CommitViewportGeometryCommand>()
+        .command::<SetViewportRotationCommand>()
+        .command::<CommitViewportRotationCommand>()
 }
 
 pub(crate) fn handlers(
@@ -327,6 +372,8 @@ pub(crate) fn handlers(
     let drawing = Arc::clone(&viewports);
     let selecting = Arc::clone(&viewports);
     let previewing_geometry = Arc::clone(&viewports);
+    let saving_geometry = Arc::clone(&viewports);
+    let previewing_rotation = Arc::clone(&viewports);
     let saving_color = Arc::clone(&viewports);
     base.channel::<FollowViewportChannel, _, _>(move |input| {
         let viewports = Arc::clone(&opening);
@@ -367,7 +414,7 @@ pub(crate) fn handlers(
         async move { viewports.preview_geometry(input).await }
     })
     .command::<CommitViewportGeometryCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&viewports);
+        let viewports = Arc::clone(&saving_geometry);
         async move {
             let edit = DocumentEdit::Geometry(input.geometry());
 
@@ -378,6 +425,24 @@ pub(crate) fn handlers(
                     &input.element_id,
                     input.revision,
                     edit,
+                )
+                .await
+        }
+    })
+    .command::<SetViewportRotationCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&previewing_rotation);
+        async move { viewports.preview_rotation(input).await }
+    })
+    .command::<CommitViewportRotationCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&viewports);
+        async move {
+            viewports
+                .commit(
+                    input.project_id,
+                    &input.lease,
+                    &input.element_id,
+                    input.revision,
+                    DocumentEdit::Rotation(input.rotation),
                 )
                 .await
         }

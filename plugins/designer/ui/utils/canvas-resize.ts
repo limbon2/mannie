@@ -10,6 +10,10 @@ import {
   hitsElement,
   IDENTITY_VIEW,
   type Point,
+  rectCenter,
+  type RotatableGraphicsRect,
+  rotatePoint,
+  rotateVector,
   type View,
 } from './canvas-selection.js';
 
@@ -27,7 +31,7 @@ export const MIN_ELEMENT_SIZE = 1;
 export type CornerHandle = 'ne' | 'nw' | 'se' | 'sw';
 export type EdgeHandle = 'e' | 'n' | 's' | 'w';
 export type ResizeHandle = CornerHandle | EdgeHandle;
-export type ResizeCursor = 'default' | 'ew-resize' | 'nesw-resize' | 'ns-resize' | 'nwse-resize';
+export type ResizeCursor = 'default' | 'ew-resize' | 'grab' | 'grabbing' | 'nesw-resize' | 'ns-resize' | 'nwse-resize';
 
 export interface ResizeModifiers {
   alt: boolean;
@@ -43,6 +47,7 @@ export interface ResizePending {
   kind: 'pending';
   modifiers: ResizeModifiers;
   pointerId: number;
+  rotation: number;
   startClient: Point;
   startRect: LayerRect;
   view: View;
@@ -55,6 +60,7 @@ export interface ResizeActive {
   lastClient: Point;
   modifiers: ResizeModifiers;
   pointerId: number;
+  rotation: number;
   startClient: Point;
   startRect: LayerRect;
   view: View;
@@ -71,6 +77,7 @@ export type ResizeEvent =
       kind: 'down';
       pointerId: number;
       rect: LayerRect;
+      rotation?: number;
       shift?: boolean;
       view?: View;
     }
@@ -144,23 +151,27 @@ function isValidGeometry(rect: LayerRect): boolean {
   return sizeAllowed && originAllowed && farCornerAllowed;
 }
 
-export function handleCursor(handle: ResizeHandle | null): ResizeCursor {
-  switch (handle) {
-    case 'nw':
-    case 'se':
-      return 'nwse-resize';
-    case 'ne':
-    case 'sw':
-      return 'nesw-resize';
-    case 'n':
-    case 's':
-      return 'ns-resize';
-    case 'e':
-    case 'w':
-      return 'ew-resize';
-    case null:
-      return 'default';
+const HANDLE_BASE_ANGLE: Record<ResizeHandle, number> = {
+  e: 0,
+  n: 90,
+  ne: 135,
+  nw: 45,
+  s: 90,
+  se: 45,
+  sw: 135,
+  w: 0,
+};
+
+const ANGLE_CURSORS: readonly ResizeCursor[] = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'];
+
+export function handleCursor(handle: ResizeHandle | null, rotation = 0): ResizeCursor {
+  if (handle === null) {
+    return 'default';
   }
+  const base = HANDLE_BASE_ANGLE[handle];
+  const combined = (((base + (Number.isFinite(rotation) ? rotation : 0)) % 180) + 180) % 180;
+  const bucket = Math.round(combined / 45) % 4;
+  return ANGLE_CURSORS[bucket] ?? 'default';
 }
 
 function hitCornerHandle(client: Point, topLeft: Point, bottomRight: Point): CornerHandle | null {
@@ -232,7 +243,7 @@ function hitEdgeHandle(client: Point, topLeft: Point, bottomRight: Point): EdgeH
 export function hitResizeHandle(
   client: Point,
   bounds: LayerRect,
-  element: GraphicsRect,
+  element: RotatableGraphicsRect,
   clip: GraphicsRect,
   view: View = IDENTITY_VIEW,
 ): ResizeHandle | null {
@@ -242,12 +253,16 @@ export function hitResizeHandle(
 
   const topLeft = clientPoint({ x: element.x, y: element.y }, bounds, view);
   const bottomRight = clientPoint({ x: element.x + element.width, y: element.y + element.height }, bounds, view);
-  const corner = hitCornerHandle(client, topLeft, bottomRight);
+  const rotation = element.rotation ?? 0;
+  const hasRotation = Number.isFinite(rotation) && rotation !== 0;
+  const centerClient = clientPoint(rectCenter(element), bounds, view);
+  const localClient = hasRotation ? rotatePoint(client, centerClient, -rotation) : client;
+  const corner = hitCornerHandle(localClient, topLeft, bottomRight);
   if (corner !== null) {
     return corner;
   }
 
-  return hitEdgeHandle(client, topLeft, bottomRight);
+  return hitEdgeHandle(localClient, topLeft, bottomRight);
 }
 
 /** Resolves pointer hits with selected handles taking priority over every element body. */
@@ -255,8 +270,8 @@ export function hitCanvasTarget(
   client: Point,
   bounds: LayerRect,
   clip: GraphicsRect,
-  elements: readonly GraphicsRect[],
-  selectedElement: GraphicsRect | null,
+  elements: readonly RotatableGraphicsRect[],
+  selectedElement: RotatableGraphicsRect | null,
   view: View = IDENTITY_VIEW,
 ): CanvasHitTarget {
   if (!hasGeometry(clip) || !containsPoint(clip, client)) {
@@ -383,6 +398,7 @@ function resizeConstrained(
   if (dragsX && dragsY) {
     const scaleX = (start.width + multiplier * sx * dx) / start.width;
     const scaleY = (start.height + multiplier * sy * dy) / start.height;
+
     rawScale = Math.max(scaleX, scaleY);
   } else if (dragsX) {
     rawScale = (start.width + multiplier * sx * dx) / start.width;
@@ -444,6 +460,7 @@ function resizeConstrained(
     safeScale = Math.max(minScale, safeScale * (1 - Number.EPSILON * 4));
     if (safeScale <= minScale) {
       const minimum = minConstrainedDimensions(start);
+
       result = place(minimum.width, minimum.height);
     } else {
       result = place(
@@ -463,31 +480,59 @@ export function resizedRectangle(
   dx: number,
   dy: number,
   modifiers: ResizeModifiers = NO_MODIFIERS,
+  rotation = 0,
 ): LayerRect {
   if (!isValidGeometry(start) || !Number.isFinite(dx) || !Number.isFinite(dy)) {
     return start;
   }
 
+  const hasRotation = Number.isFinite(rotation) && rotation !== 0;
+  const localDelta = hasRotation ? rotateVector(dx, dy, -rotation) : { x: dx, y: dy };
   const { x: sx, y: sy } = HANDLE_SIGNS[handle];
+  let localNext: LayerRect;
   if (modifiers.shift) {
-    return resizeConstrained(start, sx, sy, dx, dy, modifiers.alt);
+    localNext = resizeConstrained(start, sx, sy, localDelta.x, localDelta.y, modifiers.alt);
+  } else {
+    const horizontal = resizeAxis(start.x, start.width, sx, localDelta.x, modifiers.alt);
+    const vertical = resizeAxis(start.y, start.height, sy, localDelta.y, modifiers.alt);
+
+    localNext = {
+      height: vertical.size,
+      width: horizontal.size,
+      x: horizontal.origin,
+      y: vertical.origin,
+    };
+  }
+  if (!hasRotation) {
+    return isValidGeometry(localNext) ? localNext : start;
   }
 
-  const horizontal = resizeAxis(start.x, start.width, sx, dx, modifiers.alt);
-  const vertical = resizeAxis(start.y, start.height, sy, dy, modifiers.alt);
-  const next: LayerRect = {
-    height: vertical.size,
-    width: horizontal.size,
-    x: horizontal.origin,
-    y: vertical.origin,
+  const oldCenter = rectCenter(start);
+  const newLocalCenter = rectCenter(localNext);
+  const worldShift = rotateVector(newLocalCenter.x - oldCenter.x, newLocalCenter.y - oldCenter.y, rotation);
+  const nextX = clamp(
+    oldCenter.x + worldShift.x - localNext.width / 2,
+    -DOCUMENT_LIMIT,
+    DOCUMENT_LIMIT - localNext.width,
+  );
+  const nextY = clamp(
+    oldCenter.y + worldShift.y - localNext.height / 2,
+    -DOCUMENT_LIMIT,
+    DOCUMENT_LIMIT - localNext.height,
+  );
+  const rotatedNext: LayerRect = {
+    height: localNext.height,
+    width: localNext.width,
+    x: normalizeZero(nextX),
+    y: normalizeZero(nextY),
   };
-  return isValidGeometry(next) ? next : start;
+  return isValidGeometry(rotatedNext) ? rotatedNext : start;
 }
 
 function resizeTarget(state: ResizeActive | ResizePending, client: Point, modifiers: ResizeModifiers): LayerRect {
   const dxDoc = (client.x - state.startClient.x) / state.view.zoom;
   const dyDoc = (client.y - state.startClient.y) / state.view.zoom;
-  return resizedRectangle(state.startRect, state.handle, dxDoc, dyDoc, modifiers);
+  return resizedRectangle(state.startRect, state.handle, dxDoc, dyDoc, modifiers, state.rotation);
 }
 
 /** Pure pointer-resize reducer over plain pointer and modifier events. */
@@ -503,6 +548,7 @@ export function reduceResize(state: ResizeState, event: ResizeEvent): ResizeTran
       kind: 'pending',
       modifiers: { alt: Boolean(event.alt), shift: Boolean(event.shift) },
       pointerId: event.pointerId,
+      rotation: event.rotation ?? 0,
       startClient: event.client,
       startRect: event.rect,
       view: event.view ?? IDENTITY_VIEW,
@@ -571,6 +617,7 @@ export function reduceResize(state: ResizeState, event: ResizeEvent): ResizeTran
         lastClient: event.client,
         modifiers,
         pointerId: state.pointerId,
+        rotation: state.rotation,
         startClient: state.startClient,
         startRect: state.startRect,
         view: state.view,
@@ -582,7 +629,12 @@ export function reduceResize(state: ResizeState, event: ResizeEvent): ResizeTran
     }
 
     const next = resizeTarget(state, event.client, modifiers);
-    const nextState: ResizeActive = { ...state, current: next, lastClient: event.client, modifiers };
+    const nextState: ResizeActive = {
+      ...state,
+      current: next,
+      lastClient: event.client,
+      modifiers,
+    };
     if (sameGeometry(next, state.current)) {
       return { effect: { kind: 'none' }, state: nextState, suppressClick: false };
     }

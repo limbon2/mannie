@@ -44,12 +44,20 @@
     if (!selected || !hasGeometry(element)) {
       return m.designer_selection_empty();
     }
-    return m.designer_selection_rectangle({
+    const rotation = element.rotation ?? 0;
+    const fields = {
       height: formatGeometryValue(element.height),
       width: formatGeometryValue(element.width),
       x: formatGeometryValue(element.x),
       y: formatGeometryValue(element.y),
-    });
+    };
+    if (rotation !== 0) {
+      return m.designer_selection_rectangle_rotated({
+        ...fields,
+        rotation: formatGeometryValue(rotation),
+      });
+    }
+    return m.designer_selection_rectangle(fields);
   });
 
   function followBounds(element: HTMLElement): () => void {
@@ -101,9 +109,9 @@
       viewport.cancelPreview();
       return;
     }
-    const resizing = viewport.activeHandle !== null;
-    const isResizeModifier = event.key === 'Shift' || event.key === 'Alt';
-    if (resizing && isResizeModifier) {
+    const adjusting = viewport.activeHandle !== null || viewport.cursor === 'grabbing';
+    const isGestureModifier = event.key === 'Shift' || event.key === 'Alt';
+    if (adjusting && isGestureModifier) {
       if (event.key === 'Alt') {
         event.preventDefault();
       }
@@ -123,9 +131,9 @@
   }
 
   function handleWindowKeyUp(event: KeyboardEvent): void {
-    const resizing = viewport.activeHandle !== null;
-    const isResizeModifier = event.key === 'Shift' || event.key === 'Alt';
-    if (resizing && isResizeModifier) {
+    const adjusting = viewport.activeHandle !== null || viewport.cursor === 'grabbing';
+    const isGestureModifier = event.key === 'Shift' || event.key === 'Alt';
+    if (adjusting && isGestureModifier) {
       if (event.key === 'Alt') {
         event.preventDefault();
       }
@@ -372,6 +380,7 @@
         data-designer-dragging={viewport.dragging ? '' : undefined}
         data-designer-handle={viewport.activeHandle ?? undefined}
         data-designer-resizing={viewport.resizing ? '' : undefined}
+        data-designer-rotating={viewport.rotating ? '' : undefined}
         disabled={!viewport.canSelect}
         variant="ghost"
         bind:ref={canvasRef}
@@ -437,6 +446,14 @@
 
   [data-designer-viewport] :global([data-designer-canvas][data-designer-cursor='ew-resize']) {
     cursor: ew-resize;
+  }
+
+  [data-designer-viewport] :global([data-designer-canvas][data-designer-cursor='grab']) {
+    cursor: grab;
+  }
+
+  [data-designer-viewport] :global([data-designer-canvas][data-designer-cursor='grabbing']) {
+    cursor: grabbing;
   }
 
   [data-designer-hue-track] :global([data-slot='slider-track']) {

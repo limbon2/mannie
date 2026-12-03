@@ -7,14 +7,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use futures_util::{StreamExt as _, stream};
 use mannie_plugin_sdk::ipc::PluginStream;
 use mannie_plugin_sdk::services::graphics::{
-    GraphicsApi, GraphicsColor, GraphicsEvent, GraphicsHandle, GraphicsOverlay, GraphicsPlacement,
-    GraphicsRectangle, GraphicsScene, GraphicsShape, GraphicsTransform, GraphicsView,
+    DOCUMENT_LIMIT, GraphicsApi, GraphicsColor, GraphicsEvent, GraphicsHandle, GraphicsLine,
+    GraphicsOverlay, GraphicsPlacement, GraphicsRectangle, GraphicsScene, GraphicsShape,
+    GraphicsTransform, GraphicsView,
 };
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::{
     PlaceViewport, SetViewportColor, SetViewportSelection, ViewportError, ViewportGeometry,
-    ViewportTarget,
+    ViewportRotation, ViewportTarget,
 };
 use crate::document::{DocumentEdit, DocumentFailure, DocumentSnapshot};
 use crate::plugin::{DESIGNER, Projects};
@@ -24,6 +25,21 @@ const OUTLINE: GraphicsColor = GraphicsColor::new(255, 255, 255);
 const HANDLE_FILL: GraphicsColor = GraphicsColor::new(255, 255, 255);
 const HANDLE_STROKE: GraphicsColor = GraphicsColor::new(24, 24, 27);
 const HANDLE_SIZE_CSS_PIXELS: f64 = 8.0;
+const ROTATION_HANDLE_SIZE_CSS_PIXELS: f64 = 10.0;
+const ROTATION_HANDLE_OFFSET_CSS_PIXELS: f64 = 24.0;
+
+fn rotate_point(x: f64, y: f64, center_x: f64, center_y: f64, degrees: f64) -> (f64, f64) {
+    if degrees == 0.0 {
+        return (x, y);
+    }
+
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let dx = x - center_x;
+    let dy = y - center_y;
+    let rx = (center_x + dx * cos - dy * sin).clamp(-DOCUMENT_LIMIT, DOCUMENT_LIMIT);
+    let ry = (center_y + dx * sin + dy * cos).clamp(-DOCUMENT_LIMIT, DOCUMENT_LIMIT);
+    (rx, ry)
+}
 
 /// Full saturation and value, including both red endpoints of the slider.
 fn color(hue: u16) -> GraphicsColor {
@@ -78,10 +94,13 @@ impl Canvas {
 
         if let Some(document) = &self.document {
             let element = &document.element;
-            let (geometry, hue) = match edit {
-                Some(DocumentEdit::Geometry(geometry)) => (geometry, element.hue),
-                Some(DocumentEdit::Hue(hue)) => (element.geometry(), hue),
-                None => (element.geometry(), element.hue),
+            let (geometry, hue, rotation) = match edit {
+                Some(DocumentEdit::Geometry(geometry)) => (geometry, element.hue, element.rotation),
+                Some(DocumentEdit::Hue(hue)) => (element.geometry(), hue, element.rotation),
+                Some(DocumentEdit::Rotation(rotation)) => {
+                    (element.geometry(), element.hue, rotation)
+                }
+                None => (element.geometry(), element.hue, element.rotation),
             };
             let rectangle = |color| {
                 GraphicsRectangle::new(
@@ -91,6 +110,7 @@ impl Canvas {
                     geometry.height,
                     color,
                 )
+                .with_rotation(rotation)
             };
             let fill = color(hue);
             scene.shapes.push(GraphicsShape::Rectangle(rectangle(fill)));
@@ -101,6 +121,18 @@ impl Canvas {
 
                 let right = geometry.x + geometry.width;
                 let bottom = geometry.y + geometry.height;
+                let center_x = geometry.x + geometry.width / 2.0;
+                let center_y = geometry.y + geometry.height / 2.0;
+                let (top_x, top_y) =
+                    rotate_point(center_x, geometry.y, center_x, center_y, rotation);
+                let (sin, cos) = rotation.to_radians().sin_cos();
+                let stem_x = ROTATION_HANDLE_OFFSET_CSS_PIXELS * sin;
+                let stem_y = -ROTATION_HANDLE_OFFSET_CSS_PIXELS * cos;
+
+                scene.overlays.push(GraphicsOverlay::Line(
+                    GraphicsLine::new(top_x, top_y, top_x, top_y, OUTLINE)
+                        .with_offsets((0.0, 0.0), (stem_x, stem_y)),
+                ));
 
                 for (x, y) in [
                     (geometry.x, geometry.y),
@@ -108,16 +140,31 @@ impl Canvas {
                     (right, bottom),
                     (geometry.x, bottom),
                 ] {
-                    scene
-                        .overlays
-                        .push(GraphicsOverlay::Handle(GraphicsHandle::new(
-                            x,
-                            y,
+                    let (rx, ry) = rotate_point(x, y, center_x, center_y, rotation);
+
+                    scene.overlays.push(GraphicsOverlay::Handle(
+                        GraphicsHandle::new(
+                            rx,
+                            ry,
                             HANDLE_SIZE_CSS_PIXELS,
                             HANDLE_FILL,
                             HANDLE_STROKE,
-                        )));
+                        )
+                        .with_rotation(rotation),
+                    ));
                 }
+
+                scene.overlays.push(GraphicsOverlay::Handle(
+                    GraphicsHandle::new(
+                        top_x,
+                        top_y,
+                        ROTATION_HANDLE_SIZE_CSS_PIXELS,
+                        HANDLE_FILL,
+                        HANDLE_STROKE,
+                    )
+                    .with_offset(stem_x, stem_y)
+                    .with_round(true),
+                ));
             }
         }
 
@@ -417,6 +464,28 @@ impl Viewports {
             .await
     }
 
+    pub(super) async fn preview_rotation(
+        &self,
+        input: ViewportRotation,
+    ) -> Result<(), ViewportError> {
+        let surface = self.target(&input.project_id, &input.lease)?;
+        let mut canvas = surface.canvas.lock().await;
+        self.check(&surface)?;
+
+        let graphics = self.graphics.as_ref();
+
+        surface
+            .confirmed_edit(graphics, &mut canvas, &input.element_id, input.revision)
+            .await?;
+        surface
+            .preview(
+                graphics,
+                &mut canvas,
+                DocumentEdit::Rotation(input.rotation),
+            )
+            .await
+    }
+
     pub(super) async fn select(&self, input: SetViewportSelection) -> Result<(), ViewportError> {
         let surface = self.target(&input.project_id, &input.lease)?;
         let mut canvas = surface.canvas.lock().await;
@@ -440,7 +509,7 @@ impl Viewports {
         }
 
         let preview = match (canvas.preview, &input.element_id) {
-            (Some(DocumentEdit::Geometry(_)), None) => None,
+            (Some(DocumentEdit::Geometry(_) | DocumentEdit::Rotation(_)), None) => None,
             (preview, _) => preview,
         };
         let scene = canvas.scene_with_selection(preview, input.element_id.as_deref());
@@ -478,9 +547,15 @@ impl Viewports {
         self.check(&surface)?;
 
         canvas.preview = None;
-        if let DocumentEdit::Geometry(geometry) = edit
-            && document.element.geometry() == geometry
-        {
+        let unchanged = match edit {
+            DocumentEdit::Geometry(geometry) => document.element.geometry() == geometry,
+            DocumentEdit::Rotation(rotation) => {
+                let normalized = if rotation == 0.0 { 0.0 } else { rotation };
+                document.element.rotation.to_bits() == normalized.to_bits()
+            }
+            DocumentEdit::Hue(_) => false,
+        };
+        if unchanged {
             return Ok(document);
         }
 
@@ -525,7 +600,8 @@ mod tests {
     };
 
     use super::{
-        Canvas, HANDLE_FILL, HANDLE_SIZE_CSS_PIXELS, HANDLE_STROKE, OUTLINE, ViewportError,
+        Canvas, HANDLE_FILL, HANDLE_SIZE_CSS_PIXELS, HANDLE_STROKE, OUTLINE,
+        ROTATION_HANDLE_OFFSET_CSS_PIXELS, ROTATION_HANDLE_SIZE_CSS_PIXELS, ViewportError,
         validated_scene,
     };
     use crate::document::{DocumentElement, DocumentSnapshot};
@@ -555,13 +631,15 @@ mod tests {
         };
         let [
             GraphicsOverlay::RectangleOutline(outline),
+            GraphicsOverlay::Line(stem),
             GraphicsOverlay::Handle(nw),
             GraphicsOverlay::Handle(ne),
             GraphicsOverlay::Handle(se),
             GraphicsOverlay::Handle(sw),
+            GraphicsOverlay::Handle(rotate),
         ] = scene.overlays.as_slice()
         else {
-            panic!("expected one rectangle outline and four corner handles");
+            panic!("expected one rectangle outline, stem, four corner handles and rotation handle");
         };
 
         for rect in [fill, outline] {
@@ -571,14 +649,31 @@ mod tests {
             );
         }
         assert_eq!(outline.color, OUTLINE);
-        let corners = [
+        assert_eq!(
+            [stem.x1, stem.y1, stem.x2, stem.y2],
+            [15.0, 75.0, 15.0, 75.0]
+        );
+        assert_eq!(
+            [
+                stem.offset_x1.to_bits(),
+                stem.offset_y1.to_bits(),
+                stem.offset_x2.to_bits(),
+                stem.offset_y2.to_bits(),
+            ],
+            [
+                0.0_f64.to_bits(),
+                0.0_f64.to_bits(),
+                0.0_f64.to_bits(),
+                (-ROTATION_HANDLE_OFFSET_CSS_PIXELS).to_bits(),
+            ]
+        );
+
+        for (handle, x, y) in [
             (nw, -20.0, 75.0),
             (ne, 50.0, 75.0),
             (se, 50.0, 155.0),
             (sw, -20.0, 155.0),
-        ];
-
-        for (handle, x, y) in corners {
+        ] {
             assert_eq!(
                 [handle.x, handle.y, handle.size],
                 [x, y, HANDLE_SIZE_CSS_PIXELS]
@@ -586,7 +681,35 @@ mod tests {
             assert_eq!(handle.fill, HANDLE_FILL);
             assert_eq!(handle.stroke, HANDLE_STROKE);
         }
+        assert_eq!(
+            [
+                rotate.x.to_bits(),
+                rotate.y.to_bits(),
+                rotate.size.to_bits(),
+                rotate.offset_x.to_bits(),
+                rotate.offset_y.to_bits(),
+            ],
+            [
+                15.0_f64.to_bits(),
+                75.0_f64.to_bits(),
+                ROTATION_HANDLE_SIZE_CSS_PIXELS.to_bits(),
+                0.0_f64.to_bits(),
+                (-ROTATION_HANDLE_OFFSET_CSS_PIXELS).to_bits(),
+            ]
+        );
+        assert!(rotate.round);
 
+        let mut invalid = scene;
+        let GraphicsShape::Rectangle(rect) = &mut invalid.shapes[0];
+        rect.width = f64::INFINITY;
+        assert!(matches!(
+            validated_scene(invalid),
+            Err(ViewportError::RenderFailed)
+        ));
+    }
+
+    #[test]
+    fn selection_overlays_stay_valid_at_full_document_limits() {
         let max_element = DocumentElement {
             x: -DOCUMENT_LIMIT,
             y: -DOCUMENT_LIMIT,
@@ -604,14 +727,6 @@ mod tests {
         };
         let max_scene =
             validated_scene(max_canvas.scene_with_selection(None, Some(&max_selected))).unwrap();
-        assert_eq!(max_scene.overlays.len(), 5);
-
-        let mut invalid = scene;
-        let GraphicsShape::Rectangle(rect) = &mut invalid.shapes[0];
-        rect.width = f64::INFINITY;
-        assert!(matches!(
-            validated_scene(invalid),
-            Err(ViewportError::RenderFailed)
-        ));
+        assert_eq!(max_scene.overlays.len(), 7);
     }
 }

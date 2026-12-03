@@ -33,7 +33,7 @@ export function documentPoint(client: Point, bounds: LayerRect, view: View = IDE
 }
 
 /** Generated floats permit null on the wire. Only finite geometry can be drawn or hit. */
-export function hasGeometry(rect: GraphicsRect): rect is LayerRect {
+export function hasGeometry<T extends GraphicsRect>(rect: T): rect is LayerRect & T {
   return [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite);
 }
 
@@ -43,17 +43,54 @@ export function containsPoint(rect: LayerRect, point: Point): boolean {
   return withinWidth && withinHeight;
 }
 
+export type RotatableGraphicsRect = GraphicsRect & { rotation?: number | null };
+
+export function rectCenter(rect: LayerRect): Point {
+  return {
+    x: rect.x + rect.width / 2,
+    y: rect.y + rect.height / 2,
+  };
+}
+
+export function rotateVector(dx: number, dy: number, degrees: number): Point {
+  if (degrees === 0) {
+    return { x: dx, y: dy };
+  }
+  const radians = (degrees * Math.PI) / 180;
+  const sin = Math.sin(radians);
+  const cos = Math.cos(radians);
+  return {
+    x: dx * cos - dy * sin,
+    y: dx * sin + dy * cos,
+  };
+}
+
+export function rotatePoint(point: Point, center: Point, degrees: number): Point {
+  if (degrees === 0) {
+    return point;
+  }
+  const offset = rotateVector(point.x - center.x, point.y - center.y, degrees);
+  return {
+    x: center.x + offset.x,
+    y: center.y + offset.y,
+  };
+}
+
 export function hitsElement(
   client: Point,
   bounds: LayerRect,
-  element: GraphicsRect,
+  element: RotatableGraphicsRect,
   clip: GraphicsRect,
   view: View = IDENTITY_VIEW,
 ): boolean {
   if (!hasGeometry(element) || !hasGeometry(clip) || !containsPoint(clip, client)) {
     return false;
   }
-  return containsPoint(element, documentPoint(client, bounds, view));
+  const docPoint = documentPoint(client, bounds, view);
+  const rotation = element.rotation ?? 0;
+  const hasRotation = Number.isFinite(rotation) && rotation !== 0;
+  const localPoint = hasRotation ? rotatePoint(docPoint, rectCenter(element), -rotation) : docPoint;
+  return containsPoint(element, localPoint);
 }
 
 export function nextSelection(
@@ -61,6 +98,7 @@ export function nextSelection(
   input: SelectionInput,
   element: DocumentElement,
   clip: GraphicsRect,
+  view: View = IDENTITY_VIEW,
 ): string | null {
   const clear = input.kind === 'clear';
   if (clear || !hasGeometry(element)) {
@@ -70,7 +108,7 @@ export function nextSelection(
     if (!hasGeometry(clip) || !containsPoint(clip, input.client)) {
       return current;
     }
-    return containsPoint(element, documentPoint(input.client, input.bounds)) ? element.id : null;
+    return hitsElement(input.client, input.bounds, element, clip, view) ? element.id : null;
   }
   return element.id;
 }

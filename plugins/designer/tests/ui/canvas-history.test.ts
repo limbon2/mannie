@@ -67,16 +67,49 @@ describe('canvas history stack', () => {
   });
 
   it('matches undo and redo keyboard shortcuts across Windows and macOS modifiers', () => {
-    const base = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+    const base = {
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+    };
     expect(historyShortcutOf({ ...base, ctrlKey: true, key: 'z' })).toBe('undo');
     expect(historyShortcutOf({ ...base, ctrlKey: true, key: 'Z' })).toBe('undo');
     expect(historyShortcutOf({ ...base, key: 'z', metaKey: true })).toBe('undo');
-    expect(historyShortcutOf({ ...base, ctrlKey: true, key: 'z', shiftKey: true })).toBe('redo');
-    expect(historyShortcutOf({ ...base, key: 'Z', metaKey: true, shiftKey: true })).toBe('redo');
+    expect(
+      historyShortcutOf({
+        ...base,
+        ctrlKey: true,
+        key: 'z',
+        shiftKey: true,
+      }),
+    ).toBe('redo');
+    expect(
+      historyShortcutOf({
+        ...base,
+        key: 'Z',
+        metaKey: true,
+        shiftKey: true,
+      }),
+    ).toBe('redo');
     expect(historyShortcutOf({ ...base, ctrlKey: true, key: 'y' })).toBe('redo');
     expect(historyShortcutOf({ ...base, key: 'y', metaKey: true })).toBeNull();
-    expect(historyShortcutOf({ ...base, altKey: true, ctrlKey: true, key: 'z' })).toBeNull();
-    expect(historyShortcutOf({ ...base, ctrlKey: true, isComposing: true, key: 'z' })).toBeNull();
+    expect(
+      historyShortcutOf({
+        ...base,
+        altKey: true,
+        ctrlKey: true,
+        key: 'z',
+      }),
+    ).toBeNull();
+    expect(
+      historyShortcutOf({
+        ...base,
+        ctrlKey: true,
+        isComposing: true,
+        key: 'z',
+      }),
+    ).toBeNull();
     expect(historyShortcutOf({ ...base, key: 'z' })).toBeNull();
   });
 });

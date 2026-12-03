@@ -17,9 +17,24 @@ import {
 } from '../../ui/utils/canvas-resize.js';
 import { clientPoint, type View } from '../../ui/utils/canvas-selection.js';
 
-const rect = { height: 160, width: 240, x: 64, y: 64 };
-const bounds = { height: 1600, width: 2000, x: 20, y: 30 };
-const clip = { height: 1600, width: 2000, x: 20, y: 30 };
+const rect = {
+  height: 160,
+  width: 240,
+  x: 64,
+  y: 64,
+};
+const bounds = {
+  height: 1600,
+  width: 2000,
+  x: 20,
+  y: 30,
+};
+const clip = {
+  height: 1600,
+  width: 2000,
+  x: 20,
+  y: 30,
+};
 
 const CORNER_HANDLES: readonly CornerHandle[] = ['nw', 'ne', 'se', 'sw'];
 const EDGE_HANDLES: readonly EdgeHandle[] = ['n', 'e', 's', 'w'];
@@ -72,9 +87,19 @@ describe('resize handle hit testing and cursors', () => {
   });
 
   it('gives handles priority over overlapping elements and ignores hits outside the clip', () => {
-    const selected = { height: 100, width: 120, x: 50, y: 50 };
+    const selected = {
+      height: 100,
+      width: 120,
+      x: 50,
+      y: 50,
+    };
     // A second element stacked above the selected one covers its bottom-right corner handle.
-    const overlapping = { height: 100, width: 100, x: 140, y: 120 };
+    const overlapping = {
+      height: 100,
+      width: 100,
+      x: 140,
+      y: 120,
+    };
     const seClient = clientPoint({ x: selected.x + selected.width, y: selected.y + selected.height }, bounds);
 
     expect(hitCanvasTarget(seClient, bounds, clip, [selected, overlapping], selected)).toEqual({
@@ -95,10 +120,13 @@ describe('resize handle hit testing and cursors', () => {
       kind: 'element',
     });
 
-    const tightClip = { height: 40, width: 40, x: 20, y: 30 };
-    expect(hitCanvasTarget(seClient, bounds, tightClip, [selected, overlapping], selected)).toEqual({
-      kind: 'none',
-    });
+    const tightClip = {
+      height: 40,
+      width: 40,
+      x: 20,
+      y: 30,
+    };
+    expect(hitCanvasTarget(seClient, bounds, tightClip, [selected, overlapping], selected)).toEqual({ kind: 'none' });
   });
 
   it('maps every handle to its directional cursor', () => {
@@ -292,9 +320,19 @@ describe('constrained resize with Shift (Phase 2.7)', () => {
   it('keeps the exact aspect ratio across every handle, including axis crossings and minimum size', () => {
     const startRects = [
       rect,
-      { height: 250, width: 100, x: 40, y: 20 },
+      {
+        height: 250,
+        width: 100,
+        x: 40,
+        y: 20,
+      },
       // 1 / 49 * 49 rounds below 1 in IEEE 754; minimum constrained sizing must stay >= 1.
-      { height: 49, width: 70, x: 10, y: 10 },
+      {
+        height: 49,
+        width: 70,
+        x: 10,
+        y: 10,
+      },
     ];
     const deltas = [
       { dx: 60, dy: 20 },
@@ -328,29 +366,64 @@ describe('constrained resize with Shift (Phase 2.7)', () => {
     const cy = rect.y + rect.height / 2;
 
     const se = resizedRectangle(rect, 'se', 120, 10, { alt: false, shift: true });
-    expect(se).toEqual({ height: 240, width: 360, x: rect.x, y: rect.y });
+    expect(se).toEqual({
+      height: 240,
+      width: 360,
+      x: rect.x,
+      y: rect.y,
+    });
 
     const nw = resizedRectangle(rect, 'nw', -120, -10, { alt: false, shift: true });
-    expect(nw).toEqual({ height: 240, width: 360, x: right - 360, y: bottom - 240 });
+    expect(nw).toEqual({
+      height: 240,
+      width: 360,
+      x: right - 360,
+      y: bottom - 240,
+    });
 
     // Edge handle + Shift pins the opposite edge and scales symmetrically around the perpendicular center.
     const east = resizedRectangle(rect, 'e', 60, 0, { alt: false, shift: true });
-    expect(east).toEqual({ height: 200, width: 300, x: rect.x, y: cy - 100 });
+    expect(east).toEqual({
+      height: 200,
+      width: 300,
+      x: rect.x,
+      y: cy - 100,
+    });
 
     const north = resizedRectangle(rect, 'n', 0, -40, { alt: false, shift: true });
-    expect(north).toEqual({ height: 200, width: 300, x: cx - 150, y: bottom - 200 });
+    expect(north).toEqual({
+      height: 200,
+      width: 300,
+      x: cx - 150,
+      y: bottom - 200,
+    });
 
     // Crossing one axis on a corner handle still preserves ratio and anchor.
     const crossedY = resizedRectangle(rect, 'se', 60, -400, { alt: false, shift: true });
-    expect(crossedY).toEqual({ height: 200, width: 300, x: rect.x, y: rect.y });
+    expect(crossedY).toEqual({
+      height: 200,
+      width: 300,
+      x: rect.x,
+      y: rect.y,
+    });
 
     // Crossing both axes stops at minimum size while preserving ratio (1.5 x 1).
     const crossedBoth = resizedRectangle(rect, 'se', -400, -400, { alt: false, shift: true });
-    expect(crossedBoth).toEqual({ height: 1, width: 1.5, x: rect.x, y: rect.y });
+    expect(crossedBoth).toEqual({
+      height: 1,
+      width: 1.5,
+      x: rect.x,
+      y: rect.y,
+    });
   });
 
   it('preserves aspect ratio when clamped against a document boundary', () => {
-    const nearRight = { height: 100, width: 200, x: DOCUMENT_LIMIT - 250, y: 0 };
+    const nearRight = {
+      height: 100,
+      width: 200,
+      x: DOCUMENT_LIMIT - 250,
+      y: 0,
+    };
     const clamped = resizedRectangle(nearRight, 'se', 5000, 5000, { alt: false, shift: true });
     expectWithinBounds(clamped);
     expect(clamped.x + clamped.width).toBeCloseTo(DOCUMENT_LIMIT, 10);
@@ -397,7 +470,12 @@ describe('centered resize with Alt and Shift+Alt (Phase 2.8)', () => {
   });
 
   it('respects canvas bounds and minimum size while keeping the center fixed', () => {
-    const nearLeft = { height: 100, width: 200, x: -DOCUMENT_LIMIT + 10, y: 0 };
+    const nearLeft = {
+      height: 100,
+      width: 200,
+      x: -DOCUMENT_LIMIT + 10,
+      y: 0,
+    };
     const cx = nearLeft.x + nearLeft.width / 2;
     const cy = nearLeft.y + nearLeft.height / 2;
 
@@ -458,21 +536,36 @@ describe('pointer resize reducer', () => {
     expect(transition.state.kind).toBe('resizing');
     expect(transition.effect).toEqual({
       kind: 'preview',
-      rect: { height: 165, width: 270, x: 64, y: 64 },
+      rect: {
+        height: 165,
+        width: 270,
+        x: 64,
+        y: 64,
+      },
     });
 
     // Pressing Shift mid-drag updates the preview immediately without moving the pointer.
     transition = reduceResize(transition.state, { alt: false, kind: 'modifiers', shift: true });
     expect(transition.effect).toEqual({
       kind: 'preview',
-      rect: { height: 180, width: 270, x: 64, y: 64 },
+      rect: {
+        height: 180,
+        width: 270,
+        x: 64,
+        y: 64,
+      },
     });
 
     // Pressing Alt mid-drag switches immediately to centered + constrained resize.
     transition = reduceResize(transition.state, { alt: true, kind: 'modifiers', shift: true });
     expect(transition.effect).toEqual({
       kind: 'preview',
-      rect: { height: 200, width: 300, x: 34, y: 44 },
+      rect: {
+        height: 200,
+        width: 300,
+        x: 34,
+        y: 44,
+      },
     });
 
     const committed = reduceResize(transition.state, {
@@ -483,7 +576,15 @@ describe('pointer resize reducer', () => {
       shift: true,
     });
     expect(committed).toEqual({
-      effect: { kind: 'commit', rect: { height: 200, width: 300, x: 34, y: 44 } },
+      effect: {
+        kind: 'commit',
+        rect: {
+          height: 200,
+          width: 300,
+          x: 34,
+          y: 44,
+        },
+      },
       state: IDLE_RESIZE,
       suppressClick: true,
     });
@@ -497,6 +598,7 @@ describe('pointer resize reducer', () => {
       pointerId: 7,
       rect,
     });
+
     transition = reduceResize(transition.state, {
       client: { x: 344, y: 144 },
       kind: 'move',

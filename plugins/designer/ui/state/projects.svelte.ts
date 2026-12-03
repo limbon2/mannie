@@ -79,6 +79,7 @@ export class ProjectLibrary {
   #end(): void {
     this.#generation += 1;
     const previous = this.#subscription;
+
     this.#subscription = null;
     if (previous !== null) {
       void unsubscribe(previous);
@@ -92,6 +93,7 @@ export class ProjectLibrary {
     this.#generation += 1;
     const generation = this.#generation;
     const previous = this.#subscription;
+
     this.#subscription = null;
     if (previous !== null) {
       void unsubscribe(previous);

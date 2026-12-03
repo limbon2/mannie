@@ -7,7 +7,8 @@ export type HistoryDirection = 'redo' | 'undo';
 
 export type CanvasHistoryEntry =
   | { after: LayerRect; before: LayerRect; elementId: string; kind: 'geometry' }
-  | { after: number; before: number; elementId: string; kind: 'hue' };
+  | { after: number; before: number; elementId: string; kind: 'hue' }
+  | { after: number; before: number; elementId: string; kind: 'rotation' };
 
 export interface HistoryStack<T> {
   readonly future: readonly T[];

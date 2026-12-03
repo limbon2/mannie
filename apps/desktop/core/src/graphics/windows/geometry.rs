@@ -1,9 +1,10 @@
 //! Device-pixel placement and the offset of the native crop within a frame.
 
 use mannie_plugin_sdk::services::graphics::{
-    GraphicsHandle, GraphicsPlacement, GraphicsRect, GraphicsRectangle, GraphicsTransform,
+    GraphicsHandle, GraphicsLine, GraphicsPlacement, GraphicsRect, GraphicsRectangle,
+    GraphicsTransform,
 };
-use skia_safe::Rect;
+use skia_safe::{Point, Rect};
 use windows::Win32::Foundation::RECT;
 
 #[derive(Debug)]
@@ -67,8 +68,10 @@ impl DrawingArea {
     )]
     pub(super) fn handle(&self, handle: GraphicsHandle, view: GraphicsTransform) -> Rect {
         let scale = view.zoom * self.scale;
-        let center_x = self.origin_x + (handle.x - view.origin_x) * scale;
-        let center_y = self.origin_y + (handle.y - view.origin_y) * scale;
+        let center_x =
+            self.origin_x + (handle.x - view.origin_x) * scale + handle.offset_x * self.scale;
+        let center_y =
+            self.origin_y + (handle.y - view.origin_y) * scale + handle.offset_y * self.scale;
         let half = (handle.size * self.scale) / 2.0;
         Rect::new(
             (center_x - half) as f32,
@@ -76,6 +79,27 @@ impl DrawingArea {
             (center_x + half) as f32,
             (center_y + half) as f32,
         )
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "bounded physical coordinates fit Skia's f32 canvas"
+    )]
+    pub(super) fn line(&self, line: GraphicsLine, view: GraphicsTransform) -> (Point, Point) {
+        let scale = view.zoom * self.scale;
+        let start = Point::new(
+            (self.origin_x + (line.x1 - view.origin_x) * scale + line.offset_x1 * self.scale)
+                as f32,
+            (self.origin_y + (line.y1 - view.origin_y) * scale + line.offset_y1 * self.scale)
+                as f32,
+        );
+        let end = Point::new(
+            (self.origin_x + (line.x2 - view.origin_x) * scale + line.offset_x2 * self.scale)
+                as f32,
+            (self.origin_y + (line.y2 - view.origin_y) * scale + line.offset_y2 * self.scale)
+                as f32,
+        );
+        (start, end)
     }
 }
 

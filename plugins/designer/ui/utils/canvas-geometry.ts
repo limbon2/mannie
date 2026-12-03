@@ -35,7 +35,12 @@ export function geometryOf(rectangle: GraphicsRect): LayerRect | null {
     return null;
   }
   const { height, width, x, y } = rectangle;
-  return { height, width, x, y };
+  return {
+    height,
+    width,
+    x,
+    y,
+  };
 }
 
 export function sameGeometry(left: LayerRect, right: LayerRect): boolean {

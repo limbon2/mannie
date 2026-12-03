@@ -44,6 +44,7 @@ export class ProjectActions {
     request.saving = true;
     request.failure = null;
     const outcome = await call(() => commands.createProject({ name: request.name }));
+
     request.saving = false;
     if (!outcome.ok) {
       request.failure = outcome.failure;

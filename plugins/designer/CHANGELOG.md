@@ -14,3 +14,4 @@ Each change to the plugin adds one line under Unreleased, below its kind of chan
 - Moves the selected rectangle by dragging on the canvas with pointer capture or nudging with arrow keys, clamping to document bounds and writing once per gesture.
 - Draws corner handles on the selected rectangle and resizes from corners or edges, with Shift to preserve aspect ratio and Alt to resize from the center.
 - Adds per-project session undo and redo for completed geometry and fill edits with toolbar buttons and Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y shortcuts.
+- Rotates the selected rectangle about its center with a native rotation handle and an Angle field, snaps to 15-degree increments with Shift, follows the rotated shape in hit testing and persists the angle across restarts.

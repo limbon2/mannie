@@ -10,7 +10,12 @@ import {
   reduceNudge,
 } from '../../ui/utils/canvas-move.js';
 
-const rect = { height: 160, width: 240, x: 64, y: 64 };
+const rect = {
+  height: 160,
+  width: 240,
+  x: 64,
+  y: 64,
+};
 
 describe('pointer drag move reducer', () => {
   it('ignores movement of 2 CSS pixels in any direction and writes nothing on release', () => {
@@ -128,7 +133,16 @@ describe('pointer drag move reducer', () => {
     expect(further.effect).toEqual({ kind: 'none' });
 
     // Fractional dimensions near the upper bound never push the far corner past DOCUMENT_LIMIT.
-    const fractional = movedRectangle({ height: 100.3, width: 100.3, x: 32_600, y: 32_600 }, 500, 500);
+    const fractional = movedRectangle(
+      {
+        height: 100.3,
+        width: 100.3,
+        x: 32_600,
+        y: 32_600,
+      },
+      500,
+      500,
+    );
     expect(fractional.x + fractional.width).toBeLessThanOrEqual(DOCUMENT_LIMIT);
     expect(fractional.y + fractional.height).toBeLessThanOrEqual(DOCUMENT_LIMIT);
   });
@@ -140,6 +154,7 @@ describe('pointer drag move reducer', () => {
       pointerId: 2,
       rect,
     });
+
     transition = reduceDrag(transition.state, {
       client: { x: 140, y: 120 },
       kind: 'move',
@@ -176,6 +191,7 @@ describe('pointer drag move reducer', () => {
       pointerId: 1,
       rect: atRightEdge,
     });
+
     transition = reduceDrag(transition.state, {
       client: { x: 90, y: 50 },
       kind: 'move',
@@ -258,6 +274,7 @@ describe('keyboard nudge reducer', () => {
       rect,
       shift: false,
     });
+
     roundTrip = reduceNudge(roundTrip.state, {
       direction: 'down',
       kind: 'step',

@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import { formatGeometryValue, geometryInput } from '../../ui/utils/canvas-geometry.js';
 
-const rect = { x: 64, y: 64, width: 240, height: 160 };
+const rect = {
+  x: 64,
+  y: 64,
+  width: 240,
+  height: 160,
+};
 
 describe('rectangle geometry field values', () => {
   it('reads signed decimal values and round-trips all digits of the formatted field', () => {
