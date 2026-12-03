@@ -2518,6 +2518,37 @@ describe('Designer native viewport', () => {
     const undoneRows = storedElements(MULTI_PROJECT);
     expect(undoneRows.find((row) => row.id === baseId)?.x).toBe(baseX);
     expect(undoneRows.find((row) => row.id === topDupId)?.x).toBe(baseX + 24);
+
+    // Row 25 (Resize a selection): drag aggregate SE handle by (+66, +46) (1.25x on 264x184) and undo in one step.
+    const aggSe = await multiCanvasPoint(baseX + 264, baseY + 184);
+    const aggSeAfter = await multiCanvasPoint(baseX + 330, baseY + 230);
+    try {
+      await browser.performActions([
+        {
+          actions: [
+            { duration: 0, type: 'pointerMove', x: aggSe.x, y: aggSe.y },
+            { button: 0, type: 'pointerDown' },
+            { duration: 0, type: 'pointerMove', x: aggSeAfter.x, y: aggSeAfter.y },
+            { button: 0, type: 'pointerUp' },
+          ],
+          id: 'designer-multi-resize',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 3);
+    const resizedRows = storedElements(MULTI_PROJECT);
+    expect(resizedRows.find((row) => row.id === baseId)?.width).toBeCloseTo(300, 1);
+    expect(resizedRows.find((row) => row.id === topDupId)?.width).toBeCloseTo(300, 1);
+
+    await undoButton.click();
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 4);
+    const restoredResizeRows = storedElements(MULTI_PROJECT);
+    expect(restoredResizeRows.find((row) => row.id === baseId)?.width).toBeCloseTo(240, 1);
+    expect(restoredResizeRows.find((row) => row.id === topDupId)?.width).toBeCloseTo(240, 1);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

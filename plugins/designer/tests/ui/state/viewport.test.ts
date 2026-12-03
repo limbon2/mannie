@@ -2162,8 +2162,8 @@ describe('adding multiple rectangles', () => {
     await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle', 'created-1', 'created-2']));
     expect(session.canEditField('x')).toBe(true);
     expect(session.canEditField('y')).toBe(true);
-    expect(session.canEditField('width')).toBe(false);
-    expect(session.canEditField('height')).toBe(false);
+    expect(session.canEditField('width')).toBe(true);
+    expect(session.canEditField('height')).toBe(true);
     expect(session.geometryText('x')).toBe('64');
     expect(session.geometryText('y')).toBe('64');
 
@@ -2224,5 +2224,76 @@ describe('adding multiple rectangles', () => {
     expect(session.dragActive).toBe(false);
     expect(session.dragging).toBe(false);
     expect(core.commitViewportTransforms).toHaveBeenCalledTimes(commitsBeforeLeaseLoss);
+  });
+
+  it('resizes a multi-selection from aggregate handles and Width/Height fields identically with single-step undo', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 600, width: 800, x: 0, y: 0 };
+    const widePlacement = { bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true };
+    session.place(widePlacement);
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenLastCalledWith(expect.objectContaining({ placement: widePlacement })),
+    );
+
+    // Create a second rectangle and position two elements cleanly:
+    // rectangle: (100, 100, 100x50), created-1: (200, 150, 100x100) -> aggregate (100, 100, 200x150).
+    session.changeGeometry('x', '100');
+    session.commitGeometry('x');
+    session.changeGeometry('y', '100');
+    session.commitGeometry('y');
+    session.changeGeometry('width', '100');
+    session.commitGeometry('width');
+    session.changeGeometry('height', '50');
+    session.commitGeometry('height');
+    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.height).toBe(50));
+
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    session.changeGeometry('x', '200');
+    session.commitGeometry('x');
+    session.changeGeometry('y', '150');
+    session.commitGeometry('y');
+    session.changeGeometry('width', '100');
+    session.commitGeometry('width');
+    session.changeGeometry('height', '100');
+    session.commitGeometry('height');
+    await vi.waitFor(() => expect(session.confirmed?.elements[1]?.height).toBe(100));
+
+    session.selectById('rectangle');
+    session.selectById('created-1', { toggle: true });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle', 'created-1']));
+    expect(session.aggregateSelectionBounds).toEqual({ height: 150, width: 200, x: 100, y: 100 });
+
+    // Hovering aggregate SE corner (300, 250) shows nwse-resize cursor.
+    session.hoverCanvas(wideRect, { x: 300, y: 250 });
+    expect(session.cursor).toBe('nwse-resize');
+
+    // Dragging aggregate East edge (+100 -> width 300) scales both elements horizontally by 1.5x.
+    const revBeforeResize = session.confirmed?.revision ?? 0;
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 300, y: 175 }, pointerId: 1 })).toBe(true);
+    session.moveDrag(1, { x: 400, y: 175 });
+    expect(session.resizing).toBe(true);
+    expect(session.geometryText('width')).toBe('300');
+    session.endDrag(1, { x: 400, y: 175 });
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeResize + 1));
+    const afterHandle = session.confirmed?.elements.map((el) => [el.x, el.width]);
+    expect(afterHandle).toEqual([
+      [100, 150],
+      [250, 150],
+    ]);
+
+    // One undo restores both members atomically.
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeResize + 2));
+    expect(session.confirmed?.elements.map((el) => [el.x, el.width])).toEqual([
+      [100, 100],
+      [200, 100],
+    ]);
+
+    // Typing Width = 300 in the aggregate field produces the exact same member transforms.
+    session.changeGeometry('width', '300');
+    session.commitGeometry('width');
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeResize + 3));
+    expect(session.confirmed?.elements.map((el) => [el.x, el.width])).toEqual(afterHandle);
   });
 });

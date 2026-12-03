@@ -3,6 +3,8 @@ import type { LayerRect } from '@mannie/plugin-sdk/surface';
 import type { GraphicsRect } from '../generated/bindings.js';
 
 import { DOCUMENT_LIMIT, sameGeometry } from './canvas-geometry.js';
+import type { SnapshotTransform } from './canvas-history.js';
+import { sameTransforms } from './canvas-move.js';
 import {
   clientPoint,
   containsPoint,
@@ -650,4 +652,341 @@ export function reduceResize(state: ResizeState, event: ResizeEvent): ResizeTran
     return { effect: { kind: 'restore' }, state: IDLE_RESIZE, suppressClick: true };
   }
   return { effect: { kind: 'commit', rect: final }, state: IDLE_RESIZE, suppressClick: true };
+}
+
+export interface GroupResizeIdle {
+  kind: 'idle';
+}
+
+export interface GroupResizePending {
+  handle: ResizeHandle;
+  kind: 'pending';
+  modifiers: ResizeModifiers;
+  pointerId: number;
+  startBounds: LayerRect;
+  startClient: Point;
+  startItems: readonly SnapshotTransform[];
+  view: View;
+}
+
+export interface GroupResizeActive {
+  current: readonly SnapshotTransform[];
+  handle: ResizeHandle;
+  kind: 'resizing';
+  lastClient: Point;
+  modifiers: ResizeModifiers;
+  pointerId: number;
+  startBounds: LayerRect;
+  startClient: Point;
+  startItems: readonly SnapshotTransform[];
+  view: View;
+}
+
+export type GroupResizeState = GroupResizeActive | GroupResizeIdle | GroupResizePending;
+
+export type GroupResizeEvent =
+  | { alt: boolean; kind: 'modifiers'; shift: boolean }
+  | {
+      alt?: boolean;
+      bounds: LayerRect;
+      client: Point;
+      handle: ResizeHandle;
+      items: readonly SnapshotTransform[];
+      kind: 'down';
+      pointerId: number;
+      shift?: boolean;
+      view?: View;
+    }
+  | { alt?: boolean; client: Point; kind: 'move'; pointerId: number; shift?: boolean }
+  | { alt?: boolean; client: Point; kind: 'up'; pointerId: number; shift?: boolean }
+  | { kind: 'cancel'; pointerId?: number };
+
+export type GroupResizeEffect =
+  | { kind: 'commit'; transforms: readonly SnapshotTransform[] }
+  | { kind: 'none' }
+  | { kind: 'preview'; transforms: readonly SnapshotTransform[] }
+  | { kind: 'restore' };
+
+export interface GroupResizeTransition {
+  effect: GroupResizeEffect;
+  state: GroupResizeState;
+  suppressClick: boolean;
+}
+
+export const IDLE_GROUP_RESIZE: GroupResizeIdle = { kind: 'idle' };
+
+function clampMemberTransform(item: SnapshotTransform): SnapshotTransform {
+  const width = clamp(item.width, MIN_ELEMENT_SIZE, DOCUMENT_LIMIT * 2);
+  const height = clamp(item.height, MIN_ELEMENT_SIZE, DOCUMENT_LIMIT * 2);
+  let x = clamp(item.x, -DOCUMENT_LIMIT, DOCUMENT_LIMIT - width);
+  let y = clamp(item.y, -DOCUMENT_LIMIT, DOCUMENT_LIMIT - height);
+  const eps = Number.EPSILON * DOCUMENT_LIMIT;
+  if (x + width > DOCUMENT_LIMIT) {
+    x -= eps;
+  }
+  if (y + height > DOCUMENT_LIMIT) {
+    y -= eps;
+  }
+  return {
+    elementId: item.elementId,
+    height,
+    rotation: item.rotation,
+    width,
+    x: normalizeZero(x),
+    y: normalizeZero(y),
+  };
+}
+
+function minimumGroupScales(
+  items: readonly SnapshotTransform[],
+  sx: number,
+  sy: number,
+  sign: Point,
+  keepAspect: boolean,
+): Point {
+  let nextSx = sx;
+  let nextSy = sy;
+  for (const item of items) {
+    const rad = (item.rotation * Math.PI) / 180;
+    const cos = Math.abs(Math.cos(rad));
+    const sin = Math.abs(Math.sin(rad));
+    const factorW = Math.hypot(cos * nextSx, sin * nextSy);
+    const factorH = Math.hypot(sin * nextSx, cos * nextSy);
+    const scaledW = item.width * factorW;
+    const scaledH = item.height * factorH;
+    const needsW = scaledW < MIN_ELEMENT_SIZE;
+    const needsH = scaledH < MIN_ELEMENT_SIZE;
+    if (!needsW && !needsH) {
+      continue;
+    }
+    const growX = sign.x !== 0 || keepAspect;
+    const growY = sign.y !== 0 || keepAspect;
+    const hasCos = cos > 0;
+    const hasSin = sin > 0;
+    if (growX && growY) {
+      const ratioW = needsW ? MIN_ELEMENT_SIZE / Math.max(scaledW, Number.EPSILON) : 1;
+      const ratioH = needsH ? MIN_ELEMENT_SIZE / Math.max(scaledH, Number.EPSILON) : 1;
+      const boost = Math.max(ratioW, ratioH);
+      nextSx *= boost;
+      nextSy *= boost;
+    } else if (growX) {
+      let minX = nextSx;
+      if (needsW && hasCos) {
+        const req = MIN_ELEMENT_SIZE / item.width;
+        const inner = Math.max(0, req * req - sin * sin * nextSy * nextSy);
+        minX = Math.max(minX, Math.sqrt(inner) / cos);
+      }
+      if (needsH && hasSin) {
+        const req = MIN_ELEMENT_SIZE / item.height;
+        const inner = Math.max(0, req * req - cos * cos * nextSy * nextSy);
+        minX = Math.max(minX, Math.sqrt(inner) / sin);
+      }
+      nextSx = minX;
+    } else if (growY) {
+      let minY = nextSy;
+      if (needsW && hasSin) {
+        const req = MIN_ELEMENT_SIZE / item.width;
+        const inner = Math.max(0, req * req - cos * cos * nextSx * nextSx);
+        minY = Math.max(minY, Math.sqrt(inner) / sin);
+      }
+      if (needsH && hasCos) {
+        const req = MIN_ELEMENT_SIZE / item.height;
+        const inner = Math.max(0, req * req - sin * sin * nextSx * nextSx);
+        minY = Math.max(minY, Math.sqrt(inner) / cos);
+      }
+      nextSy = minY;
+    }
+  }
+  return { x: nextSx, y: nextSy };
+}
+
+/** Scales every member of a multi-selection about the opposite aggregate handle (or center with Alt). */
+export function resizedSelection(
+  items: readonly SnapshotTransform[],
+  startBounds: LayerRect,
+  handle: ResizeHandle,
+  dx: number,
+  dy: number,
+  modifiers: ResizeModifiers = NO_MODIFIERS,
+): SnapshotTransform[] {
+  const empty = items.length === 0;
+  const invalidStart = startBounds.width <= 0 || startBounds.height <= 0;
+  const invalidDelta = !Number.isFinite(dx) || !Number.isFinite(dy);
+  if (empty || invalidStart || invalidDelta) {
+    return [...items];
+  }
+
+  const rawTarget = resizedRectangle(startBounds, handle, dx, dy, modifiers, 0);
+  const sign = HANDLE_SIGNS[handle];
+  const rawSx = rawTarget.width / startBounds.width;
+  const rawSy = rawTarget.height / startBounds.height;
+  const clamped = minimumGroupScales(items, rawSx, rawSy, sign, modifiers.shift);
+  const sx = clamped.x;
+  const sy = clamped.y;
+
+  const targetWidth = startBounds.width * sx;
+  const targetHeight = startBounds.height * sy;
+  let targetX = startBounds.x;
+  let targetY = startBounds.y;
+  if (modifiers.alt) {
+    targetX = startBounds.x + (startBounds.width - targetWidth) / 2;
+    targetY = startBounds.y + (startBounds.height - targetHeight) / 2;
+  } else {
+    if (sign.x < 0) {
+      targetX = startBounds.x + startBounds.width - targetWidth;
+    }
+    if (sign.y < 0) {
+      targetY = startBounds.y + startBounds.height - targetHeight;
+    }
+  }
+
+  return items.map((item) => {
+    const center = rectCenter(item);
+    const nextCenterX = targetX + (center.x - startBounds.x) * sx;
+    const nextCenterY = targetY + (center.y - startBounds.y) * sy;
+    const rad = (item.rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const nextWidth = item.width * Math.hypot(cos * sx, sin * sy);
+    const nextHeight = item.height * Math.hypot(-sin * sx, cos * sy);
+    return clampMemberTransform({
+      elementId: item.elementId,
+      height: nextHeight,
+      rotation: item.rotation,
+      width: nextWidth,
+      x: nextCenterX - nextWidth / 2,
+      y: nextCenterY - nextHeight / 2,
+    });
+  });
+}
+
+function groupResizeTarget(
+  state: GroupResizeActive | GroupResizePending,
+  client: Point,
+  modifiers: ResizeModifiers,
+): SnapshotTransform[] {
+  const dxDoc = (client.x - state.startClient.x) / state.view.zoom;
+  const dyDoc = (client.y - state.startClient.y) / state.view.zoom;
+  return resizedSelection(state.startItems, state.startBounds, state.handle, dxDoc, dyDoc, modifiers);
+}
+
+/** Pure pointer-resize reducer for multi-element aggregate handles. */
+export function reduceGroupResize(state: GroupResizeState, event: GroupResizeEvent): GroupResizeTransition {
+  const unchanged: GroupResizeTransition = { effect: { kind: 'none' }, state, suppressClick: false };
+
+  if (event.kind === 'down') {
+    const busy = state.kind !== 'idle';
+    const empty = event.items.length === 0;
+    if (busy || empty) {
+      return unchanged;
+    }
+    const nextState: GroupResizePending = {
+      handle: event.handle,
+      kind: 'pending',
+      modifiers: { alt: Boolean(event.alt), shift: Boolean(event.shift) },
+      pointerId: event.pointerId,
+      startBounds: event.bounds,
+      startClient: event.client,
+      startItems: event.items,
+      view: event.view ?? IDENTITY_VIEW,
+    };
+    return { effect: { kind: 'none' }, state: nextState, suppressClick: false };
+  }
+
+  if (event.kind === 'cancel') {
+    if (state.kind === 'idle') {
+      return unchanged;
+    }
+    const wrongPointer = event.pointerId !== undefined && state.pointerId !== event.pointerId;
+    if (wrongPointer) {
+      return unchanged;
+    }
+    if (state.kind === 'pending') {
+      return { effect: { kind: 'none' }, state: IDLE_GROUP_RESIZE, suppressClick: true };
+    }
+    return { effect: { kind: 'restore' }, state: IDLE_GROUP_RESIZE, suppressClick: true };
+  }
+
+  if (event.kind === 'modifiers') {
+    if (state.kind === 'idle') {
+      return unchanged;
+    }
+    const nextModifiers: ResizeModifiers = { alt: event.alt, shift: event.shift };
+    const sameModifiers = nextModifiers.alt === state.modifiers.alt && nextModifiers.shift === state.modifiers.shift;
+    if (sameModifiers) {
+      return unchanged;
+    }
+    if (state.kind === 'pending') {
+      return { effect: { kind: 'none' }, state: { ...state, modifiers: nextModifiers }, suppressClick: false };
+    }
+    const next = groupResizeTarget(state, state.lastClient, nextModifiers);
+    const nextState: GroupResizeActive = { ...state, current: next, modifiers: nextModifiers };
+    const effect: GroupResizeEffect = sameTransforms(next, state.current)
+      ? { kind: 'none' }
+      : { kind: 'preview', transforms: next };
+    return { effect, state: nextState, suppressClick: false };
+  }
+
+  const inactive = state.kind === 'idle' || state.pointerId !== event.pointerId;
+  if (inactive) {
+    return unchanged;
+  }
+
+  const modifiers: ResizeModifiers = {
+    alt: event.alt ?? state.modifiers.alt,
+    shift: event.shift ?? state.modifiers.shift,
+  };
+
+  if (event.kind === 'move') {
+    if (state.kind === 'pending') {
+      const distance = Math.hypot(event.client.x - state.startClient.x, event.client.y - state.startClient.y);
+      if (distance < RESIZE_THRESHOLD_PX) {
+        const sameModifiers = modifiers.alt === state.modifiers.alt && modifiers.shift === state.modifiers.shift;
+        if (sameModifiers) {
+          return unchanged;
+        }
+        return { effect: { kind: 'none' }, state: { ...state, modifiers }, suppressClick: false };
+      }
+
+      const next = groupResizeTarget(state, event.client, modifiers);
+      const nextState: GroupResizeActive = {
+        current: next,
+        handle: state.handle,
+        kind: 'resizing',
+        lastClient: event.client,
+        modifiers,
+        pointerId: state.pointerId,
+        startBounds: state.startBounds,
+        startClient: state.startClient,
+        startItems: state.startItems,
+        view: state.view,
+      };
+      const effect: GroupResizeEffect = sameTransforms(next, state.startItems)
+        ? { kind: 'none' }
+        : { kind: 'preview', transforms: next };
+      return { effect, state: nextState, suppressClick: false };
+    }
+
+    const next = groupResizeTarget(state, event.client, modifiers);
+    const nextState: GroupResizeActive = {
+      ...state,
+      current: next,
+      lastClient: event.client,
+      modifiers,
+    };
+    if (sameTransforms(next, state.current)) {
+      return { effect: { kind: 'none' }, state: nextState, suppressClick: false };
+    }
+    return { effect: { kind: 'preview', transforms: next }, state: nextState, suppressClick: false };
+  }
+
+  if (state.kind === 'pending') {
+    return { effect: { kind: 'none' }, state: IDLE_GROUP_RESIZE, suppressClick: true };
+  }
+
+  const final = groupResizeTarget(state, event.client, modifiers);
+  if (sameTransforms(final, state.startItems)) {
+    return { effect: { kind: 'restore' }, state: IDLE_GROUP_RESIZE, suppressClick: true };
+  }
+  return { effect: { kind: 'commit', transforms: final }, state: IDLE_GROUP_RESIZE, suppressClick: true };
 }

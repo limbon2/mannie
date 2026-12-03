@@ -185,10 +185,11 @@ fn push_multi_selection_overlays(
     targets: &[(RectangleGeometry, f64)],
     reserved_after: usize,
 ) {
-    // Reserve one overlay slot for the enclosing aggregate bounding box plus any trailing overlays.
+    // Reserve five overlay slots for the aggregate outline and its four corner handles,
+    // plus any trailing overlays such as a marquee.
     let reserved = overlays
         .len()
-        .saturating_add(1)
+        .saturating_add(5)
         .saturating_add(reserved_after);
     let member_limit = MAX_OVERLAYS.saturating_sub(reserved);
     for (geometry, rotation) in targets.iter().take(member_limit) {
@@ -204,11 +205,32 @@ fn push_multi_selection_overlays(
     }
 
     if let Some(bounds) = aggregate_bounds(targets)
-        && overlays.len().saturating_add(reserved_after) < MAX_OVERLAYS
+        && overlays
+            .len()
+            .saturating_add(5)
+            .saturating_add(reserved_after)
+            <= MAX_OVERLAYS
     {
         let aggregate =
             GraphicsRectangle::new(bounds.x, bounds.y, bounds.width, bounds.height, OUTLINE);
         overlays.push(GraphicsOverlay::RectangleOutline(aggregate));
+
+        let right = bounds.x + bounds.width;
+        let bottom = bounds.y + bounds.height;
+        for (x, y) in [
+            (bounds.x, bounds.y),
+            (right, bounds.y),
+            (right, bottom),
+            (bounds.x, bottom),
+        ] {
+            overlays.push(GraphicsOverlay::Handle(GraphicsHandle::new(
+                x,
+                y,
+                HANDLE_SIZE_CSS_PIXELS,
+                HANDLE_FILL,
+                HANDLE_STROKE,
+            )));
+        }
     }
 }
 
@@ -1695,10 +1717,14 @@ mod tests {
             GraphicsOverlay::RectangleOutline(first_outline),
             GraphicsOverlay::RectangleOutline(second_outline),
             GraphicsOverlay::RectangleOutline(aggregate),
+            GraphicsOverlay::Handle(nw),
+            GraphicsOverlay::Handle(ne),
+            GraphicsOverlay::Handle(se),
+            GraphicsOverlay::Handle(sw),
         ] = scene.overlays.as_slice()
         else {
             panic!(
-                "expected two member outlines and one aggregate bounds box, got {:?}",
+                "expected two member outlines, aggregate box and four corner handles, got {:?}",
                 scene.overlays
             );
         };
@@ -1717,6 +1743,10 @@ mod tests {
         assert!((aggregate.width - 210.0).abs() < 1e-6);
         assert!((aggregate.height - 150.0).abs() < 1e-6);
         assert_eq!(aggregate.rotation.to_bits(), 0.0_f64.to_bits());
+        assert!((nw.x - 10.0).abs() < 1e-6 && (nw.y - 20.0).abs() < 1e-6);
+        assert!((ne.x - 220.0).abs() < 1e-6 && (ne.y - 20.0).abs() < 1e-6);
+        assert!((se.x - 220.0).abs() < 1e-6 && (se.y - 170.0).abs() < 1e-6);
+        assert!((sw.x - 10.0).abs() < 1e-6 && (sw.y - 170.0).abs() < 1e-6);
     }
 
     #[test]
@@ -1761,6 +1791,6 @@ mod tests {
         assert_eq!(marquee.fill, MARQUEE_FILL);
         assert_eq!(marquee.fill_alpha, MARQUEE_FILL_ALPHA);
         assert_eq!(marquee.stroke, MARQUEE_STROKE);
-        assert_eq!(scene.overlays.len(), 4);
+        assert_eq!(scene.overlays.len(), 8);
     }
 }

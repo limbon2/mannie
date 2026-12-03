@@ -9,10 +9,13 @@ import {
   handleCursor,
   hitCanvasTarget,
   hitResizeHandle,
+  IDLE_GROUP_RESIZE,
   IDLE_RESIZE,
   MIN_ELEMENT_SIZE,
+  reduceGroupResize,
   reduceResize,
   resizedRectangle,
+  resizedSelection,
   type ResizeHandle,
 } from '../../ui/utils/canvas-resize.js';
 import { clientPoint, type View } from '../../ui/utils/canvas-selection.js';
@@ -618,5 +621,96 @@ describe('pointer resize reducer', () => {
       pointerId: 7,
     });
     expect(returned).toEqual({ effect: { kind: 'restore' }, state: IDLE_RESIZE, suppressClick: true });
+  });
+});
+
+describe('multi-selection aggregate resize (Row 25)', () => {
+  const members = [
+    { elementId: 'a', height: 50, rotation: 0, width: 100, x: 100, y: 100 },
+    { elementId: 'b', height: 100, rotation: 0, width: 100, x: 200, y: 150 },
+  ] as const;
+  // Aggregate box is x: 100, y: 100, width: 200, height: 150.
+  const agg = { height: 150, width: 200, x: 100, y: 100 };
+
+  it('scales every member about the opposite handle for corners, edges, Shift and Alt, and holds minimum size', () => {
+    // Doubling from SE keeps (100, 100) fixed and scales both members by 2x.
+    const doubledSe = resizedSelection(members, agg, 'se', 200, 150);
+    expect(doubledSe).toEqual([
+      { elementId: 'a', height: 100, rotation: 0, width: 200, x: 100, y: 100 },
+      { elementId: 'b', height: 200, rotation: 0, width: 200, x: 300, y: 200 },
+    ]);
+
+    // Scaling from NW keeps bottom-right (300, 250) fixed.
+    const shrunkNw = resizedSelection(members, agg, 'nw', 100, 75);
+    expect(shrunkNw).toEqual([
+      { elementId: 'a', height: 25, rotation: 0, width: 50, x: 200, y: 175 },
+      { elementId: 'b', height: 50, rotation: 0, width: 50, x: 250, y: 200 },
+    ]);
+
+    // Shrinking past the opposite edge holds every member at >= MIN_ELEMENT_SIZE.
+    const tiny = resizedSelection(members, agg, 'se', -1000, -1000);
+    for (const item of tiny) {
+      expect(item.width).toBeGreaterThanOrEqual(MIN_ELEMENT_SIZE);
+      expect(item.height).toBeGreaterThanOrEqual(MIN_ELEMENT_SIZE);
+    }
+
+    // Alt scales symmetrically around aggregate center (200, 175).
+    const centered = resizedSelection(members, agg, 'e', 50, 0, { alt: true, shift: false });
+    expect(centered[0]?.width).toBeCloseTo(150, 6);
+    expect(centered[0]?.x).toBeCloseTo(50, 6);
+    expect(centered[1]?.x).toBeCloseTo(200, 6);
+    expect(centered[1]?.width).toBeCloseTo(150, 6);
+
+    // Every corner and edge handle scales members legally within bounds.
+    for (const handle of ALL_HANDLES) {
+      const scaled = resizedSelection(members, agg, handle, 20, -15, { alt: false, shift: true });
+      for (const item of scaled) {
+        expectWithinBounds(item);
+      }
+    }
+  });
+
+  it('reduces pointer drags across threshold, live modifier toggles, cancel and commit', () => {
+    const down = reduceGroupResize(IDLE_GROUP_RESIZE, {
+      bounds: agg,
+      client: { x: 300, y: 250 },
+      handle: 'se',
+      items: members,
+      kind: 'down',
+      pointerId: 4,
+    });
+    expect(down.state.kind).toBe('pending');
+
+    const moved = reduceGroupResize(down.state, {
+      client: { x: 500, y: 300 },
+      kind: 'move',
+      pointerId: 4,
+    });
+    expect(moved.state.kind).toBe('resizing');
+    expect(moved.effect.kind).toBe('preview');
+
+    // Enabling Shift live locks aspect ratio (2x width -> 2x height).
+    const shifted = reduceGroupResize(moved.state, { alt: false, kind: 'modifiers', shift: true });
+    expect(shifted.effect).toEqual({
+      kind: 'preview',
+      transforms: resizedSelection(members, agg, 'se', 200, 50, { alt: false, shift: true }),
+    });
+
+    const cancelled = reduceGroupResize(shifted.state, { kind: 'cancel' });
+    expect(cancelled).toEqual({ effect: { kind: 'restore' }, state: IDLE_GROUP_RESIZE, suppressClick: true });
+
+    const committed = reduceGroupResize(shifted.state, {
+      alt: false,
+      client: { x: 500, y: 400 },
+      kind: 'up',
+      pointerId: 4,
+      shift: false,
+    });
+    expect(committed.state).toEqual(IDLE_GROUP_RESIZE);
+    expect(committed.suppressClick).toBe(true);
+    expect(committed.effect).toEqual({
+      kind: 'commit',
+      transforms: resizedSelection(members, agg, 'se', 200, 150),
+    });
   });
 });

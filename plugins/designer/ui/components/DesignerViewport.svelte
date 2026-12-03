@@ -315,7 +315,8 @@
       viewport.moveDrag(event.pointerId, client, { alt: event.altKey, shift: event.shiftKey });
       return;
     }
-    if (!viewport.canEditGeometry) {
+    const canHover = viewport.canEditGeometry || viewport.canEditMultiSelection;
+    if (!canHover) {
       viewport.leaveCanvas();
       return;
     }

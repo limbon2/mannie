@@ -70,11 +70,17 @@ import {
   sameTransforms,
 } from '../utils/canvas-move.js';
 import {
+  type GroupResizeState,
+  type GroupResizeTransition,
   handleCursor,
   hitResizeHandle,
+  IDLE_GROUP_RESIZE,
   IDLE_RESIZE,
+  NO_MODIFIERS,
+  reduceGroupResize,
   reduceResize,
   type ResizeCursor,
+  resizedSelection,
   type ResizeHandle,
   type ResizeModifiers,
   type ResizeState,
@@ -365,6 +371,7 @@ export class ProjectViewport {
   #draw: DrawState = IDLE_DRAW;
   #marquee: MarqueeState = IDLE_MARQUEE;
   #resize: ResizeState = IDLE_RESIZE;
+  #groupResize: GroupResizeState = IDLE_GROUP_RESIZE;
   #rotate: RotateState = IDLE_ROTATE;
   #pan: PanState = IDLE_PAN;
   #nudge: NudgeState = IDLE_NUDGE;
@@ -623,12 +630,8 @@ export class ProjectViewport {
     return this.canSelect && multiple && synced;
   }
 
-  canEditField(field: GeometryField): boolean {
-    if (this.canEditGeometry) {
-      return true;
-    }
-    const positionField = field === 'x' || field === 'y';
-    return this.canEditMultiSelection && positionField;
+  canEditField(_field: GeometryField): boolean {
+    return this.canEditGeometry || this.canEditMultiSelection;
   }
 
   get canNudge(): boolean {
@@ -929,14 +932,15 @@ export class ProjectViewport {
     if (this.canSelect && isRectTool) {
       return 'crosshair';
     }
-    const rotation = this.#currentRotation();
+    const rotation = this.canEditMultiSelection ? 0 : this.#currentRotation();
     if (this.activeHandle !== null) {
       return handleCursor(this.activeHandle, rotation);
     }
     if (this.canEditGeometry && this.#hoverRotate) {
       return 'grab';
     }
-    const handle = this.canEditGeometry ? this.#hoverHandle : null;
+    const canHoverHandle = this.canEditGeometry || this.canEditMultiSelection;
+    const handle = canHoverHandle ? this.#hoverHandle : null;
     return handleCursor(handle, rotation);
   }
 
@@ -977,6 +981,24 @@ export class ProjectViewport {
     return selected && this.#fields.rotationInvalid();
   }
 
+  #applyMultiFieldEdit(
+    items: readonly SnapshotTransform[],
+    beforeBounds: LayerRect,
+    field: GeometryField,
+    nextValue: number,
+  ): SnapshotTransform[] {
+    if (field === 'x') {
+      return movedSelection(items, nextValue - beforeBounds.x, 0);
+    }
+    if (field === 'y') {
+      return movedSelection(items, 0, nextValue - beforeBounds.y);
+    }
+    if (field === 'width') {
+      return resizedSelection(items, beforeBounds, 'e', nextValue - beforeBounds.width, 0, NO_MODIFIERS);
+    }
+    return resizedSelection(items, beforeBounds, 's', 0, nextValue - beforeBounds.height, NO_MODIFIERS);
+  }
+
   changeGeometry(field: GeometryField, text: string): void {
     if (!this.canEditField(field)) {
       return;
@@ -990,9 +1012,12 @@ export class ProjectViewport {
       const accepted = this.#fields.accepted;
       const hasPreview = preview !== null && accepted !== null;
       if (hasPreview) {
-        const dx = preview.x - accepted.x;
-        const dy = preview.y - accepted.y;
-        this.#transformsPreview = movedSelection(this.#selectedTransforms(), dx, dy);
+        this.#transformsPreview = this.#applyMultiFieldEdit(
+          this.#latestSelectedTransforms(),
+          accepted,
+          field,
+          preview[field],
+        );
       } else {
         this.#transformsPreview = null;
       }
@@ -1020,11 +1045,10 @@ export class ProjectViewport {
       const edit = this.#fields.commit(field);
       this.#transformsPreview = null;
       if (edit && beforeBounds) {
-        const dx = edit.field === 'x' ? edit.value - beforeBounds.x : 0;
-        const dy = edit.field === 'y' ? edit.value - beforeBounds.y : 0;
         const items = this.#latestSelectedTransforms();
-        const next = movedSelection(items, dx, dy);
+        const next = this.#applyMultiFieldEdit(items, beforeBounds, edit.field, edit.value);
         if (!sameTransforms(next, items)) {
+          this.#fields.accept(selectionBounds(next));
           this.#commits.push({ field: 'transforms', transforms: next });
         }
       }
@@ -1091,15 +1115,26 @@ export class ProjectViewport {
   }
 
   hoverCanvas(bounds: LayerRect, client: Point): void {
-    const selected = this.selectedElement;
     const placement = this.#placement;
-    if (!selected || !placement) {
+    if (!placement || !this.#placementMatches(bounds) || this.dragActive) {
       this.#hoverHandle = null;
       this.#hoverRotate = false;
       return;
     }
-    const canHover = this.canEditGeometry && this.#placementMatches(bounds) && !this.dragActive;
-    if (!canHover) {
+    const view = this.view;
+    if (this.canEditMultiSelection) {
+      const aggregate = this.aggregateSelectionBounds;
+      if (!aggregate) {
+        this.#hoverHandle = null;
+        this.#hoverRotate = false;
+        return;
+      }
+      this.#hoverRotate = false;
+      this.#hoverHandle = hitResizeHandle(client, bounds, aggregate, placement.clip, view);
+      return;
+    }
+    const selected = this.selectedElement;
+    if (!selected || !this.canEditGeometry) {
       this.#hoverHandle = null;
       this.#hoverRotate = false;
       return;
@@ -1116,7 +1151,6 @@ export class ProjectViewport {
     const rotation =
       selected.id === this.#presentedElementId ? this.#currentRotation() : normalizeRotation(selected.rotation ?? 0);
     const rotatable = { ...current, rotation };
-    const view = this.view;
     if (hitRotationHandle(client, bounds, rotatable, placement.clip, view)) {
       this.#hoverRotate = true;
       this.#hoverHandle = null;
@@ -1207,6 +1241,35 @@ export class ProjectViewport {
           this.#syncGestureFlags();
           this.#update();
           return true;
+        }
+      }
+    }
+
+    if (this.canEditMultiSelection) {
+      const aggregate = this.aggregateSelectionBounds;
+      if (aggregate !== null) {
+        const handle = hitResizeHandle(input.client, input.bounds, aggregate, this.#placement.clip, view);
+        if (handle !== null) {
+          const items = this.#selectedTransforms();
+          if (items.length >= 2) {
+            this.#cancelFill();
+            const transition = reduceGroupResize(IDLE_GROUP_RESIZE, {
+              alt: input.alt,
+              bounds: aggregate,
+              client: input.client,
+              handle,
+              items,
+              kind: 'down',
+              pointerId: input.pointerId,
+              shift: input.shift,
+              view,
+            });
+
+            this.#groupResize = transition.state;
+            this.#syncGestureFlags();
+            this.#update();
+            return true;
+          }
         }
       }
     }
@@ -1371,6 +1434,27 @@ export class ProjectViewport {
       }
       return;
     }
+    if (this.#groupResize.kind !== 'idle') {
+      const wasPending = this.#groupResize.kind === 'pending';
+      const transition = reduceGroupResize(this.#groupResize, {
+        alt: modifiers?.alt,
+        client,
+        kind: 'move',
+        pointerId,
+        shift: modifiers?.shift,
+      });
+
+      this.#groupResize = transition.state;
+      this.#syncGestureFlags();
+      if (wasPending && this.resizing) {
+        this.#fields.cancelDrafts();
+      }
+      if (transition.effect.kind === 'preview') {
+        this.#transformsPreview = transition.effect.transforms;
+        this.#update();
+      }
+      return;
+    }
     if (this.#groupDrag.kind !== 'idle') {
       const wasPending = this.#groupDrag.kind === 'pending';
       const transition = reduceGroupDrag(this.#groupDrag, { client, kind: 'move', pointerId });
@@ -1446,6 +1530,20 @@ export class ProjectViewport {
       }
       return;
     }
+    if (this.#groupResize.kind !== 'idle') {
+      const transition = reduceGroupResize(this.#groupResize, {
+        alt: modifiers.alt,
+        kind: 'modifiers',
+        shift: modifiers.shift,
+      });
+
+      this.#groupResize = transition.state;
+      if (transition.effect.kind === 'preview') {
+        this.#transformsPreview = transition.effect.transforms;
+        this.#update();
+      }
+      return;
+    }
     if (this.#resize.kind === 'idle') {
       return;
     }
@@ -1510,6 +1608,17 @@ export class ProjectViewport {
       this.#applyResizeEnd(transition);
       return;
     }
+    if (this.#groupResize.kind !== 'idle') {
+      const transition = reduceGroupResize(this.#groupResize, {
+        alt: modifiers?.alt,
+        client,
+        kind: 'up',
+        pointerId,
+        shift: modifiers?.shift,
+      });
+      this.#applyGroupResizeEnd(transition);
+      return;
+    }
     if (this.#groupDrag.kind !== 'idle') {
       const transition = reduceGroupDrag(this.#groupDrag, { client, kind: 'up', pointerId });
       this.#applyGroupDragEnd(transition);
@@ -1569,6 +1678,15 @@ export class ProjectViewport {
       this.#applyResizeEnd(transition);
       return true;
     }
+    if (this.#groupResize.kind !== 'idle') {
+      const wrongPointer = pointerId !== undefined && this.#groupResize.pointerId !== pointerId;
+      if (wrongPointer) {
+        return false;
+      }
+      const transition = reduceGroupResize(this.#groupResize, { kind: 'cancel', pointerId });
+      this.#applyGroupResizeEnd(transition);
+      return true;
+    }
     if (this.#groupDrag.kind !== 'idle') {
       const wrongPointer = pointerId !== undefined && this.#groupDrag.pointerId !== pointerId;
       if (wrongPointer) {
@@ -1594,18 +1712,43 @@ export class ProjectViewport {
     const dragging = this.#drag.kind !== 'idle' || this.#groupDrag.kind !== 'idle';
     const drawing = this.#draw.kind !== 'idle';
     const marqueeing = this.#marquee.kind !== 'idle';
-    const resizing = this.#resize.kind !== 'idle';
+    const resizing = this.#resize.kind !== 'idle' || this.#groupResize.kind !== 'idle';
     const rotating = this.#rotate.kind !== 'idle';
     const panning = this.#pan.kind !== 'idle';
 
-    this.activeHandle = this.#resize.kind === 'idle' ? null : this.#resize.handle;
+    let handle: ResizeHandle | null = null;
+    if (this.#resize.kind !== 'idle') {
+      handle = this.#resize.handle;
+    } else if (this.#groupResize.kind !== 'idle') {
+      handle = this.#groupResize.handle;
+    }
+    this.activeHandle = handle;
     this.dragActive = dragging || drawing || marqueeing || resizing || rotating || panning;
     this.dragging = this.#drag.kind === 'dragging' || this.#groupDrag.kind === 'dragging';
     this.drawing = this.#draw.kind === 'drawing';
     this.marqueeing = this.#marquee.kind === 'marqueeing';
-    this.resizing = this.#resize.kind === 'resizing';
+    this.resizing = this.#resize.kind === 'resizing' || this.#groupResize.kind === 'resizing';
     this.rotating = this.#rotate.kind === 'rotating';
     this.panning = panning;
+  }
+
+  #applyGroupResizeEnd(transition: GroupResizeTransition): void {
+    this.#groupResize = transition.state;
+    this.#syncGestureFlags();
+    if (transition.suppressClick) {
+      this.#suppressClick = true;
+    }
+    if (transition.effect.kind === 'commit') {
+      const { transforms } = transition.effect;
+
+      this.#transformsPreview = null;
+      this.#fields.accept(selectionBounds(transforms));
+      this.#commits.push({ field: 'transforms', transforms });
+      this.#update();
+    } else if (transition.effect.kind === 'restore') {
+      this.#transformsPreview = null;
+      this.#update();
+    }
   }
 
   #applyGroupDragEnd(transition: GroupDragTransition): void {
@@ -1908,6 +2051,7 @@ export class ProjectViewport {
     this.#draw = IDLE_DRAW;
     this.#marquee = IDLE_MARQUEE;
     this.#resize = IDLE_RESIZE;
+    this.#groupResize = IDLE_GROUP_RESIZE;
     this.#rotate = IDLE_ROTATE;
     this.#pan = IDLE_PAN;
     this.#nudge = IDLE_NUDGE;
@@ -1981,7 +2125,13 @@ export class ProjectViewport {
     const hitResize =
       isSelectedPoint &&
       hitResizeHandle(input.client, input.bounds, effectiveActive, this.#placement.clip, view) !== null;
-    const selectedHandle = hitRotate || hitResize;
+    const multiAggregate = this.canEditMultiSelection ? this.aggregateSelectionBounds : null;
+    const hitAggregateResize =
+      input.kind === 'point' &&
+      !input.shift &&
+      multiAggregate !== null &&
+      hitResizeHandle(input.client, input.bounds, multiAggregate, this.#placement.clip, view) !== null;
+    const selectedHandle = hitRotate || hitResize || hitAggregateResize;
 
     let nextIds = [...this.#wantedSelection];
     if (!selectedHandle) {

@@ -29,3 +29,4 @@ Each change to the plugin adds one line under Unreleased, below its kind of chan
 - Adds Shift-click multiple selection across the canvas and Layers list with native per-member and aggregate bounding-box outlines, count announcements and atomic multi-element delete, duplicate and layer order.
 - Adds empty-canvas marquee drag selection with a native translucent overlay, rotated partial-overlap intersection, Shift additive selection and Escape restore.
 - Moves multi-element selections together via pointer drag, arrow nudging and aggregate X/Y fields with rigid-body boundary clamping, one atomic transaction and single-step undo.
+- Draws aggregate corner handles for multi-element selections and scales all selected elements about the opposite handle or via aggregate Width and Height fields with single-step undo.
