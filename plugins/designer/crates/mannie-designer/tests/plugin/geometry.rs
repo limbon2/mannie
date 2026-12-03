@@ -20,7 +20,7 @@ async fn select_rectangle(
     graphics.calls();
 
     let id = &document["elements"][0]["id"];
-    let selection = json!({"projectId": project_id, "lease": "lease-1", "elementId": id});
+    let selection = json!({"projectId": project_id, "lease": "lease-1", "elementIds": [id]});
     hosted
         .invoke("set_viewport_selection", selection)
         .await
@@ -725,4 +725,104 @@ async fn reordering_elements_updates_paint_order_persists_and_rejects_invalid_or
         .await
         .unwrap_err();
     assert_eq!(missing_error.code(), "designer.stale_revision");
+}
+
+#[tokio::test]
+async fn multi_selection_draws_aggregate_box_and_batch_create_restores_exact_positions() {
+    let graphics = RecordingGraphics::default();
+    let hosted = HostedPlugin::new(mannie_plugin(), graphics.options()).await;
+    hosted.turn_on().await;
+
+    let (_viewport, scope, _) = open_viewport(&hosted, &graphics).await;
+    let target = json!({"projectId": scope.project, "lease": "lease-1"});
+    let initial = hosted
+        .invoke("read_viewport_document", target)
+        .await
+        .unwrap();
+    let first_id = initial["elements"][0]["id"].as_str().unwrap().to_owned();
+    let spec = |id: Option<&str>,
+                x: f64,
+                y: f64,
+                width: f64,
+                height: f64,
+                fill: &str,
+                pos: Option<u32>| {
+        json!({
+            "elementId": id, "x": x, "y": y, "width": width, "height": height,
+            "rotation": 0.0, "fill": fill, "stackingPosition": pos
+        })
+    };
+
+    let created = hosted
+        .invoke(
+            "create_viewport_elements",
+            json!({
+                "projectId": scope.project, "lease": "lease-1", "revision": 1,
+                "elements": [
+                    spec(None, 200.0, 100.0, 120.0, 80.0, "#00ff00", None),
+                    spec(None, 360.0, 180.0, 100.0, 90.0, "#0000ff", None)
+                ]
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["document"]["revision"], 2);
+    let second_id = created["elementIds"][0].as_str().unwrap().to_owned();
+    let third_id = created["elementIds"][1].as_str().unwrap().to_owned();
+    graphics.calls();
+
+    // Multi-selecting first and third draws 2 member outlines + 1 aggregate bounding box = 3 overlays.
+    hosted
+        .invoke(
+            "set_viewport_selection",
+            json!({"projectId": scope.project, "lease": "lease-1", "elementIds": [first_id, third_id]}),
+        )
+        .await
+        .unwrap();
+    let scene = drawn_scene(&graphics);
+    assert_eq!(scene.overlays.len(), 3);
+    let Some(mannie_plugin_sdk::services::graphics::GraphicsOverlay::RectangleOutline(aggregate)) =
+        scene.overlays.last()
+    else {
+        panic!("expected enclosing aggregate outline");
+    };
+    assert_eq!(
+        [aggregate.x, aggregate.y, aggregate.width, aggregate.height],
+        [64.0, 64.0, 396.0, 206.0]
+    );
+
+    let deleted = hosted
+        .invoke(
+            "delete_viewport_elements",
+            json!({"projectId": scope.project, "lease": "lease-1", "revision": 2, "elementIds": [first_id, third_id]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(deleted["revision"], 3);
+    assert_eq!(deleted["elements"][0]["id"], second_id);
+
+    let restored = hosted
+        .invoke(
+            "create_viewport_elements",
+            json!({
+                "projectId": scope.project, "lease": "lease-1", "revision": 3,
+                "elements": [
+                    spec(Some(&first_id), 64.0, 64.0, 240.0, 160.0, "#ff0000", Some(0)),
+                    spec(Some(&third_id), 360.0, 180.0, 100.0, 90.0, "#0000ff", Some(2))
+                ]
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restored["document"]["revision"], 4);
+    let restored_ids: Vec<&str> = restored["document"]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|el| el["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        restored_ids,
+        vec![first_id.as_str(), second_id.as_str(), third_id.as_str()]
+    );
 }

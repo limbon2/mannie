@@ -52,6 +52,7 @@ fn the_interface_lists_the_commands_and_channels() {
             "commit_viewport_rotation",
             "set_viewport_view",
             "create_viewport_element",
+            "create_viewport_elements",
             "delete_viewport_elements",
             "set_viewport_draft_rectangle",
             "reorder_viewport_elements"
@@ -415,7 +416,7 @@ async fn selection_and_fill_share_the_scene_and_only_a_fill_commit_changes_the_d
     graphics.calls();
 
     let mut selection = target.clone();
-    selection["elementId"] = document["elements"][0]["id"].clone();
+    selection["elementIds"] = json!([document["elements"][0]["id"]]);
 
     let preview = json!({
         "projectId": scope.project,
@@ -451,7 +452,7 @@ async fn selection_and_fill_share_the_scene_and_only_a_fill_commit_changes_the_d
     assert_eq!(graphics.calls(), Vec::new());
 
     let mut clear = selection.clone();
-    clear["elementId"] = Value::Null;
+    clear["elementIds"] = json!([]);
     hosted
         .invoke("set_viewport_selection", clear)
         .await
@@ -467,7 +468,7 @@ async fn selection_and_fill_share_the_scene_and_only_a_fill_commit_changes_the_d
     assert_eq!(drawn_scene(&graphics), selected);
 
     let read = hosted
-        .invoke("read_viewport_document", target)
+        .invoke("read_viewport_document", target.clone())
         .await
         .unwrap();
     assert_eq!(read, document);
@@ -478,7 +479,8 @@ async fn selection_and_fill_share_the_scene_and_only_a_fill_commit_changes_the_d
     assert_eq!(rectangle(confirmed).color, GraphicsColor::new(255, 0, 0));
     assert_eq!(confirmed.overlays, selected.overlays);
 
-    let mut edit = selection;
+    let mut edit = target;
+    edit["elementId"] = document["elements"][0]["id"].clone();
     edit["revision"] = document["revision"].clone();
     edit["fill"] = json!("#0000ff");
 
@@ -504,24 +506,26 @@ async fn selection_requires_the_current_element_project_and_lease() {
         .unwrap();
     graphics.calls();
 
+    let id = document["elements"][0]["id"].clone();
     let mut selection = target;
-    selection["elementId"] = document["elements"][0]["id"].clone();
+    selection["elementIds"] = json!([id]);
     for (field, value, code) in [
-        ("elementId", "bad-id", "invalid_input"),
+        ("elementIds", json!(["bad-id"]), "invalid_input"),
+        ("elementIds", json!([id, id]), "invalid_input"),
         (
-            "elementId",
-            "0199e0f2-0000-7000-8000-000000000001",
+            "elementIds",
+            json!(["0199e0f2-0000-7000-8000-000000000001"]),
             "designer.stale_revision",
         ),
         (
             "projectId",
-            "0199e0f2-0000-7000-8000-000000000001",
+            json!("0199e0f2-0000-7000-8000-000000000001"),
             "designer.stale_lease",
         ),
-        ("lease", "old-lease", "designer.stale_lease"),
+        ("lease", json!("old-lease"), "designer.stale_lease"),
     ] {
         let mut wrong = selection.clone();
-        wrong[field] = json!(value);
+        wrong[field] = value;
 
         let refused = hosted
             .invoke("set_viewport_selection", wrong)

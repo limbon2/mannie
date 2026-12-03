@@ -9,19 +9,20 @@ use mannie_plugin_sdk::ipc::PluginStream;
 use mannie_plugin_sdk::services::graphics::{
     DOCUMENT_LIMIT, GraphicsApi, GraphicsColor, GraphicsEvent, GraphicsHandle, GraphicsLine,
     GraphicsOverlay, GraphicsPlacement, GraphicsRectangle, GraphicsScene, GraphicsShape,
-    GraphicsTransform, GraphicsView, MAX_SHAPES,
+    GraphicsTransform, GraphicsView, MAX_OVERLAYS, MAX_SHAPES,
 };
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use super::{
-    CreateViewportElement, DeleteViewportElements, DraftRectangle, PlaceViewport,
-    ReorderViewportElements, SetViewportColor, SetViewportDraftRectangle, SetViewportSelection,
-    SetViewportView, ViewportError, ViewportGeometry, ViewportRotation, ViewportTarget,
+    CreateViewportElement, CreateViewportElements, DeleteViewportElements, DraftRectangle,
+    PlaceViewport, ReorderViewportElements, SetViewportColor, SetViewportDraftRectangle,
+    SetViewportSelection, SetViewportView, ViewportError, ViewportGeometry, ViewportRotation,
+    ViewportTarget,
 };
 use crate::document::{
-    CreatedElement, DocumentEdit, DocumentElement, DocumentFailure, DocumentSnapshot,
-    RectangleGeometry, parse_fill_rgb,
+    CreatedElement, CreatedElements, DocumentEdit, DocumentElement, DocumentFailure,
+    DocumentSnapshot, RectangleGeometry, parse_fill_rgb,
 };
 use crate::plugin::{DESIGNER, Projects};
 
@@ -120,6 +121,88 @@ fn push_single_selection_overlays(
     ));
 }
 
+fn rotated_bounding_box(geometry: RectangleGeometry, rotation: f64) -> (f64, f64, f64, f64) {
+    let right = geometry.x + geometry.width;
+    let bottom = geometry.y + geometry.height;
+    let center_x = geometry.x + geometry.width / 2.0;
+    let center_y = geometry.y + geometry.height / 2.0;
+    let corners = [
+        rotate_point(geometry.x, geometry.y, center_x, center_y, rotation),
+        rotate_point(right, geometry.y, center_x, center_y, rotation),
+        rotate_point(right, bottom, center_x, center_y, rotation),
+        rotate_point(geometry.x, bottom, center_x, center_y, rotation),
+    ];
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (x, y) in corners {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+
+    (min_x, min_y, max_x, max_y)
+}
+
+fn aggregate_bounds(targets: &[(RectangleGeometry, f64)]) -> Option<RectangleGeometry> {
+    if targets.is_empty() {
+        return None;
+    }
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (geometry, rotation) in targets {
+        let (x0, y0, x1, y1) = rotated_bounding_box(*geometry, *rotation);
+        min_x = min_x.min(x0);
+        min_y = min_y.min(y0);
+        max_x = max_x.max(x1);
+        max_y = max_y.max(y1);
+    }
+
+    let width = (max_x - min_x).max(1.0);
+    let height = (max_y - min_y).max(1.0);
+    let x = min_x.clamp(-DOCUMENT_LIMIT, DOCUMENT_LIMIT - width);
+    let y = min_y.clamp(-DOCUMENT_LIMIT, DOCUMENT_LIMIT - height);
+    Some(RectangleGeometry {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+fn push_multi_selection_overlays(
+    overlays: &mut Vec<GraphicsOverlay>,
+    targets: &[(RectangleGeometry, f64)],
+) {
+    // Reserve one overlay slot for the enclosing aggregate bounding box.
+    let member_limit = MAX_OVERLAYS.saturating_sub(overlays.len().saturating_add(1));
+    for (geometry, rotation) in targets.iter().take(member_limit) {
+        let outline = GraphicsRectangle::new(
+            geometry.x,
+            geometry.y,
+            geometry.width,
+            geometry.height,
+            OUTLINE,
+        )
+        .with_rotation(*rotation);
+        overlays.push(GraphicsOverlay::RectangleOutline(outline));
+    }
+
+    if let Some(bounds) = aggregate_bounds(targets)
+        && overlays.len() < MAX_OVERLAYS
+    {
+        let aggregate =
+            GraphicsRectangle::new(bounds.x, bounds.y, bounds.width, bounds.height, OUTLINE);
+        overlays.push(GraphicsOverlay::RectangleOutline(aggregate));
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ElementPreview {
     element_id: String,
@@ -131,7 +214,7 @@ struct Canvas {
     writable: bool,
     preview: Option<ElementPreview>,
     draft_rectangle: Option<DraftRectangle>,
-    selected: Option<String>,
+    selected: Vec<String>,
     view: GraphicsTransform,
     placement: Option<GraphicsPlacement>,
 }
@@ -143,7 +226,7 @@ impl Default for Canvas {
             writable: false,
             preview: None,
             draft_rectangle: None,
-            selected: None,
+            selected: Vec::new(),
             view: GraphicsTransform::IDENTITY,
             placement: None,
         }
@@ -156,7 +239,7 @@ impl Canvas {
             self.document.as_ref(),
             preview,
             self.draft_rectangle.as_ref(),
-            self.selected.as_deref(),
+            &self.selected,
             self.view,
         )
     }
@@ -164,7 +247,7 @@ impl Canvas {
     fn scene_with_selection(
         &self,
         preview: Option<&ElementPreview>,
-        selected: Option<&str>,
+        selected: &[String],
     ) -> GraphicsScene {
         Self::scene_for(
             self.document.as_ref(),
@@ -179,7 +262,7 @@ impl Canvas {
         document: Option<&DocumentSnapshot>,
         preview: Option<&ElementPreview>,
         draft_rectangle: Option<&DraftRectangle>,
-        selected: Option<&str>,
+        selected: &[String],
         view: GraphicsTransform,
     ) -> GraphicsScene {
         let mut scene = GraphicsScene::new(BACKGROUND, view, vec![], vec![]);
@@ -188,7 +271,8 @@ impl Canvas {
             return scene;
         };
 
-        let mut selected_target: Option<(RectangleGeometry, f64)> = None;
+        let selected_set: HashSet<&str> = selected.iter().map(String::as_str).collect();
+        let mut selected_targets: Vec<(RectangleGeometry, f64)> = Vec::new();
 
         for element in &document.elements {
             let matching_edit = preview
@@ -216,8 +300,8 @@ impl Canvas {
             .with_rotation(rotation);
             scene.shapes.push(GraphicsShape::Rectangle(rectangle));
 
-            if selected == Some(element.id.as_str()) {
-                selected_target = Some((geometry, rotation));
+            if selected_set.contains(element.id.as_str()) {
+                selected_targets.push((geometry, rotation));
             }
         }
 
@@ -239,8 +323,14 @@ impl Canvas {
                 .push(GraphicsOverlay::RectangleOutline(draft_outline));
         }
 
-        if let Some((geometry, rotation)) = selected_target {
-            push_single_selection_overlays(&mut scene.overlays, geometry, rotation);
+        match selected_targets.as_slice() {
+            [(geometry, rotation)] => {
+                push_single_selection_overlays(&mut scene.overlays, *geometry, *rotation);
+            }
+            [_, _, ..] => {
+                push_multi_selection_overlays(&mut scene.overlays, &selected_targets);
+            }
+            [] => {}
         }
 
         scene
@@ -485,15 +575,12 @@ impl Viewports {
         canvas.draft_rectangle = None;
         canvas.writable = result.is_ok();
 
-        let keeps_selection = canvas.selected.as_deref().is_some_and(|id| {
-            canvas
-                .document
+        let valid_document = canvas.document.clone();
+        canvas.selected.retain(|id| {
+            valid_document
                 .as_ref()
                 .is_some_and(|doc| doc.element(id).is_some())
         });
-        if !keeps_selection {
-            canvas.selected = None;
-        }
 
         if canvas.document.is_some() {
             surface
@@ -615,7 +702,7 @@ impl Viewports {
         let mut canvas = surface.canvas.lock().await;
         self.check(&surface)?;
 
-        let unknown_element = input.element_id.as_deref().is_some_and(|id| {
+        let unknown_element = input.element_ids.iter().any(|id| {
             canvas
                 .document
                 .as_ref()
@@ -624,26 +711,27 @@ impl Viewports {
         if !canvas.writable || unknown_element {
             return Err(ViewportError::StaleRevision);
         }
-        if input.element_id == canvas.selected {
+        if input.element_ids == canvas.selected {
             return Ok(());
         }
 
-        let preview = match (&canvas.preview, &input.element_id) {
-            (
-                Some(ElementPreview {
-                    element_id,
-                    edit: DocumentEdit::Geometry(_) | DocumentEdit::Rotation(_),
-                }),
-                next_selected,
-            ) if next_selected.as_deref() != Some(element_id.as_str()) => None,
-            (preview, _) => preview.clone(),
+        let single_next = match input.element_ids.as_slice() {
+            [only] => Some(only.as_str()),
+            _ => None,
         };
-        let scene = canvas.scene_with_selection(preview.as_ref(), input.element_id.as_deref());
+        let preview = match &canvas.preview {
+            Some(ElementPreview {
+                element_id,
+                edit: DocumentEdit::Geometry(_) | DocumentEdit::Rotation(_),
+            }) if single_next != Some(element_id.as_str()) => None,
+            preview => preview.clone(),
+        };
+        let scene = canvas.scene_with_selection(preview.as_ref(), &input.element_ids);
 
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
         canvas.preview = preview;
-        canvas.selected = input.element_id;
+        canvas.selected = input.element_ids;
         Ok(())
     }
 
@@ -668,7 +756,7 @@ impl Viewports {
             canvas.document.as_ref(),
             canvas.preview.as_ref(),
             canvas.draft_rectangle.as_ref(),
-            canvas.selected.as_deref(),
+            &canvas.selected,
             transform,
         );
         surface.draw(self.graphics.as_ref(), scene).await?;
@@ -708,7 +796,7 @@ impl Viewports {
             canvas.document.as_ref(),
             canvas.preview.as_ref(),
             input.draft.as_ref(),
-            canvas.selected.as_deref(),
+            &canvas.selected,
             canvas.view,
         );
         surface.draw(self.graphics.as_ref(), scene).await?;
@@ -837,13 +925,7 @@ impl Viewports {
             revision: document.revision,
             elements: candidate_elements,
         };
-        let scene = Canvas::scene_for(
-            Some(&candidate),
-            None,
-            None,
-            canvas.selected.as_deref(),
-            canvas.view,
-        );
+        let scene = Canvas::scene_for(Some(&candidate), None, None, &canvas.selected, canvas.view);
 
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
@@ -869,6 +951,110 @@ impl Viewports {
                 Ok(CreatedElement {
                     document: saved,
                     element_id,
+                })
+            }
+            Err(failure) => {
+                drop(cache);
+                canvas.writable = false;
+                surface
+                    .draw(self.graphics.as_ref(), canvas.scene(None))
+                    .await?;
+                Err(document_error(failure, &canvas))
+            }
+        }
+    }
+
+    pub(super) async fn create_elements(
+        &self,
+        input: CreateViewportElements,
+    ) -> Result<CreatedElements, ViewportError> {
+        let surface = self.target(&input.project_id, &input.lease)?;
+        let mut canvas = surface.canvas.lock().await;
+        let mut cache = self.confirmed.lock().await;
+        self.check(&surface)?;
+
+        let document = surface
+            .confirmed_document(self.graphics.as_ref(), &mut canvas, input.revision)
+            .await?
+            .clone();
+
+        if document.elements.len().saturating_add(input.elements.len()) > MAX_SHAPES {
+            return Err(ViewportError::ElementLimitReached);
+        }
+
+        let mut items = Vec::with_capacity(input.elements.len());
+        let mut created_ids = Vec::with_capacity(input.elements.len());
+        let mut seen = HashSet::with_capacity(input.elements.len());
+        for entry in input.elements {
+            let element_id = entry
+                .element_id
+                .unwrap_or_else(|| Uuid::now_v7().to_string());
+            let collides_existing = document.element(&element_id).is_some();
+            let collides_batch = !seen.insert(element_id.clone());
+            if collides_existing || collides_batch {
+                return Err(ViewportError::StaleRevision);
+            }
+
+            let element = DocumentElement {
+                id: element_id.clone(),
+                x: entry.x,
+                y: entry.y,
+                width: entry.width,
+                height: entry.height,
+                rotation: if entry.rotation == 0.0 {
+                    0.0
+                } else {
+                    entry.rotation
+                },
+                fill: entry.fill,
+            };
+            let insert_at = entry.stacking_position.map(|pos| pos as usize);
+            created_ids.push(element_id);
+            items.push((insert_at, element));
+        }
+
+        let mut indexed: Vec<(usize, DocumentElement)> = Vec::new();
+        let mut appended: Vec<DocumentElement> = Vec::new();
+        for (position, element) in &items {
+            if let Some(index) = position {
+                indexed.push((*index, element.clone()));
+            } else {
+                appended.push(element.clone());
+            }
+        }
+        indexed.sort_by_key(|(index, _)| *index);
+
+        let mut candidate_elements = document.elements.clone();
+        for (index, element) in indexed {
+            let clamped = index.min(candidate_elements.len());
+            candidate_elements.insert(clamped, element);
+        }
+        candidate_elements.extend(appended);
+
+        let candidate = DocumentSnapshot {
+            revision: document.revision,
+            elements: candidate_elements,
+        };
+        let scene = Canvas::scene_for(Some(&candidate), None, None, &canvas.selected, canvas.view);
+
+        surface.draw(self.graphics.as_ref(), scene).await?;
+        self.check(&surface)?;
+        canvas.preview = None;
+        canvas.draft_rectangle = None;
+
+        let result = self
+            .projects
+            .store()
+            .create_elements(&input.project_id, &document, items, self.projects.now())
+            .await;
+
+        match result {
+            Ok(saved) => {
+                cache.insert(input.project_id, saved.clone());
+                canvas.document = Some(saved.clone());
+                Ok(CreatedElements {
+                    document: saved,
+                    element_ids: created_ids,
                 })
             }
             Err(failure) => {
@@ -920,12 +1106,13 @@ impl Viewports {
             revision: document.revision,
             elements: remaining,
         };
-        let next_selected = canvas
+        let next_selected: Vec<String> = canvas
             .selected
-            .as_deref()
-            .filter(|id| !targets.contains(*id));
-        let clear_selection = next_selected.is_none();
-        let scene = Canvas::scene_for(Some(&candidate), None, None, next_selected, canvas.view);
+            .iter()
+            .filter(|id| !targets.contains(id.as_str()))
+            .cloned()
+            .collect();
+        let scene = Canvas::scene_for(Some(&candidate), None, None, &next_selected, canvas.view);
 
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
@@ -942,9 +1129,7 @@ impl Viewports {
             Ok(saved) => {
                 cache.insert(input.project_id, saved.clone());
                 canvas.document = Some(saved.clone());
-                if clear_selection {
-                    canvas.selected = None;
-                }
+                canvas.selected = next_selected;
                 Ok(saved)
             }
             Err(failure) => {
@@ -1010,13 +1195,7 @@ impl Viewports {
             revision: document.revision,
             elements: reordered,
         };
-        let scene = Canvas::scene_for(
-            Some(&candidate),
-            None,
-            None,
-            canvas.selected.as_deref(),
-            canvas.view,
-        );
+        let scene = Canvas::scene_for(Some(&candidate), None, None, &canvas.selected, canvas.view);
 
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
@@ -1089,7 +1268,7 @@ mod tests {
             ..Canvas::default()
         };
 
-        let scene = validated_scene(canvas.scene_with_selection(None, Some(&selected))).unwrap();
+        let scene = validated_scene(canvas.scene_with_selection(None, &[selected])).unwrap();
         assert_eq!(scene.view, GraphicsTransform::IDENTITY);
         let [GraphicsShape::Rectangle(fill)] = scene.shapes.as_slice() else {
             panic!("expected one rectangle");
@@ -1191,7 +1370,7 @@ mod tests {
             ..Canvas::default()
         };
         let max_scene =
-            validated_scene(max_canvas.scene_with_selection(None, Some(&max_selected))).unwrap();
+            validated_scene(max_canvas.scene_with_selection(None, &[max_selected])).unwrap();
         assert_eq!(max_scene.overlays.len(), 7);
     }
 
@@ -1222,7 +1401,7 @@ mod tests {
             ..Canvas::default()
         };
 
-        let scene = validated_scene(canvas.scene_with_selection(None, Some(&selected))).unwrap();
+        let scene = validated_scene(canvas.scene_with_selection(None, &[selected])).unwrap();
         assert_eq!(scene.shapes.len(), 2);
         let [
             GraphicsShape::Rectangle(bottom),
@@ -1234,5 +1413,62 @@ mod tests {
         assert_eq!([bottom.x, bottom.y], [10.0, 20.0]);
         assert_eq!([top.x, top.y], [34.0, 44.0]);
         assert_eq!(scene.overlays.len(), 7);
+    }
+
+    #[test]
+    fn multi_selection_draws_each_rotated_outline_and_one_enclosing_aggregate_box() {
+        let first = DocumentElement {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 60.0,
+            rotation: 0.0,
+            ..DocumentElement::seed()
+        };
+        // 100x40 rotated 90 degrees around center (200, 120) spans x in [180..220], y in [70..170].
+        let second = DocumentElement {
+            x: 150.0,
+            y: 100.0,
+            width: 100.0,
+            height: 40.0,
+            rotation: 90.0,
+            ..DocumentElement::seed()
+        };
+        let selected = vec![first.id.clone(), second.id.clone()];
+        let canvas = Canvas {
+            document: Some(DocumentSnapshot {
+                revision: 2,
+                elements: vec![first, second],
+            }),
+            ..Canvas::default()
+        };
+
+        let scene = validated_scene(canvas.scene_with_selection(None, &selected)).unwrap();
+        let [
+            GraphicsOverlay::RectangleOutline(first_outline),
+            GraphicsOverlay::RectangleOutline(second_outline),
+            GraphicsOverlay::RectangleOutline(aggregate),
+        ] = scene.overlays.as_slice()
+        else {
+            panic!(
+                "expected two member outlines and one aggregate bounds box, got {:?}",
+                scene.overlays
+            );
+        };
+        assert_eq!(
+            [
+                first_outline.x,
+                first_outline.y,
+                first_outline.width,
+                first_outline.height
+            ],
+            [10.0, 20.0, 100.0, 60.0]
+        );
+        assert_eq!(second_outline.rotation.to_bits(), 90.0_f64.to_bits());
+        assert!((aggregate.x - 10.0).abs() < 1e-6);
+        assert!((aggregate.y - 20.0).abs() < 1e-6);
+        assert!((aggregate.width - 210.0).abs() < 1e-6);
+        assert!((aggregate.height - 150.0).abs() < 1e-6);
+        assert_eq!(aggregate.rotation.to_bits(), 0.0_f64.to_bits());
     }
 }

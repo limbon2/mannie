@@ -1,6 +1,7 @@
 <script lang="ts">
   import * as Alert from '@mannie/plugin-sdk/components/alert';
   import { Button } from '@mannie/plugin-sdk/components/button';
+  import { formatCount } from '@mannie/plugin-sdk/format';
   import CopyIcon from '@mannie/plugin-sdk/icons/copy';
   import Maximize2Icon from '@mannie/plugin-sdk/icons/maximize-2';
   import MousePointer2Icon from '@mannie/plugin-sdk/icons/mouse-pointer-2';
@@ -56,6 +57,23 @@
     if (!viewport.hasElements) {
       return m.designer_canvas_empty();
     }
+    const count = viewport.selectedIds.length;
+    if (count === 0) {
+      return m.designer_selection_empty();
+    }
+    if (count > 1) {
+      const bounds = viewport.aggregateSelectionBounds;
+      if (!bounds) {
+        return m.designer_selection_empty();
+      }
+      return m.designer_selection_multiple({
+        count: formatCount(count),
+        height: formatGeometryValue(bounds.height),
+        width: formatGeometryValue(bounds.width),
+        x: formatGeometryValue(bounds.x),
+        y: formatGeometryValue(bounds.y),
+      });
+    }
     const element = viewport.selectedElement;
     if (!element || !hasGeometry(element)) {
       return m.designer_selection_empty();
@@ -101,7 +119,7 @@
   }
 
   function deleteSelectionAndKeepFocus(): void {
-    const deletingLast = viewport.elements.length <= 1;
+    const deletingLast = viewport.elements.length <= viewport.selectedIds.length;
     const active = document.activeElement;
     const focusedOnDelete = active === deleteButtonRef;
     const isElement = active instanceof Element;
@@ -355,7 +373,12 @@
     const placeholder = event.currentTarget.parentElement;
     if (primary && placeholder) {
       const bounds = placeholder.getBoundingClientRect();
-      viewport.select({ kind: 'point', client: { x: event.clientX, y: event.clientY }, bounds });
+      viewport.select({
+        bounds,
+        client: { x: event.clientX, y: event.clientY },
+        kind: 'point',
+        shift: event.shiftKey,
+      });
     }
   }
 
@@ -397,7 +420,7 @@
       viewport.nudgeKeyDown(direction, event.shiftKey);
       return;
     }
-    const noSelection = viewport.selectedId === null;
+    const noSelection = viewport.selectedIds.length === 0;
     if (hasDirection && unmodified && viewport.canSelect && noSelection) {
       event.preventDefault();
       event.stopPropagation();

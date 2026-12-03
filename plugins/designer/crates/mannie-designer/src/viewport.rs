@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::document::{
-    CreatedElement, DocumentEdit, DocumentSnapshot, RectangleGeometry, valid_fill, valid_rotation,
+    CreatedElement, CreatedElements, DocumentEdit, DocumentSnapshot, RectangleGeometry, valid_fill,
+    valid_rotation,
 };
 use crate::plugin::Projects;
 
@@ -115,14 +116,22 @@ impl Validate for SetViewportColor {
 struct SetViewportSelection {
     project_id: String,
     lease: String,
-    element_id: Option<String>,
+    element_ids: Vec<String>,
 }
 
 impl Validate for SetViewportSelection {
     fn validate(&self) -> Result<(), InputRefusal> {
         validate_target(&self.project_id, &self.lease)?;
-        if let Some(id) = &self.element_id {
-            validate_element_id(id)?;
+        if self.element_ids.len() > MAX_SHAPES {
+            return Err(InputRefusal::new("elementIds"));
+        }
+
+        let mut seen = HashSet::with_capacity(self.element_ids.len());
+        for id in &self.element_ids {
+            validate_element_id(id).map_err(|_refusal| InputRefusal::new("elementIds"))?;
+            if !seen.insert(id.as_str()) {
+                return Err(InputRefusal::new("elementIds"));
+            }
         }
 
         Ok(())
@@ -263,6 +272,84 @@ impl Validate for CreateViewportElement {
             && (position as usize) > MAX_SHAPES
         {
             return Err(InputRefusal::new("stackingPosition"));
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NewViewportElement {
+    element_id: Option<String>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    rotation: f64,
+    fill: String,
+    stacking_position: Option<u32>,
+}
+
+impl NewViewportElement {
+    fn geometry(&self) -> RectangleGeometry {
+        RectangleGeometry {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    fn validate_item(&self) -> Result<(), InputRefusal> {
+        if let Some(id) = &self.element_id {
+            validate_element_id(id).map_err(|_refusal| InputRefusal::new("elements"))?;
+        }
+        if !self.geometry().valid() {
+            return Err(InputRefusal::new("elements"));
+        }
+        if !valid_rotation(self.rotation) {
+            return Err(InputRefusal::new("elements"));
+        }
+        if !valid_fill(&self.fill) {
+            return Err(InputRefusal::new("elements"));
+        }
+        if let Some(position) = self.stacking_position
+            && (position as usize) > MAX_SHAPES
+        {
+            return Err(InputRefusal::new("elements"));
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateViewportElements {
+    project_id: String,
+    lease: String,
+    revision: u32,
+    elements: Vec<NewViewportElement>,
+}
+
+impl Validate for CreateViewportElements {
+    fn validate(&self) -> Result<(), InputRefusal> {
+        validate_target(&self.project_id, &self.lease)?;
+
+        let invalid_count = self.elements.is_empty() || self.elements.len() > MAX_SHAPES;
+        if invalid_count {
+            return Err(InputRefusal::new("elements"));
+        }
+
+        let mut seen = HashSet::with_capacity(self.elements.len());
+        for item in &self.elements {
+            item.validate_item()?;
+            if let Some(id) = &item.element_id
+                && !seen.insert(id.as_str())
+            {
+                return Err(InputRefusal::new("elements"));
+            }
         }
 
         Ok(())
@@ -579,6 +666,17 @@ impl CommandSpec for CreateViewportElementCommand {
     type Error = ViewportError;
 }
 
+struct CreateViewportElementsCommand;
+
+impl CommandSpec for CreateViewportElementsCommand {
+    const NAME: &'static str = "create_viewport_elements";
+    const DOCS: &'static str =
+        "Creates or restores one or more rectangle elements in one transaction.";
+    type Input = CreateViewportElements;
+    type Output = CreatedElements;
+    type Error = ViewportError;
+}
+
 struct DeleteViewportElementsCommand;
 
 impl CommandSpec for DeleteViewportElementsCommand {
@@ -624,6 +722,7 @@ pub(crate) fn interface(base: Interface) -> Interface {
         .command::<CommitViewportRotationCommand>()
         .command::<SetViewportViewCommand>()
         .command::<CreateViewportElementCommand>()
+        .command::<CreateViewportElementsCommand>()
         .command::<DeleteViewportElementsCommand>()
         .command::<SetViewportDraftRectangleCommand>()
         .command::<ReorderViewportElementsCommand>()
@@ -636,6 +735,7 @@ fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handler
     let saving_rotation = Arc::clone(viewports);
     let saving_color = Arc::clone(viewports);
     let creating = Arc::clone(viewports);
+    let creating_many = Arc::clone(viewports);
     let deleting = Arc::clone(viewports);
     let drafting = Arc::clone(viewports);
     let reordering = Arc::clone(viewports);
@@ -695,6 +795,10 @@ fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handler
     .command::<CreateViewportElementCommand, _, _>(move |input| {
         let viewports = Arc::clone(&creating);
         async move { viewports.create_element(input).await }
+    })
+    .command::<CreateViewportElementsCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&creating_many);
+        async move { viewports.create_elements(input).await }
     })
     .command::<DeleteViewportElementsCommand, _, _>(move |input| {
         let viewports = Arc::clone(&deleting);

@@ -21,8 +21,8 @@
     viewport !== null && viewport.documentError !== null && viewport.confirmed === null,
   );
 
-  function selectLayer(id: string): void {
-    viewport?.selectById(id);
+  function selectLayer(id: string, shift: boolean): void {
+    viewport?.selectById(id, { toggle: shift });
   }
 
   function focusLayerRow(id: string): void {
@@ -53,7 +53,7 @@
     if (deleteShortcutOf(event) && viewport.canDelete) {
       event.preventDefault();
       event.stopPropagation();
-      const deletingLast = rows.length <= 1;
+      const deletingLast = rows.length <= viewport.selectedIds.length;
       viewport.deleteSelected();
       if (deletingLast) {
         document.querySelector<HTMLButtonElement>('[data-designer-add-rectangle]')?.focus();
@@ -149,14 +149,14 @@
         <div bind:this={listRef} class="max-h-72 overflow-y-auto overscroll-contain" data-designer-layers-scroll="">
           <Sidebar.Menu>
             {#each rows as row (row.id)}
-              {const selected = $derived(viewport.selectedId === row.id)}
+              {const selected = $derived(viewport.isSelected(row.id))}
               <Sidebar.MenuItem>
                 <Sidebar.MenuButton
                   aria-current={selected ? 'true' : undefined}
                   data-designer-layer={row.id}
                   data-designer-layer-selected={selected ? '' : undefined}
                   isActive={selected}
-                  onclick={() => selectLayer(row.id)}
+                  onclick={(event: MouseEvent) => selectLayer(row.id, event.shiftKey)}
                   onkeydown={(event: KeyboardEvent) => handleLayerKeyDown(row.id, event)}
                 >
                   <span

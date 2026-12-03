@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CommitViewportColor,
   CreateViewportElement,
+  CreateViewportElements,
   DeleteViewportElements,
   DocumentElement,
   DocumentSnapshot,
@@ -27,6 +28,7 @@ const core = vi.hoisted(() => ({
   commitViewportGeometry: vi.fn(),
   commitViewportRotation: vi.fn(),
   createViewportElement: vi.fn(),
+  createViewportElements: vi.fn(),
   deleteViewportElements: vi.fn(),
   followViewport: vi.fn(),
   placeViewport: vi.fn(),
@@ -48,6 +50,7 @@ vi.mock('../../../ui/generated/bindings.js', () => ({
     commitViewportGeometry: core.commitViewportGeometry,
     commitViewportRotation: core.commitViewportRotation,
     createViewportElement: core.createViewportElement,
+    createViewportElements: core.createViewportElements,
     deleteViewportElements: core.deleteViewportElements,
     placeViewport: core.placeViewport,
     readViewportDocument: core.readViewportDocument,
@@ -168,6 +171,41 @@ beforeEach(() => {
     elements = [...elements.slice(0, index), next, ...elements.slice(index)];
     return Promise.resolve({
       data: { document: { elements: [...elements], revision: input.revision + 1 }, elementId },
+      status: 'ok',
+    });
+  });
+  core.createViewportElements.mockImplementation((input: CreateViewportElements) => {
+    const indexed: { element: DocumentElement; index: number }[] = [];
+    const appended: DocumentElement[] = [];
+    const elementIds: string[] = [];
+    for (const entry of input.elements) {
+      createdCount += 1;
+      const elementId = entry.elementId ?? `created-${String(createdCount)}`;
+      const next: DocumentElement = {
+        fill: entry.fill,
+        height: entry.height,
+        id: elementId,
+        rotation: entry.rotation,
+        width: entry.width,
+        x: entry.x,
+        y: entry.y,
+      };
+      elementIds.push(elementId);
+      if (entry.stackingPosition === null) {
+        appended.push(next);
+      } else {
+        indexed.push({ element: next, index: entry.stackingPosition });
+      }
+    }
+    indexed.sort((left, right) => left.index - right.index);
+    const nextList = [...elements];
+    for (const item of indexed) {
+      nextList.splice(Math.min(item.index, nextList.length), 0, item.element);
+    }
+    nextList.push(...appended);
+    elements = nextList;
+    return Promise.resolve({
+      data: { document: { elements: [...elements], revision: input.revision + 1 }, elementIds },
       status: 'ok',
     });
   });
@@ -764,7 +802,7 @@ describe('the Designer viewport', () => {
     expect(core.setViewportSelection).toHaveBeenCalledExactlyOnceWith({
       projectId: 'drawing',
       lease: 'current',
-      elementId: 'rectangle',
+      elementIds: ['rectangle'],
     });
     expect(session.selectedId).toBeNull();
     pending.resolve(ok);
@@ -772,7 +810,7 @@ describe('the Designer viewport', () => {
     expect(core.setViewportSelection).toHaveBeenLastCalledWith({
       projectId: 'drawing',
       lease: 'current',
-      elementId: null,
+      elementIds: [],
     });
     expect(session.selectedId).toBeNull();
     expect(session.confirmed).toEqual(snapshot());
@@ -1932,5 +1970,76 @@ describe('adding multiple rectangles', () => {
     await vi.waitFor(() =>
       expect(session.confirmed?.elements.map((el) => el.id)).toEqual(['created-2', 'rectangle', 'created-1']),
     );
+  });
+
+  it('supports Shift-click multiple selection, aggregate bounds, atomic batch delete, duplicate and layer order', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
+    const widePlacement = { bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true };
+    session.place(widePlacement);
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenLastCalledWith(expect.objectContaining({ placement: widePlacement })),
+    );
+
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(3));
+    const revBeforeSelect = session.confirmed?.revision ?? 0;
+
+    // Select first via canvas click, then Shift-click exposed third corner (340, 260) to build 2-element set.
+    session.select({ bounds: wideRect, client: { x: 70, y: 70 }, kind: 'point' });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle']));
+    session.select({ bounds: wideRect, client: { x: 340, y: 260 }, kind: 'point', shift: true });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle', 'created-2']));
+    expect(session.selectedId).toBeNull();
+    expect(session.isSelected('rectangle')).toBe(true);
+    expect(session.isSelected('created-1')).toBe(false);
+    expect(session.isSelected('created-2')).toBe(true);
+    expect(session.aggregateSelectionBounds).toEqual({
+      height: 208,
+      width: 288,
+      x: 64,
+      y: 64,
+    });
+
+    // Shift-toggling via Layers list adds and removes members cleanly without writing to the document.
+    session.selectById('created-1', { toggle: true });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle', 'created-2', 'created-1']));
+    session.selectById('created-1', { toggle: true });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle', 'created-2']));
+    expect(session.confirmed?.revision).toBe(revBeforeSelect);
+
+    // Multi-element duplicate creates two copies in one revision bump and selects both copies.
+    session.duplicateSelected();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(5));
+    expect(session.confirmed?.revision).toBe(revBeforeSelect + 1);
+    await vi.waitFor(() => expect(session.selectedIds).toHaveLength(2));
+    expect(core.createViewportElements).toHaveBeenCalledTimes(1);
+
+    // One undo erases both copies atomically.
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(3));
+    expect(session.confirmed?.revision).toBe(revBeforeSelect + 2);
+
+    // Multi-element delete erases rectangle and created-2 atomically, and one undo restores both to indices 0 and 2!
+    session.selectById('rectangle');
+    session.selectById('created-2', { toggle: true });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle', 'created-2']));
+    session.deleteSelected();
+    await vi.waitFor(() => expect(session.confirmed?.elements.map((el) => el.id)).toEqual(['created-1']));
+    expect(session.selectedIds).toEqual([]);
+
+    session.undo();
+    await vi.waitFor(() =>
+      expect(session.confirmed?.elements.map((el) => el.id)).toEqual(['rectangle', 'created-1', 'created-2']),
+    );
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle', 'created-2']));
+
+    // Clearing selection changes no document data.
+    const revBeforeClear = session.confirmed?.revision ?? 0;
+    session.select({ kind: 'clear' });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual([]));
+    expect(session.confirmed?.revision).toBe(revBeforeClear);
   });
 });

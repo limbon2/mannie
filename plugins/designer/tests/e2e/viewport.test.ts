@@ -2282,6 +2282,96 @@ describe('Designer native viewport', () => {
     const afterReload = storedElements(MULTI_PROJECT);
     expect(afterReload.map((row) => row.id)).toEqual([topDupId, baseId]);
     expect(afterReload.map((row) => row.fill)).toEqual(['#00ff00', '#0000ff']);
+
+    // Row 22: Multiple selection via Shift-click in both Layers list and canvas, live count announcement,
+    // clearing without document writes, and atomic multi-element delete + undo.
+    const revBeforeMulti = Number(afterReload[0]?.revision);
+    await $(`[data-designer-layer="${baseId}"]`).click();
+    await expect($(`[data-designer-layer="${baseId}"]`)).toHaveAttribute('data-designer-layer-selected', '');
+    try {
+      await browser.performActions([
+        { actions: [{ type: 'keyDown', value: Key.Shift }], id: 'designer-shift-layer', type: 'key' },
+      ]);
+      await $(`[data-designer-layer="${topDupId}"]`).click();
+    } finally {
+      await browser.releaseActions();
+    }
+    await expect($(`[data-designer-layer="${baseId}"]`)).toHaveAttribute('data-designer-layer-selected', '');
+    await expect($(`[data-designer-layer="${topDupId}"]`)).toHaveAttribute('data-designer-layer-selected', '');
+    await checkSelectionAnnouncement(
+      `2 rectangles selected. Bounds X ${String(baseX)}, Y ${String(baseY)}, width 264, height 184.`,
+    );
+    expect(Number(storedElements(MULTI_PROJECT)[0]?.revision)).toBe(revBeforeMulti);
+
+    // Shift-clicking the exposed corner of baseId on the canvas removes it from selection cleanly.
+    const baseCorner = await browser.execute(
+      (selector, localX, localY) => {
+        const rect = document.querySelector(selector)?.getBoundingClientRect();
+        if (!rect) {
+          throw new Error('canvas missing');
+        }
+        return { x: Math.round(rect.x + localX), y: Math.round(rect.y + localY) };
+      },
+      PLACEHOLDER,
+      baseX + 8,
+      baseY + 8,
+    );
+    try {
+      await browser.performActions([
+        { actions: [{ type: 'keyDown', value: Key.Shift }], id: 'designer-shift-canvas-key', type: 'key' },
+        {
+          actions: [
+            { duration: 0, type: 'pause' },
+            { duration: 0, type: 'pointerMove', x: baseCorner.x, y: baseCorner.y },
+            { button: 0, type: 'pointerDown' },
+            { button: 0, type: 'pointerUp' },
+          ],
+          id: 'designer-shift-canvas-ptr',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(
+      async () =>
+        (await browser.execute(() => document.querySelectorAll('[data-designer-layer-selected]').length)) === 1,
+      { timeoutMsg: 'Shift-clicking canvas did not remove the element from multi-selection' },
+    );
+    await expect($(`[data-designer-layer="${topDupId}"]`)).toHaveAttribute('data-designer-layer-selected', '');
+
+    // Shift-click baseCorner again to re-add it, verify multi-element delete + single undo, then clear without write.
+    try {
+      await browser.performActions([
+        { actions: [{ type: 'keyDown', value: Key.Shift }], id: 'designer-shift-canvas-key', type: 'key' },
+        {
+          actions: [
+            { duration: 0, type: 'pause' },
+            { duration: 0, type: 'pointerMove', x: baseCorner.x, y: baseCorner.y },
+            { button: 0, type: 'pointerDown' },
+            { button: 0, type: 'pointerUp' },
+          ],
+          id: 'designer-shift-canvas-ptr',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await checkSelectionAnnouncement(
+      `2 rectangles selected. Bounds X ${String(baseX)}, Y ${String(baseY)}, width 264, height 184.`,
+    );
+    await $('[data-designer-delete]').click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 0);
+    await undoButton.click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 2);
+    expect(storedElements(MULTI_PROJECT).map((row) => row.id)).toEqual([topDupId, baseId]);
+    const revBeforeClear = Number(storedElements(MULTI_PROJECT)[0]?.revision);
+    await browser.keys(Key.Escape);
+    await checkSelectionAnnouncement('Nothing selected.');
+    expect(Number(storedElements(MULTI_PROJECT)[0]?.revision)).toBe(revBeforeClear);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

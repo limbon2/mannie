@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { documentPoint, hitTopElement, nextSelection } from '../../ui/utils/canvas-selection.js';
+import {
+  documentPoint,
+  hitTopElement,
+  nextMultiSelection,
+  nextSelection,
+  rotatedElementBounds,
+  sameSelection,
+  selectionBounds,
+  toggleSelectionId,
+} from '../../ui/utils/canvas-selection.js';
 
 const element = {
   fill: '#ff7300',
@@ -91,5 +100,64 @@ describe('canvas selection in document coordinates', () => {
     expect(nextSelection('rect', { kind: 'clear' }, [element], clip)).toBeNull();
     expect(nextSelection(null, { kind: 'select' }, [{ ...element, width: null }], clip)).toBeNull();
     expect(nextSelection(null, { kind: 'select' }, [], clip)).toBeNull();
+  });
+
+  it('toggles multi-selection with Shift-click, preserves it on Shift-background and computes rotated aggregate bounds', () => {
+    const wideBounds = { height: 400, width: 600, x: 0, y: 0 };
+    const first = { fill: '#ff0000', height: 60, id: 'first', rotation: 0, width: 100, x: 10, y: 20 };
+    // 100x40 rotated 90 degrees around center (200, 120) spans x in [180..220], y in [70..170].
+    const second = { fill: '#00ff00', height: 40, id: 'second', rotation: 90, width: 100, x: 150, y: 100 };
+    const stack = [first, second];
+
+    expect(toggleSelectionId([], 'first')).toEqual(['first']);
+    expect(toggleSelectionId(['first'], 'second')).toEqual(['first', 'second']);
+    expect(toggleSelectionId(['first', 'second'], 'first')).toEqual(['second']);
+    expect(sameSelection(['first', 'second'], ['first', 'second'])).toBe(true);
+    expect(sameSelection(['first', 'second'], ['second', 'first'])).toBe(false);
+
+    // Plain click selects first, Shift-click adds second, Shift-click background keeps both, Shift-click first removes it.
+    let sel = nextMultiSelection(
+      [],
+      { bounds: wideBounds, client: { x: 40, y: 40 }, kind: 'point' },
+      stack,
+      wideBounds,
+    );
+    expect(sel).toEqual(['first']);
+    sel = nextMultiSelection(
+      sel,
+      { bounds: wideBounds, client: { x: 200, y: 85 }, kind: 'point', shift: true },
+      stack,
+      wideBounds,
+    );
+    expect(sel).toEqual(['first', 'second']);
+    sel = nextMultiSelection(
+      sel,
+      { bounds: wideBounds, client: { x: 5, y: 5 }, kind: 'point', shift: true },
+      stack,
+      wideBounds,
+    );
+    expect(sel).toEqual(['first', 'second']);
+    sel = nextMultiSelection(
+      sel,
+      { bounds: wideBounds, client: { x: 40, y: 40 }, kind: 'point', shift: true },
+      stack,
+      wideBounds,
+    );
+    expect(sel).toEqual(['second']);
+    sel = nextMultiSelection(sel, { kind: 'clear' }, stack, wideBounds);
+    expect(sel).toEqual([]);
+
+    const rotated = rotatedElementBounds(second);
+    expect(rotated?.x).toBeCloseTo(180, 6);
+    expect(rotated?.y).toBeCloseTo(70, 6);
+    expect(rotated?.width).toBeCloseTo(40, 6);
+    expect(rotated?.height).toBeCloseTo(100, 6);
+
+    const agg = selectionBounds([first, second]);
+    expect(agg?.x).toBeCloseTo(10, 6);
+    expect(agg?.y).toBeCloseTo(20, 6);
+    expect(agg?.width).toBeCloseTo(210, 6);
+    expect(agg?.height).toBeCloseTo(150, 6);
+    expect(selectionBounds([])).toBeNull();
   });
 });

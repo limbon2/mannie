@@ -14,7 +14,8 @@ export interface View {
 
 export const IDENTITY_VIEW: View = { origin: { x: 0, y: 0 }, zoom: 1 };
 
-export type SelectionInput = { bounds: LayerRect; client: Point; kind: 'point' } | { kind: 'clear' | 'select' };
+export type SelectionInput =
+  { bounds: LayerRect; client: Point; kind: 'point'; shift?: boolean } | { kind: 'clear' | 'select' };
 
 /** The native scene's forward transform maps document units to CSS client pixels (ADR-0087). */
 export function clientPoint(doc: Point, bounds: LayerRect, view: View = IDENTITY_VIEW): Point {
@@ -145,4 +146,130 @@ export function nextSelection(
     }
   }
   return null;
+}
+
+/** Computes the axis-aligned bounding box of one possibly rotated element in document units. */
+export function rotatedElementBounds(element: RotatableGraphicsRect): LayerRect | null {
+  if (!hasGeometry(element)) {
+    return null;
+  }
+  const rotation = element.rotation ?? 0;
+  const hasRotation = Number.isFinite(rotation) && rotation !== 0;
+  if (!hasRotation) {
+    return {
+      height: element.height,
+      width: element.width,
+      x: element.x,
+      y: element.y,
+    };
+  }
+  const center = rectCenter(element);
+  const right = element.x + element.width;
+  const bottom = element.y + element.height;
+  const corners = [
+    rotatePoint({ x: element.x, y: element.y }, center, rotation),
+    rotatePoint({ x: right, y: element.y }, center, rotation),
+    rotatePoint({ x: right, y: bottom }, center, rotation),
+    rotatePoint({ x: element.x, y: bottom }, center, rotation),
+  ];
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const corner of corners) {
+    minX = Math.min(minX, corner.x);
+    minY = Math.min(minY, corner.y);
+    maxX = Math.max(maxX, corner.x);
+    maxY = Math.max(maxY, corner.y);
+  }
+  return {
+    height: maxY - minY,
+    width: maxX - minX,
+    x: minX,
+    y: minY,
+  };
+}
+
+/** Computes the axis-aligned bounding box enclosing all supplied elements in document units. */
+export function selectionBounds(elements: readonly RotatableGraphicsRect[]): LayerRect | null {
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let found = false;
+  for (const element of elements) {
+    const box = rotatedElementBounds(element);
+    if (!box) {
+      continue;
+    }
+    found = true;
+    minX = Math.min(minX, box.x);
+    minY = Math.min(minY, box.y);
+    maxX = Math.max(maxX, box.x + box.width);
+    maxY = Math.max(maxY, box.y + box.height);
+  }
+  if (!found) {
+    return null;
+  }
+  return {
+    height: maxY - minY,
+    width: maxX - minX,
+    x: minX,
+    y: minY,
+  };
+}
+
+/** Adds an ID to the selection when absent or removes it when already selected. */
+export function toggleSelectionId(current: readonly string[], id: string): string[] {
+  if (current.includes(id)) {
+    return current.filter((existing) => existing !== id);
+  }
+  return [...current, id];
+}
+
+/** Returns true when two selection lists contain the exact same IDs in the same order. */
+export function sameSelection(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  return left.every((id, index) => id === right[index]);
+}
+
+/** Computes the next multi-selection list for pointer (with optional Shift toggle) or keyboard input. */
+export function nextMultiSelection(
+  current: readonly string[],
+  input: SelectionInput,
+  elements: readonly DocumentElement[],
+  clip: GraphicsRect,
+  view: View = IDENTITY_VIEW,
+): string[] {
+  if (input.kind === 'clear') {
+    return [];
+  }
+  if (input.kind === 'point') {
+    if (!hasGeometry(clip) || !containsPoint(clip, input.client)) {
+      return [...current];
+    }
+    const hit = hitTopElement(input.client, input.bounds, elements, clip, view);
+    if (input.shift) {
+      return hit ? toggleSelectionId(current, hit.id) : [...current];
+    }
+    return hit ? [hit.id] : [];
+  }
+  const existing = current.filter((id) =>
+    elements.some((element) => {
+      const matches = element.id === id;
+      return matches && hasGeometry(element);
+    }),
+  );
+  if (existing.length > 0) {
+    return existing;
+  }
+  for (let index = elements.length - 1; index >= 0; index -= 1) {
+    const candidate = elements[index];
+    if (hasGeometry(candidate)) {
+      return [candidate.id];
+    }
+  }
+  return [];
 }

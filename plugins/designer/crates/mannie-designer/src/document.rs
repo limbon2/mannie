@@ -176,6 +176,14 @@ pub(crate) struct CreatedElement {
     pub(crate) element_id: String,
 }
 
+/// The saved document plus the IDs of elements created or restored in one batch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreatedElements {
+    pub(crate) document: DocumentSnapshot,
+    pub(crate) element_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DocumentFailure {
     ProjectMissing,

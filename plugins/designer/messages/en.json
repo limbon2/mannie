@@ -29,6 +29,7 @@
   "designer_selection_empty": "Nothing selected.",
   "designer_selection_rectangle": "Rectangle selected. X {x}, Y {y}, width {width}, height {height}.",
   "designer_selection_rectangle_rotated": "Rectangle selected. X {x}, Y {y}, width {width}, height {height}, angle {rotation} degrees.",
+  "designer_selection_multiple": "{count} rectangles selected. Bounds X {x}, Y {y}, width {width}, height {height}.",
   "designer_geometry_label": "Rectangle geometry in document units",
   "designer_geometry_x": "X",
   "designer_geometry_y": "Y",

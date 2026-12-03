@@ -76,9 +76,12 @@ import {
   hasGeometry,
   hitTopElement,
   IDENTITY_VIEW,
-  nextSelection,
+  nextMultiSelection,
   type Point,
+  sameSelection,
+  selectionBounds,
   type SelectionInput,
+  toggleSelectionId,
   type View,
 } from '../utils/canvas-selection.js';
 import {
@@ -174,11 +177,11 @@ interface RotationEdit {
 
 interface CreateEdit {
   field: 'create';
-  spec: NewElementSpec;
+  specs: NewElementSpec[];
 }
 
 interface DeleteEdit {
-  elementId: string;
+  elementIds: string[];
   field: 'delete';
 }
 
@@ -275,7 +278,7 @@ export class ProjectViewport {
   failure = $state.raw<ViewportFailure | null>(null);
   documentError = $state<string | null>(null);
   confirmed = $state.raw<DocumentSnapshot | null>(null);
-  selectedId = $state<string | null>(null);
+  selectedIds = $state<readonly string[]>([]);
   tool = $state<CanvasTool>('select');
   dragActive = $state(false);
   dragging = $state(false);
@@ -290,7 +293,7 @@ export class ProjectViewport {
   #lease: string | null = null;
   #placement: GraphicsPlacement | null = null;
   #appliedPlacement: GraphicsPlacement | null = null;
-  #wantedSelection = $state<string | null>(null);
+  #wantedSelection = $state<readonly string[]>([]);
   #visible = $state(false);
   #readRequested = false;
   #commits: Edit[] = [];
@@ -345,12 +348,50 @@ export class ProjectViewport {
     return this.elements.find((element) => element.id === id) ?? null;
   }
 
+  get selectedId(): string | null {
+    return this.selectedIds.length === 1 ? (this.selectedIds[0] ?? null) : null;
+  }
+
   get selectedElement(): DocumentElement | null {
     return this.elementById(this.selectedId);
   }
 
+  get selectedElements(): readonly DocumentElement[] {
+    if (this.selectedIds.length === 0) {
+      return [];
+    }
+    return this.elements.filter((element) => this.selectedIds.includes(element.id));
+  }
+
+  get aggregateSelectionBounds(): LayerRect | null {
+    const selected = this.selectedElements;
+    if (selected.length === 0) {
+      return null;
+    }
+    return selectionBounds(selected.map((element) => this.#effectiveElement(element)));
+  }
+
+  isSelected(id: string): boolean {
+    return this.selectedIds.includes(id);
+  }
+
+  #wantedSingleId(): string | null {
+    return this.#wantedSelection.length === 1 ? (this.#wantedSelection[0] ?? null) : null;
+  }
+
   #activeEditElement(): DocumentElement | null {
-    return this.elementById(this.#wantedSelection);
+    return this.elementById(this.#wantedSingleId());
+  }
+
+  #activeEditElements(): DocumentElement[] {
+    if (this.#wantedSelection.length === 0) {
+      return [];
+    }
+    return this.elements.filter((element) => this.#wantedSelection.includes(element.id));
+  }
+
+  #pruneSelectionIds(ids: readonly string[]): string[] {
+    return ids.filter((id) => this.elementById(id) !== null);
   }
 
   #syncActiveTarget(element: DocumentElement | null): void {
@@ -483,13 +524,15 @@ export class ProjectViewport {
   }
 
   get canEditGeometry(): boolean {
-    const selected = this.selectedId !== null && this.#wantedSelection === this.selectedId;
+    const singleWanted = this.#wantedSingleId();
+    const selected = this.selectedId !== null && singleWanted === this.selectedId;
     const hasElement = this.selectedElement !== null;
     return this.canSelect && selected && hasElement;
   }
 
   get canNudge(): boolean {
-    const hasSelection = this.#wantedSelection !== null && this.elementById(this.#wantedSelection) !== null;
+    const singleWanted = this.#wantedSingleId();
+    const hasSelection = singleWanted !== null && this.elementById(singleWanted) !== null;
     return this.canSelect && hasSelection && !this.dragActive;
   }
 
@@ -504,7 +547,7 @@ export class ProjectViewport {
   }
 
   get canDelete(): boolean {
-    const hasTarget = this.#activeEditElement() !== null;
+    const hasTarget = this.#activeEditElements().length > 0;
     return this.canSelect && !this.dragActive && hasTarget;
   }
 
@@ -513,51 +556,63 @@ export class ProjectViewport {
   }
 
   duplicateSelected(): void {
-    const target = this.#activeEditElement();
-    if (!this.canDuplicate || !target) {
+    const targets = this.#activeEditElements();
+    const hasTargets = targets.length > 0;
+    if (!this.canDuplicate || !hasTargets) {
       return;
     }
-    const spec = duplicatedElement(target);
-    if (!spec) {
+    const specs: NewElementSpec[] = [];
+    for (const target of targets) {
+      const spec = duplicatedElement(target);
+      if (spec) {
+        specs.push(spec);
+      }
+    }
+    if (specs.length === 0) {
       return;
     }
     this.flushNudge();
     this.cancelDrag();
     this.#cancelFill();
     this.#fields.cancelDrafts();
-    this.#commits.push({ field: 'create', spec });
+    this.#commits.push({ field: 'create', specs });
     this.#update();
   }
 
   deleteSelected(): void {
-    const target = this.#activeEditElement();
-    if (!this.canSelect || !target || this.dragActive) {
+    const targets = this.#activeEditElements();
+    const hasTargets = targets.length > 0;
+    if (!this.canSelect || !hasTargets || this.dragActive) {
       return;
     }
     this.flushNudge();
     this.cancelDrag();
     this.#cancelFill();
     this.#fields.cancelDrafts();
-    this.#commits.push({ elementId: target.id, field: 'delete' });
+    this.#commits.push({ elementIds: targets.map((element) => element.id), field: 'delete' });
     this.#update();
   }
 
   canReorder(action: LayerOrderAction): boolean {
-    const target = this.#activeEditElement();
-    if (!this.canSelect || this.dragActive || !target) {
+    const targets = this.#activeEditElements();
+    const hasTargets = targets.length > 0;
+    if (!this.canSelect || this.dragActive || !hasTargets) {
       return false;
     }
     const ids = this.elements.map((element) => element.id);
-    return canReorderIds(ids, [target.id], action);
+    const targetIds = targets.map((element) => element.id);
+    return canReorderIds(ids, targetIds, action);
   }
 
   reorderSelected(action: LayerOrderAction): void {
-    const target = this.#activeEditElement();
-    if (!this.canSelect || this.dragActive || !target) {
+    const targets = this.#activeEditElements();
+    const hasTargets = targets.length > 0;
+    if (!this.canSelect || this.dragActive || !hasTargets) {
       return;
     }
     const ids = this.elements.map((element) => element.id);
-    const nextOrder = reorderedIds(ids, [target.id], action);
+    const targetIds = targets.map((element) => element.id);
+    const nextOrder = reorderedIds(ids, targetIds, action);
     if (nextOrder === null) {
       return;
     }
@@ -591,8 +646,9 @@ export class ProjectViewport {
     this.cancelDrag();
     this.#cancelFill();
     this.#fields.cancelDrafts();
-    const spec = nextAddedElement(this.elements, this.#wantedSelection, bounds, this.view);
-    this.#commits.push({ field: 'create', spec });
+    const referenceId = this.#wantedSelection.at(-1) ?? null;
+    const spec = nextAddedElement(this.elements, referenceId, bounds, this.view);
+    this.#commits.push({ field: 'create', specs: [spec] });
     this.#update();
   }
 
@@ -947,7 +1003,7 @@ export class ProjectViewport {
       return this.#draw.kind !== 'idle';
     }
     const selected = this.selectedElement;
-    const isSelectedStable = selected !== null && this.#wantedSelection === selected.id;
+    const isSelectedStable = selected !== null && this.#wantedSingleId() === selected.id;
     if (isSelectedStable) {
       const current =
         selected.id === this.#presentedElementId
@@ -1000,6 +1056,9 @@ export class ProjectViewport {
       }
     }
 
+    if (input.shift) {
+      return false;
+    }
     const effectiveElements = this.elements.map((element) => this.#effectiveElement(element));
     const hit = hitTopElement(input.client, input.bounds, effectiveElements, this.#placement.clip, view);
     if (!hit) {
@@ -1010,8 +1069,8 @@ export class ProjectViewport {
       return false;
     }
     this.#cancelFill();
-    if (this.#wantedSelection !== hit.id) {
-      this.#wantedSelection = hit.id;
+    if (!sameSelection(this.#wantedSelection, [hit.id])) {
+      this.#wantedSelection = [hit.id];
       const confirmedHit = this.elementById(hit.id);
       this.#syncActiveTarget(confirmedHit);
     }
@@ -1279,11 +1338,13 @@ export class ProjectViewport {
       this.tool = 'select';
       this.#commits.push({
         field: 'create',
-        spec: {
-          ...rect,
-          fill: DEFAULT_RECT_FILL,
-          rotation: 0,
-        },
+        specs: [
+          {
+            ...rect,
+            fill: DEFAULT_RECT_FILL,
+            rotation: 0,
+          },
+        ],
       });
       this.#update();
     } else if (transition.effect.kind === 'clear') {
@@ -1495,7 +1556,7 @@ export class ProjectViewport {
     this.#suppressClick = false;
   }
 
-  selectById(elementId: string | null): void {
+  selectById(elementId: string | null, options?: { toggle?: boolean }): void {
     if (!this.canSelect || !this.confirmed) {
       return;
     }
@@ -1505,15 +1566,22 @@ export class ProjectViewport {
     }
     this.flushNudge();
     this.cancelDrag();
-    const changed = elementId !== this.#wantedSelection;
-    this.#wantedSelection = elementId;
+    let nextIds: string[];
+    if (elementId === null) {
+      nextIds = [];
+    } else if (options?.toggle) {
+      nextIds = toggleSelectionId(this.#wantedSelection, elementId);
+    } else {
+      nextIds = [elementId];
+    }
+    const changed = !sameSelection(nextIds, this.#wantedSelection);
+    this.#wantedSelection = nextIds;
     if (changed) {
       this.#hoverHandle = null;
       this.#hoverRotate = false;
       this.#cancelFill();
       this.#fields.cancelDrafts();
-      const nextElement = this.elementById(elementId);
-      this.#syncActiveTarget(nextElement);
+      this.#syncActiveTarget(this.#activeEditElement());
     }
     this.#update();
   }
@@ -1530,7 +1598,8 @@ export class ProjectViewport {
     const view = this.view;
     const active = this.#activeEditElement();
     const effectiveActive = active ? this.#effectiveElement(active) : null;
-    const isSelectedPoint = input.kind === 'point' && effectiveActive !== null;
+    const isPlainPoint = input.kind === 'point' && !input.shift;
+    const isSelectedPoint = isPlainPoint && effectiveActive !== null;
     const hitRotate =
       isSelectedPoint && hitRotationHandle(input.client, input.bounds, effectiveActive, this.#placement.clip, view);
     const hitResize =
@@ -1538,21 +1607,20 @@ export class ProjectViewport {
       hitResizeHandle(input.client, input.bounds, effectiveActive, this.#placement.clip, view) !== null;
     const selectedHandle = hitRotate || hitResize;
 
-    let nextId = this.#wantedSelection;
+    let nextIds = [...this.#wantedSelection];
     if (!selectedHandle) {
       const effectiveElements = this.elements.map((element) => this.#effectiveElement(element));
-      nextId = nextSelection(this.#wantedSelection, input, effectiveElements, this.#placement.clip, view);
+      nextIds = nextMultiSelection(this.#wantedSelection, input, effectiveElements, this.#placement.clip, view);
     }
 
-    const selectionChanged = nextId !== this.#wantedSelection;
-    this.#wantedSelection = nextId;
+    const selectionChanged = !sameSelection(nextIds, this.#wantedSelection);
+    this.#wantedSelection = nextIds;
     if (selectionChanged) {
       this.#hoverHandle = null;
       this.#hoverRotate = false;
       this.#cancelFill();
       this.#fields.cancelDrafts();
-      const nextElement = this.elementById(nextId);
-      this.#syncActiveTarget(nextElement);
+      this.#syncActiveTarget(this.#activeEditElement());
     }
     this.#update();
   }
@@ -1640,8 +1708,8 @@ export class ProjectViewport {
     this.tool = 'select';
     this.#clearMove();
     this.#fields.reset(null, 0);
-    this.#wantedSelection = null;
-    this.selectedId = null;
+    this.#wantedSelection = [];
+    this.selectedIds = [];
     this.#visible = false;
     this.#readRequested = false;
     this.#commits = [];
@@ -1748,12 +1816,8 @@ export class ProjectViewport {
     this.#commits = [];
     this.#clearMove();
     this.#presentedFill = null;
-    if (this.elementById(this.selectedId) === null) {
-      this.selectedId = null;
-    }
-    if (this.elementById(this.#wantedSelection) === null) {
-      this.#wantedSelection = null;
-    }
+    this.selectedIds = this.#pruneSelectionIds(this.selectedIds);
+    this.#wantedSelection = this.#pruneSelectionIds(this.#wantedSelection);
     this.#syncActiveTarget(this.#activeEditElement());
     this.loading = false;
   }
@@ -1769,12 +1833,8 @@ export class ProjectViewport {
       return;
     }
     this.confirmed = outcome.data;
-    if (this.elementById(this.selectedId) === null) {
-      this.selectedId = null;
-    }
-    if (this.elementById(this.#wantedSelection) === null) {
-      this.#wantedSelection = null;
-    }
+    this.selectedIds = this.#pruneSelectionIds(this.selectedIds);
+    this.#wantedSelection = this.#pruneSelectionIds(this.#wantedSelection);
     this.#presentedView = this.#presentedView ?? IDENTITY_VIEW;
     this.#presentedDraft = null;
     this.#presentedFill = null;
@@ -1786,14 +1846,9 @@ export class ProjectViewport {
     const sameRevision = retry !== null && retry.revision === outcome.data.revision;
     if (sameRevision) {
       const edit = retry.edit;
-      const targetValid =
-        edit.field === 'create' ||
-        edit.field === 'history' ||
-        edit.field === 'order' ||
-        outcome.data.elements.some((element) => element.id === edit.elementId);
-      if (targetValid) {
+      if (this.#retryTargetValid(edit, outcome.data.elements)) {
         this.#commits.push(edit);
-        const retryingActiveFill = edit.field === 'fill' && edit.elementId === this.#wantedSelection;
+        const retryingActiveFill = edit.field === 'fill' && edit.elementId === this.#wantedSingleId();
         if (retryingActiveFill) {
           this.#acceptedFill = edit.value;
         }
@@ -1801,59 +1856,126 @@ export class ProjectViewport {
     }
   }
 
+  #retryTargetValid(edit: Edit, elements: readonly DocumentElement[]): boolean {
+    switch (edit.field) {
+      case 'create':
+      case 'history':
+      case 'order':
+        return true;
+      case 'delete':
+        return edit.elementIds.every((id) => elements.some((element) => element.id === id));
+      case 'fill':
+      case 'height':
+      case 'position':
+      case 'rectangle':
+      case 'rotation':
+      case 'width':
+      case 'x':
+      case 'y':
+        return elements.some((element) => element.id === edit.elementId);
+    }
+  }
+
   async #commitCreate(target: ViewportTarget, document: DocumentSnapshot, edit: CreateEdit): Promise<void> {
     const { revision } = document;
-    const outcome = await call(() =>
-      commands.createViewportElement({
-        ...target,
-        elementId: null,
-        fill: edit.spec.fill,
-        height: edit.spec.height,
-        revision,
-        rotation: edit.spec.rotation,
-        stackingPosition: null,
-        width: edit.spec.width,
-        x: edit.spec.x,
-        y: edit.spec.y,
-      }),
-    );
-    if (this.#lease !== target.lease) {
+    if (edit.specs.length === 0) {
       return;
     }
-    if (!outcome.ok) {
-      this.#documentFailed(outcome.failure, { edit, revision });
-      return;
+    let saved: DocumentSnapshot;
+    let newIds: string[];
+    if (edit.specs.length === 1) {
+      const [spec] = edit.specs;
+      const outcome = await call(() =>
+        commands.createViewportElement({
+          ...target,
+          elementId: null,
+          fill: spec.fill,
+          height: spec.height,
+          revision,
+          rotation: spec.rotation,
+          stackingPosition: null,
+          width: spec.width,
+          x: spec.x,
+          y: spec.y,
+        }),
+      );
+      if (this.#lease !== target.lease) {
+        return;
+      }
+      if (!outcome.ok) {
+        this.#documentFailed(outcome.failure, { edit, revision });
+        return;
+      }
+      saved = outcome.data.document;
+      newIds = [outcome.data.elementId];
+    } else {
+      const outcome = await call(() =>
+        commands.createViewportElements({
+          ...target,
+          elements: edit.specs.map((spec) => ({
+            elementId: null,
+            fill: spec.fill,
+            height: spec.height,
+            rotation: spec.rotation,
+            stackingPosition: null,
+            width: spec.width,
+            x: spec.x,
+            y: spec.y,
+          })),
+          revision,
+        }),
+      );
+      if (this.#lease !== target.lease) {
+        return;
+      }
+      if (!outcome.ok) {
+        this.#documentFailed(outcome.failure, { edit, revision });
+        return;
+      }
+      saved = outcome.data.document;
+      newIds = outcome.data.elementIds;
     }
-    const saved = outcome.data.document;
-    const newId = outcome.data.elementId;
+
     this.confirmed = saved;
     this.#presentedDraft = null;
     this.#presentedFill = null;
-    const index = saved.elements.findIndex((element) => element.id === newId);
-    const created = index >= 0 ? saved.elements[index] : null;
-    const snapshot = created ? snapshotElementOf(created) : null;
-    if (snapshot !== null) {
+    const records = newIds
+      .map((id) => {
+        const index = saved.elements.findIndex((element) => element.id === id);
+        const element = index >= 0 ? saved.elements[index] : null;
+        const snapshot = element ? snapshotElementOf(element) : null;
+        return snapshot ? { element: snapshot, index } : null;
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    if (records.length > 0) {
       projectHistory.push(this.projectId, {
-        created: { element: snapshot, index },
+        created: records,
         kind: 'create',
       });
     }
-    this.#wantedSelection = newId;
-    this.#syncActiveTarget(created ?? null);
+    this.#wantedSelection = newIds;
+    this.#syncActiveTarget(this.#activeEditElement());
   }
 
   async #commitDelete(target: ViewportTarget, document: DocumentSnapshot, edit: DeleteEdit): Promise<void> {
     const { revision } = document;
-    const index = document.elements.findIndex((element) => element.id === edit.elementId);
-    if (index < 0) {
+    const records = document.elements
+      .map((element, index) => {
+        if (!edit.elementIds.includes(element.id)) {
+          return null;
+        }
+        const snapshot = snapshotElementOf(element);
+        return snapshot ? { element: snapshot, index } : null;
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    if (records.length === 0) {
       return;
     }
-    const existing = document.elements[index];
-    const snapshot = snapshotElementOf(existing);
+    const elementIds = records.map((entry) => entry.element.id);
     const outcome = await call(() =>
       commands.deleteViewportElements({
         ...target,
-        elementIds: [edit.elementId],
+        elementIds,
         revision,
       }),
     );
@@ -1867,18 +1989,12 @@ export class ProjectViewport {
     this.confirmed = outcome.data;
     this.#presentedDraft = null;
     this.#presentedFill = null;
-    if (snapshot !== null) {
-      projectHistory.push(this.projectId, {
-        deleted: { element: snapshot, index },
-        kind: 'delete',
-      });
-    }
-    if (this.selectedId === edit.elementId) {
-      this.selectedId = null;
-    }
-    if (this.#wantedSelection === edit.elementId) {
-      this.#wantedSelection = null;
-    }
+    projectHistory.push(this.projectId, {
+      deleted: records,
+      kind: 'delete',
+    });
+    this.selectedIds = this.selectedIds.filter((id) => !elementIds.includes(id));
+    this.#wantedSelection = this.#wantedSelection.filter((id) => !elementIds.includes(id));
     this.#syncActiveTarget(this.#activeEditElement());
   }
 
@@ -1923,19 +2039,21 @@ export class ProjectViewport {
 
     const isCreateOrDelete = entry.kind === 'create' || entry.kind === 'delete';
     if (isCreateOrDelete) {
-      const targetRecord = entry.kind === 'create' ? entry.created : entry.deleted;
+      const targetRecords = entry.kind === 'create' ? entry.created : entry.deleted;
       const undoCreate = entry.kind === 'create' && edit.direction === 'undo';
       const redoDelete = entry.kind === 'delete' && edit.direction === 'redo';
       const shouldErase = undoCreate || redoDelete;
       if (shouldErase) {
-        const exists = document.elements.some((element) => element.id === targetRecord.element.id);
-        if (!exists) {
+        const elementIds = targetRecords
+          .map((record) => record.element.id)
+          .filter((id) => document.elements.some((element) => element.id === id));
+        if (elementIds.length === 0) {
           return;
         }
         const outcome = await call(() =>
           commands.deleteViewportElements({
             ...target,
-            elementIds: [targetRecord.element.id],
+            elementIds,
             revision,
           }),
         );
@@ -1953,48 +2071,75 @@ export class ProjectViewport {
         }
         this.confirmed = outcome.data;
         this.#presentedFill = null;
-        if (this.selectedId === targetRecord.element.id) {
-          this.selectedId = null;
-        }
-        if (this.#wantedSelection === targetRecord.element.id) {
-          this.#wantedSelection = null;
-        }
+        this.selectedIds = this.selectedIds.filter((id) => !elementIds.includes(id));
+        this.#wantedSelection = this.#wantedSelection.filter((id) => !elementIds.includes(id));
         this.#syncActiveTarget(this.#activeEditElement());
         return;
       }
 
-      const { element, index } = targetRecord;
-      const outcome = await call(() =>
-        commands.createViewportElement({
-          ...target,
-          elementId: element.id,
-          fill: element.fill,
-          height: element.height,
-          revision,
-          rotation: element.rotation,
-          stackingPosition: index,
-          width: element.width,
-          x: element.x,
-          y: element.y,
-        }),
-      );
-      if (this.#lease !== target.lease) {
-        return;
-      }
-      if (!outcome.ok) {
-        this.#documentFailed(outcome.failure, { edit, revision });
-        return;
+      let restoredDoc: DocumentSnapshot;
+      let restoredIds: string[];
+      if (targetRecords.length === 1) {
+        const [{ element, index }] = targetRecords;
+        const outcome = await call(() =>
+          commands.createViewportElement({
+            ...target,
+            elementId: element.id,
+            fill: element.fill,
+            height: element.height,
+            revision,
+            rotation: element.rotation,
+            stackingPosition: index,
+            width: element.width,
+            x: element.x,
+            y: element.y,
+          }),
+        );
+        if (this.#lease !== target.lease) {
+          return;
+        }
+        if (!outcome.ok) {
+          this.#documentFailed(outcome.failure, { edit, revision });
+          return;
+        }
+        restoredDoc = outcome.data.document;
+        restoredIds = [outcome.data.elementId];
+      } else {
+        const outcome = await call(() =>
+          commands.createViewportElements({
+            ...target,
+            elements: targetRecords.map(({ element, index }) => ({
+              elementId: element.id,
+              fill: element.fill,
+              height: element.height,
+              rotation: element.rotation,
+              stackingPosition: index,
+              width: element.width,
+              x: element.x,
+              y: element.y,
+            })),
+            revision,
+          }),
+        );
+        if (this.#lease !== target.lease) {
+          return;
+        }
+        if (!outcome.ok) {
+          this.#documentFailed(outcome.failure, { edit, revision });
+          return;
+        }
+        restoredDoc = outcome.data.document;
+        restoredIds = outcome.data.elementIds;
       }
       if (edit.direction === 'undo') {
         projectHistory.commitUndo(this.projectId);
       } else {
         projectHistory.commitRedo(this.projectId);
       }
-      this.confirmed = outcome.data.document;
+      this.confirmed = restoredDoc;
       this.#presentedFill = null;
-      const restored = this.elementById(outcome.data.elementId);
-      this.#wantedSelection = outcome.data.elementId;
-      this.#syncActiveTarget(restored);
+      this.#wantedSelection = restoredIds;
+      this.#syncActiveTarget(this.#activeEditElement());
       return;
     }
 
@@ -2299,7 +2444,7 @@ export class ProjectViewport {
       const draft = writable ? this.#draftPreview : null;
       const needDraft = writable && !sameNullableRect(draft, this.#presentedDraft);
       const selection = this.#wantedSelection;
-      const needSelection = this.canSelect && selection !== this.selectedId;
+      const needSelection = this.canSelect && !sameSelection(selection, this.selectedIds);
       const previewsSettled = !needFill && !needGeometry && !needRotation && !needView && !needDraft;
       const place = placement && needPlacement && (!placement.visible || previewsSettled);
       let update: () => ReturnType<typeof commands.placeViewport>;
@@ -2323,7 +2468,7 @@ export class ProjectViewport {
         update = () =>
           commands.setViewportColor({ ...target, elementId: pendingFill.elementId, fill: pendingFill.fill });
       } else if (needSelection) {
-        update = () => commands.setViewportSelection({ ...target, elementId: selection });
+        update = () => commands.setViewportSelection({ ...target, elementIds: [...selection] });
       } else if (needGeometry) {
         update = () => commands.setViewportGeometry({ ...activeScope, ...geometry });
       } else if (needRotation) {
@@ -2368,8 +2513,8 @@ export class ProjectViewport {
         this.#presentedGeometry = saved;
         this.#presentedRotation = savedRotation;
       } else if (needSelection) {
-        this.selectedId = selection;
-        if (selection === null) {
+        this.selectedIds = [...selection];
+        if (selection.length !== 1) {
           this.#presentedGeometry = saved;
           this.#presentedRotation = savedRotation;
         }

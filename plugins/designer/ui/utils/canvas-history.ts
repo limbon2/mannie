@@ -25,8 +25,8 @@ export type CanvasHistoryEntry =
   | { after: number; before: number; elementId: string; kind: 'rotation' }
   | { after: readonly string[]; before: readonly string[]; kind: 'order' }
   | { after: string; before: string; elementId: string; kind: 'fill' }
-  | { created: IndexedElement; kind: 'create' }
-  | { deleted: IndexedElement; kind: 'delete' };
+  | { created: readonly IndexedElement[]; kind: 'create' }
+  | { deleted: readonly IndexedElement[]; kind: 'delete' };
 
 export interface HistoryStack<T> {
   readonly future: readonly T[];

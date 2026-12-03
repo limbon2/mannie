@@ -416,6 +416,83 @@ impl DesignerStore {
         }
     }
 
+    /// Inserts or restores one or more elements at exact stacking positions in one transaction.
+    pub(crate) async fn create_elements(
+        &self,
+        project_id: &str,
+        confirmed: &DocumentSnapshot,
+        items: Vec<(Option<usize>, DocumentElement)>,
+        created_at: i64,
+    ) -> Result<DocumentSnapshot, DocumentFailure> {
+        if items.is_empty() {
+            return Err(DocumentFailure::StaleRevision);
+        }
+        if confirmed.elements.len().saturating_add(items.len()) > MAX_SHAPES {
+            return Err(DocumentFailure::ElementLimitReached);
+        }
+
+        let mut new_ids = HashSet::with_capacity(items.len());
+        for (_, element) in &items {
+            if !element.valid() {
+                return Err(DocumentFailure::StorageFailed);
+            }
+            let already_exists = confirmed.element(&element.id).is_some();
+            let duplicated_in_batch = !new_ids.insert(element.id.clone());
+            if already_exists || duplicated_in_batch {
+                return Err(DocumentFailure::StaleRevision);
+            }
+        }
+
+        let revision = confirmed
+            .revision
+            .checked_add(1)
+            .ok_or(DocumentFailure::StorageFailed)?;
+
+        let mut indexed: Vec<(usize, DocumentElement)> = Vec::new();
+        let mut appended: Vec<DocumentElement> = Vec::new();
+        for (position, element) in items {
+            if let Some(index) = position {
+                indexed.push((index, element));
+            } else {
+                appended.push(element);
+            }
+        }
+        indexed.sort_by_key(|(index, _)| *index);
+
+        let mut final_elements = confirmed.elements.clone();
+        for (index, element) in indexed {
+            let clamped = index.min(final_elements.len());
+            final_elements.insert(clamped, element);
+        }
+        final_elements.extend(appended);
+
+        let mut batch = revision_batch(project_id, confirmed.revision);
+        for (index, element) in final_elements.iter().enumerate() {
+            let stacking_position =
+                u32::try_from(index).map_err(|_out_of_range| DocumentFailure::StorageFailed)?;
+            if new_ids.contains(&element.id) {
+                let insert =
+                    insert_element_statement(project_id, element, stacking_position, created_at);
+                batch = batch.push(insert, Expect::Changes(1));
+            } else if confirmed.index_of(&element.id) != Some(index) {
+                let update = Statement::new(SET_STACKING_POSITION)
+                    .bind(project_id)
+                    .bind(element.id.as_str())
+                    .bind(stacking_position);
+                batch = batch.push(update, Expect::Changes(1));
+            }
+        }
+
+        match self.api.write(batch, Durability::Full).await {
+            Ok(_) => Ok(DocumentSnapshot {
+                revision,
+                elements: final_elements,
+            }),
+            Err(StoreError::Expectation { .. }) => Err(DocumentFailure::StaleRevision),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Removes the requested elements in one erasing transaction (Designer ADR-0002, ADR-0048).
     pub(crate) async fn delete_elements(
         &self,
