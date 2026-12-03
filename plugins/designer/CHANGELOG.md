@@ -13,3 +13,4 @@ Each change to the plugin adds one line under Unreleased, below its kind of chan
 - Adds X, Y, Width and Height fields that preview changes to the selected rectangle while typing and save on Enter or leaving the field.
 - Moves the selected rectangle by dragging on the canvas with pointer capture or nudging with arrow keys, clamping to document bounds and writing once per gesture.
 - Draws corner handles on the selected rectangle and resizes from corners or edges, with Shift to preserve aspect ratio and Alt to resize from the center.
+- Adds per-project session undo and redo for completed geometry and fill edits with toolbar buttons and Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y shortcuts.

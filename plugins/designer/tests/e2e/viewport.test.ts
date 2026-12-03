@@ -34,6 +34,8 @@ const GEOMETRY_PROJECT = 'Geometry edits';
 const GEOMETRY_REFERENCE = 'Geometry reference';
 const MOVE_PROJECT = 'Move rectangle';
 const RESIZE_PROJECT = 'Resize rectangle';
+const HISTORY_PROJECT = 'Undo redo';
+const HISTORY_SECOND_PROJECT = 'Undo redo separate';
 const GEOMETRY_FIELDS = ['x', 'y', 'width', 'height'] as const;
 const visibleTestWindow = process.platform === 'win32' && process.env.MANNIE_E2E_SHOW_WINDOW !== undefined;
 const readScreen = fileURLToPath(new URL('./support/screen-pixels.ps1', import.meta.url));
@@ -1409,6 +1411,149 @@ describe('Designer native viewport', () => {
     await expect(widthField).toHaveValue(String(afterBoth.width));
     await expect(heightField).toHaveValue(String(afterBoth.height));
     await checkSelectionEdge(true, afterBoth);
+  });
+
+  it('undoes and redoes ten mixed edits, keeps projects separate and resets history on reload', async function () {
+    if (process.platform !== 'win32') {
+      this.skip();
+    }
+    await createProject(HISTORY_PROJECT);
+    await $(SLIDER).waitForEnabled();
+    await checkHue(0, RED);
+
+    const undoButton = $('[data-designer-undo]');
+    const redoButton = $('[data-designer-redo]');
+    const xField = $(geometryField('x'));
+    const yField = $(geometryField('y'));
+    const widthField = $(geometryField('width'));
+    const heightField = $(geometryField('height'));
+
+    await expect(undoButton).toBeDisabled();
+    await expect(redoButton).toBeDisabled();
+
+    await clickCanvas(SEED.x + 24, SEED.y + 24);
+    await checkSelectionEdge(true, SEED);
+
+    const baseRevision = Number(storedElement(HISTORY_PROJECT).revision);
+    const states = [{ height: SEED.height, hue: 0, width: SEED.width, x: SEED.x, y: SEED.y }];
+
+    const commitField = async (field: keyof typeof SEED, value: string, expectedRev: number) => {
+      await $(geometryField(field)).click();
+      await replaceFocusedValue(value);
+      await browser.keys(Key.Enter);
+      await browser.waitUntil(() => storedElement(HISTORY_PROJECT).revision === expectedRev);
+      const saved = storedElement(HISTORY_PROJECT);
+      states.push({
+        height: Number(saved.height),
+        hue: Number(saved.hue),
+        width: Number(saved.width),
+        x: Number(saved.x),
+        y: Number(saved.y),
+      });
+    };
+
+    const stepHue = async (steps: number, expectedRev: number) => {
+      await browser.execute((selector) => document.querySelector<HTMLElement>(selector)?.focus(), SLIDER);
+      for (let index = 0; index < steps; index += 1) {
+        await browser.keys(Key.ArrowRight);
+      }
+      await browser.waitUntil(() => storedElement(HISTORY_PROJECT).revision === expectedRev);
+      const saved = storedElement(HISTORY_PROJECT);
+      states.push({
+        height: Number(saved.height),
+        hue: Number(saved.hue),
+        width: Number(saved.width),
+        x: Number(saved.x),
+        y: Number(saved.y),
+      });
+    };
+
+    // Ten mixed edits across geometry fields and fill hue.
+    await commitField('x', '74', baseRevision + 1);
+    await stepHue(1, baseRevision + 2);
+    await commitField('y', '84', baseRevision + 3);
+    await commitField('width', '260', baseRevision + 4);
+    await stepHue(1, baseRevision + 5);
+    await commitField('height', '180', baseRevision + 6);
+    await commitField('x', '90', baseRevision + 7);
+    await commitField('y', '100', baseRevision + 8);
+    await stepHue(1, baseRevision + 9);
+    await commitField('width', '220', baseRevision + 10);
+
+    // Switch to another project and confirm separate history.
+    await createProject(HISTORY_SECOND_PROJECT);
+    await $(SLIDER).waitForEnabled();
+    await expect(undoButton).toBeDisabled();
+    await expect(redoButton).toBeDisabled();
+
+    // Return to the first project: undo stack is preserved.
+    await clickWithText('[data-designer-projects] button', HISTORY_PROJECT);
+    await $(SLIDER).waitForEnabled();
+    await expect(undoButton).toBeEnabled();
+    await clickCanvas(90 + 24, 100 + 24);
+
+    // Undo all 10 edits (alternating Ctrl+Z and Undo button).
+    let expectedRevision = baseRevision + 10;
+    for (let index = 9; index >= 0; index -= 1) {
+      expectedRevision += 1;
+      if (index % 2 === 0) {
+        await browser.keys([Key.Ctrl, 'z']);
+      } else {
+        await undoButton.click();
+      }
+      await browser.waitUntil(() => storedElement(HISTORY_PROJECT).revision === expectedRevision);
+      const expected = states[index];
+      if (!expected) {
+        throw new Error(`missing recorded state ${String(index)}`);
+      }
+      expect(storedElement(HISTORY_PROJECT)).toMatchObject(expected);
+      await expect(xField).toHaveValue(String(expected.x));
+      await expect(yField).toHaveValue(String(expected.y));
+      await expect(widthField).toHaveValue(String(expected.width));
+      await expect(heightField).toHaveValue(String(expected.height));
+    }
+    await expect(undoButton).toBeDisabled();
+    await expect(redoButton).toBeEnabled();
+
+    // Redo all 10 edits (alternating Ctrl+Y and Redo button).
+    for (let index = 1; index <= 10; index += 1) {
+      expectedRevision += 1;
+      if (index % 2 === 0) {
+        await browser.keys([Key.Ctrl, 'y']);
+      } else {
+        await redoButton.click();
+      }
+      await browser.waitUntil(() => storedElement(HISTORY_PROJECT).revision === expectedRevision);
+      const expected = states[index];
+      if (!expected) {
+        throw new Error(`missing recorded state ${String(index)}`);
+      }
+      expect(storedElement(HISTORY_PROJECT)).toMatchObject(expected);
+      await expect(xField).toHaveValue(String(expected.x));
+      await expect(yField).toHaveValue(String(expected.y));
+      await expect(widthField).toHaveValue(String(expected.width));
+      await expect(heightField).toHaveValue(String(expected.height));
+    }
+    await expect(redoButton).toBeDisabled();
+
+    // Undo once, make a new edit, and confirm redo clears.
+    expectedRevision += 1;
+    await undoButton.click();
+    await browser.waitUntil(() => storedElement(HISTORY_PROJECT).revision === expectedRevision);
+    await expect(redoButton).toBeEnabled();
+    expectedRevision += 1;
+    await commitField('height', '150', expectedRevision);
+    await expect(redoButton).toBeDisabled();
+
+    // Reloading starts with empty history while keeping the saved document.
+    await browser.refresh();
+    await waitForApp();
+    await $(ENTRY).click();
+    await clickWithText('[data-designer-projects] button', HISTORY_PROJECT);
+    await $(SLIDER).waitForEnabled();
+    await expect(undoButton).toBeDisabled();
+    await expect(redoButton).toBeDisabled();
+    expect(storedElement(HISTORY_PROJECT)).toMatchObject({ height: 150 });
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

@@ -25,6 +25,7 @@ import {
   geometryOf,
   sameGeometry,
 } from '../utils/canvas-geometry.js';
+import type { HistoryDirection } from '../utils/canvas-history.js';
 import {
   type DragState,
   type DragTransition,
@@ -49,6 +50,7 @@ import {
 } from '../utils/canvas-resize.js';
 import { hitsElement, nextSelection, type Point, type SelectionInput } from '../utils/canvas-selection.js';
 
+import { projectHistory } from './canvas-history.svelte.js';
 import { GeometryFields } from './geometry-fields.svelte.js';
 
 const NUDGE_COMMIT_DELAY_MS = 350;
@@ -95,7 +97,12 @@ interface RectangleEdit {
   rect: LayerRect;
 }
 
-type Edit = GeometryEdit | PositionEdit | RectangleEdit | { field: 'hue'; value: number };
+interface HistoryEdit {
+  direction: HistoryDirection;
+  field: 'history';
+}
+
+type Edit = GeometryEdit | HistoryEdit | PositionEdit | RectangleEdit | { field: 'hue'; value: number };
 
 interface FailedEdit {
   edit: Edit;
@@ -164,6 +171,7 @@ export class ProjectViewport {
   #drag: DragState = IDLE_DRAG;
   #resize: ResizeState = IDLE_RESIZE;
   #nudge: NudgeState = IDLE_NUDGE;
+  #nudgePending = $state(false);
   #suppressClick = false;
   #heldNudgeKeys: NudgeDirection[] = [];
   #nudgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -210,6 +218,37 @@ export class ProjectViewport {
     const hasSelection = this.#wantedSelection !== null;
     const hasDocument = this.confirmed !== null;
     return this.canSelect && hasSelection && hasDocument && !this.dragActive;
+  }
+
+  get canUndo(): boolean {
+    const hasEntry = projectHistory.canUndo(this.projectId) || this.#nudgePending;
+    return this.canEdit && !this.dragActive && hasEntry;
+  }
+
+  get canRedo(): boolean {
+    const hasEntry = projectHistory.canRedo(this.projectId);
+    return this.canEdit && !this.dragActive && !this.#nudgePending && hasEntry;
+  }
+
+  undo(): void {
+    if (!this.canUndo) {
+      return;
+    }
+    this.#cancelHue();
+    this.#fields.cancelDrafts();
+    this.flushNudge();
+    this.#commits.push({ direction: 'undo', field: 'history' });
+    this.#update();
+  }
+
+  redo(): void {
+    if (!this.canRedo) {
+      return;
+    }
+    this.#cancelHue();
+    this.#fields.cancelDrafts();
+    this.#commits.push({ direction: 'redo', field: 'history' });
+    this.#update();
   }
 
   get cursor(): ResizeCursor {
@@ -294,6 +333,7 @@ export class ProjectViewport {
       return;
     }
     const current = this.#presentedGeometry ?? this.#fields.accepted ?? geometryOf(this.confirmed.element);
+
     this.#hoverHandle = current ? hitResizeHandle(client, bounds, current, this.#placement.clip) : null;
   }
 
@@ -326,6 +366,7 @@ export class ProjectViewport {
           rect: current,
           shift: input.shift,
         });
+
         this.#resize = transition.state;
         this.#syncGestureFlags();
         this.#update();
@@ -542,6 +583,7 @@ export class ProjectViewport {
     });
 
     this.#nudge = transition.state;
+    this.#nudgePending = this.#nudge.kind === 'nudging';
     if (transition.effect.kind === 'preview') {
       this.#gesturePreview = transition.effect.rect;
       this.#update();
@@ -557,6 +599,7 @@ export class ProjectViewport {
     const transition = reduceNudge(this.#nudge, { kind: 'flush' });
 
     this.#nudge = transition.state;
+    this.#nudgePending = false;
     if (transition.effect.kind === 'commit') {
       const { rect } = transition.effect;
 
@@ -591,6 +634,7 @@ export class ProjectViewport {
     this.#drag = IDLE_DRAG;
     this.#resize = IDLE_RESIZE;
     this.#nudge = IDLE_NUDGE;
+    this.#nudgePending = false;
     this.activeHandle = null;
     this.#hoverHandle = null;
     this.dragActive = false;
@@ -873,23 +917,67 @@ export class ProjectViewport {
     }
   }
 
-  async #commit(target: ViewportTarget, document: DocumentSnapshot, edit: Edit): Promise<void> {
+  async #commitHistory(target: ViewportTarget, document: DocumentSnapshot, edit: HistoryEdit): Promise<void> {
     const { element, revision } = document;
+    const entry =
+      edit.direction === 'undo' ? projectHistory.peekUndo(this.projectId) : projectHistory.peekRedo(this.projectId);
+    if (entry?.elementId !== element.id) {
+      return;
+    }
+    const scope = { ...target, elementId: element.id, revision };
+    const outcome = await call(() => {
+      if (entry.kind === 'hue') {
+        const hue = edit.direction === 'undo' ? entry.before : entry.after;
+        return commands.commitViewportColor({ ...scope, hue });
+      }
+      const rect = edit.direction === 'undo' ? entry.before : entry.after;
+      return commands.commitViewportGeometry({ ...scope, ...rect });
+    });
+    if (this.#lease !== target.lease) {
+      return;
+    }
+    if (!outcome.ok) {
+      this.#documentFailed(outcome.failure, { edit, elementId: element.id, revision });
+      return;
+    }
+    if (edit.direction === 'undo') {
+      projectHistory.commitUndo(this.projectId);
+    } else {
+      projectHistory.commitRedo(this.projectId);
+    }
+    this.confirmed = outcome.data;
+    if (!this.#draft) {
+      this.hue = outcome.data.element.hue;
+    }
+    this.#lastCommit = outcome.data.element.hue;
+    this.#sentHue = outcome.data.element.hue;
+    this.#presentedGeometry = geometryOf(outcome.data.element);
+    if (!this.#commits.some((pending) => pending.field !== 'hue')) {
+      this.#fields.accept(this.#presentedGeometry);
+    }
+  }
+
+  async #commit(target: ViewportTarget, document: DocumentSnapshot, edit: Edit): Promise<void> {
+    if (edit.field === 'history') {
+      await this.#commitHistory(target, document, edit);
+      return;
+    }
+    const { element, revision } = document;
+    const previousGeometry = geometryOf(element);
+    const previousHue = element.hue;
     const scope = { ...target, elementId: element.id, revision };
     let targetGeometry: LayerRect | null = null;
     if (edit.field === 'rectangle') {
-      const current = geometryOf(element);
-      if (!current || sameGeometry(edit.rect, current)) {
+      if (!previousGeometry || sameGeometry(edit.rect, previousGeometry)) {
         return;
       }
       targetGeometry = edit.rect;
     } else if (edit.field === 'position') {
-      const current = geometryOf(element);
-      if (!current) {
+      if (!previousGeometry) {
         return;
       }
-      targetGeometry = movedRectangle({ ...current, x: edit.x, y: edit.y }, 0, 0);
-      if (sameGeometry(targetGeometry, current)) {
+      targetGeometry = movedRectangle({ ...previousGeometry, x: edit.x, y: edit.y }, 0, 0);
+      if (sameGeometry(targetGeometry, previousGeometry)) {
         return;
       }
     } else if (edit.value === element[edit.field]) {
@@ -930,8 +1018,30 @@ export class ProjectViewport {
       return;
     }
     this.confirmed = outcome.data;
+    this.#lastCommit = outcome.data.element.hue;
     this.#sentHue = outcome.data.element.hue;
     this.#presentedGeometry = geometryOf(outcome.data.element);
+    if (edit.field === 'hue') {
+      if (outcome.data.element.hue !== previousHue) {
+        projectHistory.push(this.projectId, {
+          after: outcome.data.element.hue,
+          before: previousHue,
+          elementId: element.id,
+          kind: 'hue',
+        });
+      }
+    } else if (
+      previousGeometry &&
+      this.#presentedGeometry &&
+      !sameGeometry(previousGeometry, this.#presentedGeometry)
+    ) {
+      projectHistory.push(this.projectId, {
+        after: this.#presentedGeometry,
+        before: previousGeometry,
+        elementId: element.id,
+        kind: 'geometry',
+      });
+    }
     if (!this.#commits.some((pending) => pending.field !== 'hue')) {
       this.#fields.accept(this.#presentedGeometry);
     }

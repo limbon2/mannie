@@ -7,8 +7,10 @@ import type {
   GraphicsEvent,
   ViewportGeometry,
 } from '../../../ui/generated/bindings.js';
+import { projectHistory } from '../../../ui/state/canvas-history.svelte.js';
 import { ProjectViewport } from '../../../ui/state/viewport.svelte.js';
-import { formatGeometryValue } from '../../../ui/utils/canvas-geometry.js';
+import { formatGeometryValue, geometryOf } from '../../../ui/utils/canvas-geometry.js';
+import { MAX_HISTORY_ENTRIES } from '../../../ui/utils/canvas-history.js';
 
 type Deliver = (items: readonly Ipc.ChannelMessage<GraphicsEvent>[]) => void;
 const core = vi.hoisted(() => ({
@@ -98,6 +100,7 @@ async function selectedViewport(): Promise<ProjectViewport> {
 
 beforeEach(() => {
   core.deliver.length = 0;
+  projectHistory.clearAll();
   vi.resetAllMocks();
   core.followViewport.mockResolvedValue({ data: 2, status: 'ok' });
   core.setViewportColor.mockResolvedValue(ok);
@@ -966,5 +969,216 @@ describe('the Designer viewport', () => {
     ready('recovered', 2);
     await vi.waitFor(() => expect(session.loading).toBe(false));
     expect(session.failure).toBeNull();
+  });
+});
+
+describe('undo and redo history', () => {
+  it('undoes and redoes ten mixed geometry and fill edits in exact order and clears redo after a new edit', async () => {
+    const session = await selectedViewport();
+    expect(session.canUndo).toBe(false);
+    expect(session.canRedo).toBe(false);
+
+    interface RecordedState {
+      height: number;
+      hue: number;
+      width: number;
+      x: number;
+      y: number;
+    }
+
+    const states: RecordedState[] = [{ height: 160, hue: 0, width: 240, x: 64, y: 64 }];
+    const capture = (): RecordedState => {
+      const el = session.confirmed?.element;
+      const geometry = el ? geometryOf(el) : null;
+      if (!el || !geometry) {
+        throw new Error('missing element');
+      }
+      return { ...geometry, hue: el.hue };
+    };
+
+    const waitForRev = async (rev: number) => {
+      await vi.waitFor(() => expect(session.confirmed?.revision).toBe(rev));
+      states.push(capture());
+    };
+
+    // 1. Hue commit
+    session.changeHue(30);
+    session.commitHue(30);
+    await waitForRev(2);
+
+    // 2. Geometry field X
+    session.changeGeometry('x', '80');
+    session.commitGeometry('x');
+    await waitForRev(3);
+
+    // 3. Drag move (single entry)
+    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
+    session.place({ bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true });
+    await vi.waitFor(() =>
+      expect(session.beginDrag({ bounds: wideRect, client: { x: 100, y: 100 }, pointerId: 1 })).toBe(true),
+    );
+    session.moveDrag(1, { x: 120, y: 115 });
+    session.endDrag(1, { x: 120, y: 115 });
+    await waitForRev(4);
+
+    // 4. Hue commit
+    session.changeHue(120);
+    session.commitHue(120);
+    await waitForRev(5);
+
+    // 5. Corner resize SE (single entry)
+    const beforeResize = capture();
+    const se = { x: beforeResize.x + beforeResize.width, y: beforeResize.y + beforeResize.height };
+    session.beginDrag({ bounds: wideRect, client: se, pointerId: 2 });
+    session.moveDrag(2, { x: se.x + 20, y: se.y + 10 });
+    session.endDrag(2, { x: se.x + 20, y: se.y + 10 });
+    await waitForRev(6);
+
+    // 6. Arrow-key nudge run coalesced into one entry
+    session.nudgeKeyDown('right', false);
+    session.nudgeKeyDown('right', true);
+    session.flushNudge();
+    await waitForRev(7);
+
+    // 7. Geometry field Y
+    session.changeGeometry('y', '95');
+    session.commitGeometry('y');
+    await waitForRev(8);
+
+    // 8. Geometry field width
+    session.changeGeometry('width', '210');
+    session.commitGeometry('width');
+    await waitForRev(9);
+
+    // 9. Hue commit
+    session.changeHue(240);
+    session.commitHue(240);
+    await waitForRev(10);
+
+    // 10. Geometry field height
+    session.changeGeometry('height', '145');
+    session.commitGeometry('height');
+    await waitForRev(11);
+
+    expect(states).toHaveLength(11);
+
+    // Undo all 10 edits one by one and verify each matches its exact recorded snapshot.
+    for (let index = 9; index >= 0; index -= 1) {
+      expect(session.canUndo).toBe(true);
+      const beforeRev = session.confirmed?.revision ?? 0;
+      session.undo();
+      await vi.waitFor(() => expect(session.confirmed?.revision).toBe(beforeRev + 1));
+      expect(capture()).toEqual(states[index]);
+      expect(session.hue).toBe(states[index].hue);
+    }
+    expect(session.canUndo).toBe(false);
+    expect(session.canRedo).toBe(true);
+
+    // Redo all 10 edits one by one and verify each matches.
+    for (let index = 1; index <= 10; index += 1) {
+      expect(session.canRedo).toBe(true);
+      const beforeRev = session.confirmed?.revision ?? 0;
+      session.redo();
+      await vi.waitFor(() => expect(session.confirmed?.revision).toBe(beforeRev + 1));
+      expect(capture()).toEqual(states[index]);
+      expect(session.hue).toBe(states[index].hue);
+    }
+    expect(session.canRedo).toBe(false);
+
+    // Undo twice, then make a new edit: redo stack clears.
+    const revBeforeBranch = session.confirmed?.revision ?? 0;
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeBranch + 1));
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeBranch + 2));
+    expect(session.canRedo).toBe(true);
+    session.changeHue(300);
+    session.commitHue(300);
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeBranch + 3));
+    expect(session.canRedo).toBe(false);
+    expect(session.hue).toBe(300);
+  });
+
+  it('keeps history separate per project across switches and adds no entry on cancelled or failed commands', async () => {
+    const first = new ProjectViewport('project-a');
+    await first.open();
+    ready('lease-a', 0);
+    await vi.waitFor(() => expect(first.canEdit).toBe(true));
+
+    // Cancelled drag adds no entry.
+    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
+    first.place({ bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true });
+    await vi.waitFor(() => expect(first.canSelect).toBe(true));
+    first.beginDrag({ bounds: wideRect, client: { x: 100, y: 100 }, pointerId: 1 });
+    first.moveDrag(1, { x: 140, y: 140 });
+    first.cancelDrag(1);
+    expect(first.canUndo).toBe(false);
+
+    // Failed commit adds no entry.
+    core.commitViewportColor.mockResolvedValueOnce(storeFailure(snapshot(0, 1)));
+    first.changeHue(90);
+    first.commitHue(90);
+    await vi.waitFor(() => expect(first.documentError).not.toBeNull());
+    expect(projectHistory.canUndo('project-a')).toBe(false);
+
+    // Retry succeeds and adds one entry.
+    first.retryDocument();
+    await vi.waitFor(() => expect(first.confirmed?.revision).toBe(2));
+    expect(first.canUndo).toBe(true);
+    first.dispose();
+
+    // Second project has empty history of its own.
+    core.readViewportDocument.mockResolvedValueOnce(readResult(10, 1));
+    const second = new ProjectViewport('project-b');
+    await second.open();
+    ready('lease-b', 1);
+    await vi.waitFor(() => expect(second.canEdit).toBe(true));
+    expect(second.canUndo).toBe(false);
+    second.changeHue(50);
+    second.commitHue(50);
+    await vi.waitFor(() => expect(second.confirmed?.revision).toBe(2));
+    expect(second.canUndo).toBe(true);
+    second.dispose();
+
+    // Returning to project A keeps its undo stack intact.
+    core.readViewportDocument.mockResolvedValueOnce(readResult(90, 2));
+    const firstAgain = new ProjectViewport('project-a');
+    await firstAgain.open();
+    ready('lease-a2', 2);
+    await vi.waitFor(() => expect(firstAgain.canEdit).toBe(true));
+    expect(firstAgain.canUndo).toBe(true);
+
+    // A failed undo leaves the stack intact and retries cleanly.
+    core.commitViewportColor.mockResolvedValueOnce(storeFailure(snapshot(90, 2)));
+    firstAgain.undo();
+    await vi.waitFor(() => expect(firstAgain.documentError).not.toBeNull());
+    expect(projectHistory.canUndo('project-a')).toBe(true);
+    expect(projectHistory.canRedo('project-a')).toBe(false);
+
+    core.readViewportDocument.mockResolvedValueOnce(readResult(90, 2));
+    firstAgain.retryDocument();
+    await vi.waitFor(() => expect(firstAgain.confirmed?.revision).toBe(3));
+    expect(firstAgain.hue).toBe(0);
+    expect(firstAgain.canUndo).toBe(false);
+    expect(firstAgain.canRedo).toBe(true);
+    firstAgain.dispose();
+  });
+
+  it('flushes a pending nudge before undoing and enforces the 100-entry cap', async () => {
+    const session = await selectedViewport();
+    session.nudgeKeyDown('right', true);
+    expect(session.canUndo).toBe(true);
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(3));
+    expect(session.confirmed?.element.x).toBe(64);
+    expect(session.canUndo).toBe(false);
+    expect(session.canRedo).toBe(true);
+
+    for (let step = 1; step <= MAX_HISTORY_ENTRIES + 3; step += 1) {
+      session.changeHue(step);
+      session.commitHue(step);
+    }
+    await vi.waitFor(() => expect(session.confirmed?.element.hue).toBe(MAX_HISTORY_ENTRIES + 3));
+    expect(projectHistory.stack('drawing').past).toHaveLength(MAX_HISTORY_ENTRIES);
   });
 });

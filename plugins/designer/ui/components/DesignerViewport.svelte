@@ -4,12 +4,15 @@
   import * as Field from '@mannie/plugin-sdk/components/field';
   import { Slider } from '@mannie/plugin-sdk/components/slider';
   import { formatCount } from '@mannie/plugin-sdk/format';
+  import Redo2Icon from '@mannie/plugin-sdk/icons/redo-2';
+  import Undo2Icon from '@mannie/plugin-sdk/icons/undo-2';
   import { onMount, untrack } from 'svelte';
 
   import type { ProjectView } from '../generated/bindings.js';
   import { m } from '../generated/messages.js';
   import { ProjectViewport } from '../state/viewport.svelte.js';
   import { formatGeometryValue } from '../utils/canvas-geometry.js';
+  import { historyShortcutOf } from '../utils/canvas-history.js';
   import { nudgeDirectionOf } from '../utils/canvas-move.js';
   import { hasGeometry } from '../utils/canvas-selection.js';
   import { watchViewport } from '../utils/viewport-placement.js';
@@ -74,6 +77,25 @@
     viewport.commitHue(hue);
   }
 
+  const nonTextInputTypes = new Set(['button', 'checkbox', 'radio']);
+
+  function isTextInputTarget(target: EventTarget | null): boolean {
+    if (target instanceof HTMLTextAreaElement) {
+      return true;
+    }
+    if (target instanceof HTMLInputElement) {
+      return !nonTextInputTypes.has(target.type);
+    }
+    if (target instanceof HTMLElement) {
+      return target.isContentEditable;
+    }
+    return false;
+  }
+
+  function hasOpenDialog(): boolean {
+    return document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
+  }
+
   function handleWindowKeyDown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
       viewport.cancelPreview();
@@ -86,6 +108,17 @@
         event.preventDefault();
       }
       viewport.updateResizeModifiers({ alt: event.altKey, shift: event.shiftKey });
+      return;
+    }
+    const shortcut = historyShortcutOf(event);
+    const canHandleHistory = shortcut !== null && !isTextInputTarget(event.target) && !hasOpenDialog();
+    if (canHandleHistory) {
+      event.preventDefault();
+      if (shortcut === 'undo') {
+        viewport.undo();
+      } else {
+        viewport.redo();
+      }
     }
   }
 
@@ -261,7 +294,37 @@
 />
 
 <div class="flex min-h-0 flex-1 flex-col gap-4 p-4" data-designer-project={project.id}>
-  <h2 class="shrink-0 truncate text-base font-medium" data-content="">{project.name}</h2>
+  <div class="flex shrink-0 items-center justify-between gap-2">
+    <h2 class="min-w-0 truncate text-base font-medium" data-content="">{project.name}</h2>
+    <div class="flex shrink-0 items-center gap-1" data-designer-toolbar="">
+      <Button
+        aria-label={m.designer_undo()}
+        data-designer-undo=""
+        disabled={!viewport.canUndo}
+        size="sm"
+        title={m.designer_undo()}
+        variant="outline"
+        onclick={() => viewport.undo()}
+      >
+        <Undo2Icon class="size-4" />
+        <span>{m.designer_undo()}</span>
+      </Button>
+
+      <Button
+        aria-label={m.designer_redo()}
+        data-designer-redo=""
+        disabled={!viewport.canRedo}
+        size="sm"
+        title={m.designer_redo()}
+        variant="outline"
+        onclick={() => viewport.redo()}
+      >
+        <Redo2Icon class="size-4" />
+        <span>{m.designer_redo()}</span>
+      </Button>
+    </div>
+  </div>
+
   <Field.Field class="max-w-sm shrink-0">
     <div class="flex items-baseline justify-between gap-4">
       <Field.Title id={labelId}>{m.designer_rectangle_color()}</Field.Title>
