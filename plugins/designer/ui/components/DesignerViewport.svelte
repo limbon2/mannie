@@ -74,9 +74,29 @@
     viewport.commitHue(hue);
   }
 
-  function cancelOnEscape(event: KeyboardEvent): void {
+  function handleWindowKeyDown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
       viewport.cancelPreview();
+      return;
+    }
+    const resizing = viewport.activeHandle !== null;
+    const isResizeModifier = event.key === 'Shift' || event.key === 'Alt';
+    if (resizing && isResizeModifier) {
+      if (event.key === 'Alt') {
+        event.preventDefault();
+      }
+      viewport.updateResizeModifiers({ alt: event.altKey, shift: event.shiftKey });
+    }
+  }
+
+  function handleWindowKeyUp(event: KeyboardEvent): void {
+    const resizing = viewport.activeHandle !== null;
+    const isResizeModifier = event.key === 'Shift' || event.key === 'Alt';
+    if (resizing && isResizeModifier) {
+      if (event.key === 'Alt') {
+        event.preventDefault();
+      }
+      viewport.updateResizeModifiers({ alt: event.altKey, shift: event.shiftKey });
     }
   }
 
@@ -115,9 +135,11 @@
     }
     const bounds = placeholder.getBoundingClientRect();
     const started = viewport.beginDrag({
+      alt: event.altKey,
       bounds,
       client: { x: event.clientX, y: event.clientY },
       pointerId: event.pointerId,
+      shift: event.shiftKey,
     });
     if (started) {
       capturePointer(event.currentTarget, event.pointerId);
@@ -125,11 +147,27 @@
   }
 
   function updatePointerMove(event: CanvasPointerEvent): void {
-    viewport.moveDrag(event.pointerId, { x: event.clientX, y: event.clientY });
+    const client = { x: event.clientX, y: event.clientY };
+    if (viewport.dragActive) {
+      viewport.moveDrag(event.pointerId, client, { alt: event.altKey, shift: event.shiftKey });
+      return;
+    }
+    if (!viewport.canEditGeometry) {
+      viewport.leaveCanvas();
+      return;
+    }
+    const placeholder = event.currentTarget.parentElement;
+    if (placeholder) {
+      viewport.hoverCanvas(placeholder.getBoundingClientRect(), client);
+    }
   }
 
   function finishPointerMove(event: CanvasPointerEvent): void {
-    viewport.endDrag(event.pointerId, { x: event.clientX, y: event.clientY });
+    viewport.endDrag(
+      event.pointerId,
+      { x: event.clientX, y: event.clientY },
+      { alt: event.altKey, shift: event.shiftKey },
+    );
     releaseCapture(event.currentTarget, event.pointerId);
   }
 
@@ -137,6 +175,12 @@
     viewport.cancelDrag(event.pointerId);
     if (capturedPointerId === event.pointerId) {
       capturedPointerId = null;
+    }
+  }
+
+  function handlePointerLeave(): void {
+    if (!viewport.dragActive) {
+      viewport.leaveCanvas();
     }
   }
 
@@ -211,7 +255,8 @@
 
 <svelte:window
   onblur={() => viewport.cancelPreview()}
-  onkeydown={cancelOnEscape}
+  onkeydown={handleWindowKeyDown}
+  onkeyup={handleWindowKeyUp}
   onpointercancel={() => viewport.cancelPreview()}
 />
 
@@ -260,7 +305,10 @@
         aria-describedby={`${labelId}-instructions ${labelId}-selection`}
         aria-label={m.designer_canvas_name()}
         data-designer-canvas=""
+        data-designer-cursor={viewport.cursor === 'default' ? undefined : viewport.cursor}
         data-designer-dragging={viewport.dragging ? '' : undefined}
+        data-designer-handle={viewport.activeHandle ?? undefined}
+        data-designer-resizing={viewport.resizing ? '' : undefined}
         disabled={!viewport.canSelect}
         variant="ghost"
         bind:ref={canvasRef}
@@ -271,6 +319,7 @@
         onlostpointercapture={abortPointerMove}
         onpointercancel={abortPointerMove}
         onpointerdown={startPointerMove}
+        onpointerleave={handlePointerLeave}
         onpointermove={updatePointerMove}
         onpointerup={finishPointerMove}
       />
@@ -309,6 +358,22 @@
   [data-designer-viewport]:has(:global([data-designer-canvas]:focus-visible)) {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
+  }
+
+  [data-designer-viewport] :global([data-designer-canvas][data-designer-cursor='nwse-resize']) {
+    cursor: nwse-resize;
+  }
+
+  [data-designer-viewport] :global([data-designer-canvas][data-designer-cursor='nesw-resize']) {
+    cursor: nesw-resize;
+  }
+
+  [data-designer-viewport] :global([data-designer-canvas][data-designer-cursor='ns-resize']) {
+    cursor: ns-resize;
+  }
+
+  [data-designer-viewport] :global([data-designer-canvas][data-designer-cursor='ew-resize']) {
+    cursor: ew-resize;
   }
 
   [data-designer-hue-track] :global([data-slot='slider-track']) {

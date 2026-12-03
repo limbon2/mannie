@@ -36,6 +36,17 @@ import {
   reduceDrag,
   reduceNudge,
 } from '../utils/canvas-move.js';
+import {
+  handleCursor,
+  hitResizeHandle,
+  IDLE_RESIZE,
+  reduceResize,
+  type ResizeCursor,
+  type ResizeHandle,
+  type ResizeModifiers,
+  type ResizeState,
+  type ResizeTransition,
+} from '../utils/canvas-resize.js';
 import { hitsElement, nextSelection, type Point, type SelectionInput } from '../utils/canvas-selection.js';
 
 import { GeometryFields } from './geometry-fields.svelte.js';
@@ -66,9 +77,11 @@ interface ViewportTarget {
 }
 
 export interface DragStartInput {
+  alt?: boolean;
   bounds: LayerRect;
   client: Point;
   pointerId: number;
+  shift?: boolean;
 }
 
 interface PositionEdit {
@@ -77,7 +90,12 @@ interface PositionEdit {
   y: number;
 }
 
-type Edit = GeometryEdit | PositionEdit | { field: 'hue'; value: number };
+interface RectangleEdit {
+  field: 'rectangle';
+  rect: LayerRect;
+}
+
+type Edit = GeometryEdit | PositionEdit | RectangleEdit | { field: 'hue'; value: number };
 
 interface FailedEdit {
   edit: Edit;
@@ -127,6 +145,8 @@ export class ProjectViewport {
   sliderGeneration = $state(0);
   dragActive = $state(false);
   dragging = $state(false);
+  resizing = $state(false);
+  activeHandle = $state<ResizeHandle | null>(null);
   #generation = 0;
   #subscription: SubscriptionId | null = null;
   #lease: string | null = null;
@@ -139,8 +159,10 @@ export class ProjectViewport {
   #commits: Edit[] = [];
   readonly #fields = new GeometryFields();
   #presentedGeometry: LayerRect | null = null;
-  #movePreview = $state.raw<LayerRect | null>(null);
+  #gesturePreview = $state.raw<LayerRect | null>(null);
+  #hoverHandle = $state<ResizeHandle | null>(null);
   #drag: DragState = IDLE_DRAG;
+  #resize: ResizeState = IDLE_RESIZE;
   #nudge: NudgeState = IDLE_NUDGE;
   #suppressClick = false;
   #heldNudgeKeys: NudgeDirection[] = [];
@@ -190,12 +212,17 @@ export class ProjectViewport {
     return this.canSelect && hasSelection && hasDocument && !this.dragActive;
   }
 
+  get cursor(): ResizeCursor {
+    const handle = this.activeHandle ?? (this.canEditGeometry ? this.#hoverHandle : null);
+    return handleCursor(handle);
+  }
+
   geometryText(field: GeometryField): string {
     if (this.selectedId === null) {
       return '';
     }
-    if (this.#movePreview !== null) {
-      return formatGeometryValue(this.#movePreview[field]);
+    if (this.#gesturePreview !== null) {
+      return formatGeometryValue(this.#gesturePreview[field]);
     }
     return this.#fields.text(field);
   }
@@ -255,6 +282,25 @@ export class ProjectViewport {
     return true;
   }
 
+  hoverCanvas(bounds: LayerRect, client: Point): void {
+    const canHover =
+      this.canEditGeometry &&
+      this.confirmed !== null &&
+      this.#placement !== null &&
+      this.#placementMatches(bounds) &&
+      !this.dragActive;
+    if (!canHover || !this.confirmed || !this.#placement) {
+      this.#hoverHandle = null;
+      return;
+    }
+    const current = this.#presentedGeometry ?? this.#fields.accepted ?? geometryOf(this.confirmed.element);
+    this.#hoverHandle = current ? hitResizeHandle(client, bounds, current, this.#placement.clip) : null;
+  }
+
+  leaveCanvas(): void {
+    this.#hoverHandle = null;
+  }
+
   beginDrag(input: DragStartInput): boolean {
     this.#suppressClick = false;
     if (!this.canSelect || !this.confirmed || !this.#placement || !this.#placementMatches(input.bounds)) {
@@ -262,7 +308,32 @@ export class ProjectViewport {
     }
     this.flushNudge();
     const current = this.#presentedGeometry ?? this.#fields.accepted ?? geometryOf(this.confirmed.element);
-    if (!current || !hitsElement(input.client, input.bounds, current, this.#placement.clip)) {
+    if (!current) {
+      return false;
+    }
+
+    const isSelected = this.selectedId === this.confirmed.element.id && this.#wantedSelection === this.selectedId;
+    if (isSelected) {
+      const handle = hitResizeHandle(input.client, input.bounds, current, this.#placement.clip);
+      if (handle !== null) {
+        this.#cancelHue();
+        const transition = reduceResize(IDLE_RESIZE, {
+          alt: input.alt,
+          client: input.client,
+          handle,
+          kind: 'down',
+          pointerId: input.pointerId,
+          rect: current,
+          shift: input.shift,
+        });
+        this.#resize = transition.state;
+        this.#syncGestureFlags();
+        this.#update();
+        return true;
+      }
+    }
+
+    if (!hitsElement(input.client, input.bounds, current, this.#placement.clip)) {
       return false;
     }
     this.#cancelHue();
@@ -275,13 +346,33 @@ export class ProjectViewport {
     });
 
     this.#drag = transition.state;
-    this.dragActive = this.#drag.kind !== 'idle';
-    this.dragging = this.#drag.kind === 'dragging';
+    this.#syncGestureFlags();
     this.#update();
     return true;
   }
 
-  moveDrag(pointerId: number, client: Point): void {
+  moveDrag(pointerId: number, client: Point, modifiers?: ResizeModifiers): void {
+    if (this.#resize.kind !== 'idle') {
+      const wasPending = this.#resize.kind === 'pending';
+      const transition = reduceResize(this.#resize, {
+        alt: modifiers?.alt,
+        client,
+        kind: 'move',
+        pointerId,
+        shift: modifiers?.shift,
+      });
+
+      this.#resize = transition.state;
+      this.#syncGestureFlags();
+      if (wasPending && this.resizing) {
+        this.#fields.cancelDrafts();
+      }
+      if (transition.effect.kind === 'preview') {
+        this.#gesturePreview = transition.effect.rect;
+        this.#update();
+      }
+      return;
+    }
     if (this.#drag.kind === 'idle') {
       return;
     }
@@ -289,18 +380,45 @@ export class ProjectViewport {
     const transition = reduceDrag(this.#drag, { client, kind: 'move', pointerId });
 
     this.#drag = transition.state;
-    this.dragActive = this.#drag.kind !== 'idle';
-    this.dragging = this.#drag.kind === 'dragging';
+    this.#syncGestureFlags();
     if (wasPending && this.dragging) {
       this.#fields.cancelDrafts();
     }
     if (transition.effect.kind === 'preview') {
-      this.#movePreview = transition.effect.rect;
+      this.#gesturePreview = transition.effect.rect;
       this.#update();
     }
   }
 
-  endDrag(pointerId: number, client: Point): void {
+  updateResizeModifiers(modifiers: ResizeModifiers): void {
+    if (this.#resize.kind === 'idle') {
+      return;
+    }
+    const transition = reduceResize(this.#resize, {
+      alt: modifiers.alt,
+      kind: 'modifiers',
+      shift: modifiers.shift,
+    });
+
+    this.#resize = transition.state;
+    if (transition.effect.kind === 'preview') {
+      this.#gesturePreview = transition.effect.rect;
+      this.#update();
+    }
+  }
+
+  endDrag(pointerId: number, client: Point, modifiers?: ResizeModifiers): void {
+    if (this.#resize.kind !== 'idle') {
+      const transition = reduceResize(this.#resize, {
+        alt: modifiers?.alt,
+        client,
+        kind: 'up',
+        pointerId,
+        shift: modifiers?.shift,
+      });
+      this.#applyResizeEnd(transition);
+      return;
+    }
     if (this.#drag.kind === 'idle') {
       return;
     }
@@ -309,6 +427,15 @@ export class ProjectViewport {
   }
 
   cancelDrag(pointerId?: number): boolean {
+    if (this.#resize.kind !== 'idle') {
+      const wrongPointer = pointerId !== undefined && this.#resize.pointerId !== pointerId;
+      if (wrongPointer) {
+        return false;
+      }
+      const transition = reduceResize(this.#resize, { kind: 'cancel', pointerId });
+      this.#applyResizeEnd(transition);
+      return true;
+    }
     if (this.#drag.kind === 'idle') {
       return false;
     }
@@ -321,22 +448,47 @@ export class ProjectViewport {
     return true;
   }
 
-  #applyDragEnd(transition: DragTransition): void {
-    this.#drag = transition.state;
-    this.dragActive = this.#drag.kind !== 'idle';
+  #syncGestureFlags(): void {
+    this.activeHandle = this.#resize.kind === 'idle' ? null : this.#resize.handle;
+    this.dragActive = this.#drag.kind !== 'idle' || this.#resize.kind !== 'idle';
     this.dragging = this.#drag.kind === 'dragging';
+    this.resizing = this.#resize.kind === 'resizing';
+  }
+
+  #applyResizeEnd(transition: ResizeTransition): void {
+    this.#resize = transition.state;
+    this.#syncGestureFlags();
     if (transition.suppressClick) {
       this.#suppressClick = true;
     }
     if (transition.effect.kind === 'commit') {
       const { rect } = transition.effect;
 
-      this.#movePreview = null;
+      this.#gesturePreview = null;
+      this.#fields.accept(rect);
+      this.#commits.push({ field: 'rectangle', rect });
+      this.#update();
+    } else if (transition.effect.kind === 'restore') {
+      this.#gesturePreview = null;
+      this.#update();
+    }
+  }
+
+  #applyDragEnd(transition: DragTransition): void {
+    this.#drag = transition.state;
+    this.#syncGestureFlags();
+    if (transition.suppressClick) {
+      this.#suppressClick = true;
+    }
+    if (transition.effect.kind === 'commit') {
+      const { rect } = transition.effect;
+
+      this.#gesturePreview = null;
       this.#fields.accept(rect);
       this.#commits.push({ field: 'position', x: rect.x, y: rect.y });
       this.#update();
     } else if (transition.effect.kind === 'restore') {
-      this.#movePreview = null;
+      this.#gesturePreview = null;
       this.#update();
     }
   }
@@ -391,7 +543,7 @@ export class ProjectViewport {
 
     this.#nudge = transition.state;
     if (transition.effect.kind === 'preview') {
-      this.#movePreview = transition.effect.rect;
+      this.#gesturePreview = transition.effect.rect;
       this.#update();
     }
   }
@@ -408,12 +560,12 @@ export class ProjectViewport {
     if (transition.effect.kind === 'commit') {
       const { rect } = transition.effect;
 
-      this.#movePreview = null;
+      this.#gesturePreview = null;
       this.#fields.accept(rect);
       this.#commits.push({ field: 'position', x: rect.x, y: rect.y });
       this.#update();
     } else if (transition.effect.kind === 'restore') {
-      this.#movePreview = null;
+      this.#gesturePreview = null;
       this.#update();
     }
   }
@@ -437,10 +589,14 @@ export class ProjectViewport {
     this.#clearNudgeTimer();
     this.#heldNudgeKeys = [];
     this.#drag = IDLE_DRAG;
+    this.#resize = IDLE_RESIZE;
     this.#nudge = IDLE_NUDGE;
+    this.activeHandle = null;
+    this.#hoverHandle = null;
     this.dragActive = false;
     this.dragging = false;
-    this.#movePreview = null;
+    this.resizing = false;
+    this.#gesturePreview = null;
     this.#suppressClick = false;
   }
 
@@ -454,9 +610,15 @@ export class ProjectViewport {
     }
     this.flushNudge();
     const element = { ...this.confirmed.element, ...this.#presentedGeometry };
-
-    this.#wantedSelection = nextSelection(this.#wantedSelection, input, element, this.#placement.clip);
+    const selectedHandle =
+      input.kind === 'point' &&
+      this.#wantedSelection === this.confirmed.element.id &&
+      hitResizeHandle(input.client, input.bounds, element, this.#placement.clip) !== null;
+    if (!selectedHandle) {
+      this.#wantedSelection = nextSelection(this.#wantedSelection, input, element, this.#placement.clip);
+    }
     if (this.#wantedSelection === null) {
+      this.#hoverHandle = null;
       this.#fields.cancelDrafts();
     }
     this.#update();
@@ -715,7 +877,13 @@ export class ProjectViewport {
     const { element, revision } = document;
     const scope = { ...target, elementId: element.id, revision };
     let targetGeometry: LayerRect | null = null;
-    if (edit.field === 'position') {
+    if (edit.field === 'rectangle') {
+      const current = geometryOf(element);
+      if (!current || sameGeometry(edit.rect, current)) {
+        return;
+      }
+      targetGeometry = edit.rect;
+    } else if (edit.field === 'position') {
       const current = geometryOf(element);
       if (!current) {
         return;
@@ -730,6 +898,9 @@ export class ProjectViewport {
     const outcome = await call(() => {
       if (edit.field === 'hue') {
         return commands.commitViewportColor({ ...scope, hue: edit.value });
+      }
+      if (edit.field === 'rectangle') {
+        return commands.commitViewportGeometry({ ...scope, ...edit.rect });
       }
       if (edit.field === 'position') {
         const next = targetGeometry ?? {
@@ -803,7 +974,7 @@ export class ProjectViewport {
       const writable = document !== null && this.documentError === null;
       const needHue = writable && hue !== this.#sentHue;
       const saved = document && geometryOf(document.element);
-      const geometry = this.#movePreview ?? this.#fields.preview ?? saved;
+      const geometry = this.#gesturePreview ?? this.#fields.preview ?? saved;
       const needGeometry =
         writable && geometry && this.#presentedGeometry && !sameGeometry(geometry, this.#presentedGeometry);
       const selection = this.#wantedSelection;

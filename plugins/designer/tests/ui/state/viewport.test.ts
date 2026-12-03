@@ -451,6 +451,186 @@ describe('moving the rectangle by pointer drag and arrow keys', () => {
   });
 });
 
+describe('resizing the rectangle with corner and edge handles', () => {
+  const fullCanvas = { height: 400, width: 500, x: 10, y: 20 };
+  const fullShown = { bounds: fullCanvas, clip: fullCanvas, scaleFactor: 1, visible: true };
+
+  async function selectedFullViewport(): Promise<ProjectViewport> {
+    const session = new ProjectViewport('resize');
+    session.place(fullShown);
+    await session.open();
+    ready('current');
+    await vi.waitFor(() => expect(session.canSelect).toBe(true));
+    session.select({ kind: 'select' });
+    await vi.waitFor(() => expect(session.canEditGeometry).toBe(true));
+    return session;
+  }
+
+  it('tracks hover cursors, ignores 2 CSS pixel handle jitter, coalesces corner previews and commits once', async () => {
+    const session = await selectedFullViewport();
+    // Seed rectangle is (64, 64, 240, 160), so corners in client coords are (74, 84) and (314, 244).
+    const nw = { x: 74, y: 84 };
+    const se = { x: 314, y: 244 };
+    const eastMid = { x: 314, y: 164 };
+
+    session.hoverCanvas(fullCanvas, nw);
+    expect(session.cursor).toBe('nwse-resize');
+    session.hoverCanvas(fullCanvas, eastMid);
+    expect(session.cursor).toBe('ew-resize');
+    session.leaveCanvas();
+    expect(session.cursor).toBe('default');
+
+    // Clicking the outer corner of a handle without moving 3 CSS px keeps the selection and writes nothing.
+    const outerNw = { x: nw.x - 3, y: nw.y - 3 };
+    expect(session.beginDrag({ bounds: fullCanvas, client: outerNw, pointerId: 1 })).toBe(true);
+    expect(session.activeHandle).toBe('nw');
+    session.moveDrag(1, { x: outerNw.x - 2, y: outerNw.y });
+    session.endDrag(1, { x: outerNw.x - 2, y: outerNw.y });
+    expect(session.consumeSuppressedClick()).toBe(true);
+    expect(session.selectedId).toBe('rectangle');
+    expect(core.setViewportGeometry).not.toHaveBeenCalled();
+    expect(core.commitViewportGeometry).not.toHaveBeenCalled();
+
+    // Dragging the SE corner coalesces pending previews, updates geometry fields live and commits once.
+    const pending = Promise.withResolvers<typeof ok>();
+    core.setViewportGeometry.mockReturnValueOnce(pending.promise);
+    expect(session.beginDrag({ bounds: fullCanvas, client: se, pointerId: 2 })).toBe(true);
+    expect(session.activeHandle).toBe('se');
+    session.moveDrag(2, { x: se.x + 10, y: se.y + 5 });
+    session.moveDrag(2, { x: se.x + 30, y: se.y + 15 });
+    session.moveDrag(2, { x: se.x + 60, y: se.y + 40 });
+    expect(session.resizing).toBe(true);
+    expect(session.dragging).toBe(false);
+    expect(session.geometryText('width')).toBe('300');
+    expect(session.geometryText('height')).toBe('200');
+    expect(core.setViewportGeometry).toHaveBeenCalledTimes(1);
+    pending.resolve(ok);
+    await vi.waitFor(() => expect(core.setViewportGeometry).toHaveBeenCalledTimes(2));
+    expect(core.setViewportGeometry).toHaveBeenLastCalledWith(
+      expect.objectContaining({ height: 200, width: 300, x: 64, y: 64 }),
+    );
+
+    session.endDrag(2, { x: se.x + 60, y: se.y + 40 });
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
+    expect(core.commitViewportGeometry).toHaveBeenCalledExactlyOnceWith({
+      elementId: 'rectangle',
+      height: 200,
+      lease: 'current',
+      projectId: 'resize',
+      revision: 1,
+      width: 300,
+      x: 64,
+      y: 64,
+    });
+    expect(session.activeHandle).toBeNull();
+    expect(session.resizing).toBe(false);
+    expect(session.selectedId).toBe('rectangle');
+  });
+
+  it('supports edge resizing, live Shift and Alt modifier toggles and combined Shift+Alt commits', async () => {
+    const session = await selectedFullViewport();
+    const eastMid = { x: 314, y: 164 };
+
+    // East edge resizes width alone and leaves Y and height untouched.
+    expect(session.beginDrag({ bounds: fullCanvas, client: eastMid, pointerId: 1 })).toBe(true);
+    expect(session.activeHandle).toBe('e');
+    session.moveDrag(1, { x: eastMid.x + 40, y: eastMid.y + 80 });
+    expect(session.geometryText('x')).toBe('64');
+    expect(session.geometryText('y')).toBe('64');
+    expect(session.geometryText('width')).toBe('280');
+    expect(session.geometryText('height')).toBe('160');
+    session.endDrag(1, { x: eastMid.x + 40, y: eastMid.y + 80 });
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
+    expect(core.commitViewportGeometry).toHaveBeenLastCalledWith(
+      expect.objectContaining({ height: 160, revision: 1, width: 280, x: 64, y: 64 }),
+    );
+
+    // Toggling Shift and Alt mid-drag updates the live preview without moving the pointer.
+    const se = { x: 10 + 64 + 280, y: 20 + 64 + 160 };
+    expect(session.beginDrag({ bounds: fullCanvas, client: se, pointerId: 2 })).toBe(true);
+    session.moveDrag(2, { x: se.x + 70, y: se.y + 10 }, { alt: false, shift: false });
+    expect(session.geometryText('width')).toBe('350');
+    expect(session.geometryText('height')).toBe('170');
+
+    // Shift keeps 280:160 (7:4) ratio -> width 350, height 200.
+    session.updateResizeModifiers({ alt: false, shift: true });
+    expect(session.geometryText('x')).toBe('64');
+    expect(session.geometryText('y')).toBe('64');
+    expect(session.geometryText('width')).toBe('350');
+    expect(session.geometryText('height')).toBe('200');
+
+    // Shift + Alt centers around (204, 144) -> width 420, height 240, origin (-6, 24).
+    session.updateResizeModifiers({ alt: true, shift: true });
+    expect(session.geometryText('x')).toBe('-6');
+    expect(session.geometryText('y')).toBe('24');
+    expect(session.geometryText('width')).toBe('420');
+    expect(session.geometryText('height')).toBe('240');
+
+    session.endDrag(2, { x: se.x + 70, y: se.y + 10 }, { alt: true, shift: true });
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(3));
+    expect(core.commitViewportGeometry).toHaveBeenLastCalledWith(
+      expect.objectContaining({ height: 240, revision: 2, width: 420, x: -6, y: 24 }),
+    );
+  });
+
+  it('cancels active resizes cleanly and rolls back and retries a refused resize commit', async () => {
+    const session = await selectedFullViewport();
+    const nw = { x: 74, y: 84 };
+
+    // Escape cancels resize and restores confirmed geometry without writing.
+    expect(session.beginDrag({ bounds: fullCanvas, client: nw, pointerId: 1 })).toBe(true);
+    session.moveDrag(1, { x: nw.x - 20, y: nw.y - 20 });
+    await vi.waitFor(() =>
+      expect(core.setViewportGeometry).toHaveBeenLastCalledWith(expect.objectContaining({ width: 260, x: 44 })),
+    );
+    expect(session.cancelDrag()).toBe(true);
+    await vi.waitFor(() =>
+      expect(core.setViewportGeometry).toHaveBeenLastCalledWith(expect.objectContaining({ width: 240, x: 64 })),
+    );
+    expect(session.geometryText('width')).toBe('240');
+    expect(session.activeHandle).toBeNull();
+    expect(core.commitViewportGeometry).not.toHaveBeenCalled();
+
+    // Lost pointer capture cancels resize and restores confirmed geometry.
+    expect(session.beginDrag({ bounds: fullCanvas, client: nw, pointerId: 2 })).toBe(true);
+    session.moveDrag(2, { x: nw.x - 16, y: nw.y - 16 });
+    expect(session.cancelDrag(2)).toBe(true);
+    session.endDrag(2, { x: nw.x - 16, y: nw.y - 16 });
+    await vi.waitFor(() =>
+      expect(core.setViewportGeometry).toHaveBeenLastCalledWith(expect.objectContaining({ width: 240, x: 64 })),
+    );
+    expect(core.commitViewportGeometry).not.toHaveBeenCalled();
+
+    // Covering overlay cancels resize cleanly.
+    expect(session.beginDrag({ bounds: fullCanvas, client: nw, pointerId: 3 })).toBe(true);
+    session.moveDrag(3, { x: nw.x - 16, y: nw.y - 16 });
+    const hidden = { ...fullShown, visible: false };
+    session.place(hidden);
+    expect(session.resizing).toBe(false);
+    expect(session.activeHandle).toBeNull();
+    expect(session.geometryText('width')).toBe('240');
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenCalledWith(expect.objectContaining({ placement: hidden })),
+    );
+    session.place(fullShown);
+    await vi.waitFor(() => expect(session.canEditGeometry).toBe(true));
+
+    // A failed resize commit rolls back and retries the full rectangle edit on retryDocument().
+    core.commitViewportGeometry.mockResolvedValueOnce(storeFailure(session.confirmed));
+    expect(session.beginDrag({ bounds: fullCanvas, client: nw, pointerId: 4 })).toBe(true);
+    session.moveDrag(4, { x: nw.x - 14, y: nw.y - 10 });
+    session.endDrag(4, { x: nw.x - 14, y: nw.y - 10 });
+    await vi.waitFor(() => expect(session.documentError).not.toBeNull());
+    expect(session.geometryText('x')).toBe('64');
+    expect(session.geometryText('width')).toBe('240');
+
+    session.retryDocument();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
+    expect(session.confirmed?.element).toMatchObject({ height: 170, width: 254, x: 50, y: 54 });
+    expect(core.commitViewportGeometry).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('the Designer viewport', () => {
   it('coalesces pending selection draws and leaves the document revision untouched', async () => {
     const pending = Promise.withResolvers<typeof ok>();

@@ -1,7 +1,7 @@
 # Inspect the composed desktop and deliver real clicks to the visible validation window.
 param(
     [Parameter(Mandatory)][int] $AppProcessId,
-    [ValidateSet('Show', 'Restore', 'Ready', 'Edge', 'Sample', 'Click', 'RestorePointer', 'Offscreen', 'Minimized')][string] $Action,
+    [ValidateSet('Show', 'Restore', 'Ready', 'Edge', 'Handle', 'Sample', 'Click', 'RestorePointer', 'Offscreen', 'Minimized')][string] $Action,
     [int] $Left,
     [int] $Top,
     [int] $Width,
@@ -162,8 +162,15 @@ if ($Action -eq 'Edge') {
     }
     return
 }
-[DesktopPixels]::Sample($window, $Left + 2, $Top + 2)
-[DesktopPixels]::Sample($window, $right - 2, $bottom - 2)
+if ($Action -eq 'Handle') {
+    [DesktopPixels]::Sample($window, $Left - 2, $Top - 2)
+    [DesktopPixels]::Sample($window, $right + 2, $Top - 2)
+    [DesktopPixels]::Sample($window, $right + 2, $bottom + 2)
+    [DesktopPixels]::Sample($window, $Left - 2, $bottom + 2)
+    return
+}
+[DesktopPixels]::Sample($window, $Left + 2, $middleY)
+[DesktopPixels]::Sample($window, $right - 2, $middleY)
 [DesktopPixels]::Sample($window, $Left - 2, $middleY)
 [DesktopPixels]::Sample($window, $right + 2, $middleY)
 [DesktopPixels]::Sample($window, $middleX, $Top - 2)

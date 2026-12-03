@@ -130,21 +130,34 @@ impl Renderer {
 fn paint_scene(canvas: &Canvas, area: &DrawingArea, scene: &GraphicsScene) {
     canvas.clear(color(scene.background));
 
-    let mut paint = Paint::default();
+    let mut fill_paint = Paint::default();
 
     for GraphicsShape::Rectangle(rect) in &scene.shapes {
-        paint.set_color(color(rect.color));
-        canvas.draw_rect(area.rectangle(*rect, scene.view), &paint);
+        fill_paint.set_color(color(rect.color));
+        canvas.draw_rect(area.rectangle(*rect, scene.view), &fill_paint);
     }
 
     // Stroke in device space, then let the framebuffer clip the original edges.
-    paint
+    let mut stroke_paint = Paint::default();
+    stroke_paint
         .set_style(paint::Style::Stroke)
         .set_stroke_width(OUTLINE_DEVICE_PIXELS);
 
-    for GraphicsOverlay::RectangleOutline(rect) in &scene.overlays {
-        paint.set_color(color(rect.color));
-        canvas.draw_rect(area.rectangle(*rect, scene.view), &paint);
+    for overlay in &scene.overlays {
+        match overlay {
+            GraphicsOverlay::RectangleOutline(rect) => {
+                stroke_paint.set_color(color(rect.color));
+                canvas.draw_rect(area.rectangle(*rect, scene.view), &stroke_paint);
+            }
+            GraphicsOverlay::Handle(handle) => {
+                let rect = area.handle(*handle, scene.view);
+
+                fill_paint.set_color(color(handle.fill));
+                canvas.draw_rect(rect, &fill_paint);
+                stroke_paint.set_color(color(handle.stroke));
+                canvas.draw_rect(rect, &stroke_paint);
+            }
+        }
     }
 }
 
@@ -194,7 +207,7 @@ impl Drop for Renderer {
 #[cfg(test)]
 mod tests {
     use mannie_plugin_sdk::services::graphics::{
-        GraphicsPlacement, GraphicsRect, GraphicsRectangle, GraphicsTransform,
+        GraphicsHandle, GraphicsPlacement, GraphicsRect, GraphicsRectangle, GraphicsTransform,
     };
     use windows::Win32::Foundation::RECT;
 
@@ -266,6 +279,78 @@ mod tests {
             let pixels = target.peek_pixels().unwrap();
             assert_eq!(pixels.get_color((left - 1, 2)), color(background));
             assert_eq!(pixels.get_color((left, 2)), color(fill));
+        }
+    }
+
+    #[test]
+    fn handles_keep_their_screen_size_across_zooms_and_paint_above_the_outline() {
+        let background = GraphicsColor::new(32, 34, 38);
+        let fill = GraphicsColor::new(255, 0, 0);
+        let outline = GraphicsColor::new(255, 255, 255);
+        let handle_fill = GraphicsColor::new(255, 255, 255);
+        let handle_stroke = GraphicsColor::new(24, 24, 27);
+        let rect = GraphicsRectangle::new(40.0, 40.0, 40.0, 40.0, fill);
+        let handle = GraphicsHandle::new(rect.x, rect.y, 8.0, handle_fill, handle_stroke);
+        let bounds = GraphicsRect::new(0.0, 0.0, 256.0, 256.0);
+        let client = RECT {
+            left: 0,
+            top: 0,
+            right: 1024,
+            bottom: 1024,
+        };
+
+        for (zoom, display_scale, corner, half) in [
+            (0.5, 1.0, 10, 4),
+            (1.0, 1.0, 20, 4),
+            (4.0, 1.0, 80, 4),
+            (0.5, 2.0, 20, 8),
+            (1.0, 2.0, 40, 8),
+            (4.0, 2.0, 160, 8),
+        ] {
+            let placement = GraphicsPlacement::new(bounds, bounds, display_scale, true);
+            let area = DrawingArea::from_placement(&placement, client).unwrap();
+            let mut target =
+                skia_safe::surfaces::raster_n32_premul((area.width, area.height)).unwrap();
+            let scene = GraphicsScene::new(
+                background,
+                GraphicsTransform::new(20.0, 20.0, zoom),
+                vec![GraphicsShape::Rectangle(rect)],
+                vec![
+                    GraphicsOverlay::RectangleOutline(GraphicsRectangle::new(
+                        rect.x,
+                        rect.y,
+                        rect.width,
+                        rect.height,
+                        outline,
+                    )),
+                    GraphicsOverlay::Handle(handle),
+                ],
+            );
+
+            paint_scene(target.canvas(), &area, &scene);
+
+            let pixels = target.peek_pixels().unwrap();
+            let across_handle = [
+                corner - half - 2,
+                corner - half - 1,
+                corner - half,
+                corner - half + 1,
+            ]
+            .map(|x| pixels.get_color((x, corner)));
+            assert_eq!(
+                across_handle,
+                [
+                    color(background),
+                    color(handle_stroke),
+                    color(handle_stroke),
+                    color(handle_fill),
+                ]
+            );
+            assert_eq!(pixels.get_color((corner, corner)), color(handle_fill));
+            assert_eq!(
+                pixels.get_color((corner - 2, corner - 2)),
+                color(handle_fill)
+            );
         }
     }
 }

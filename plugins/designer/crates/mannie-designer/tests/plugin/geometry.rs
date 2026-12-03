@@ -1,10 +1,10 @@
 use mannie_plugin_harness::host::HostedPlugin;
-use mannie_plugin_sdk::services::graphics::{
-    GraphicsColor, GraphicsOverlay, GraphicsRectangle, GraphicsScene,
-};
+use mannie_plugin_sdk::services::graphics::{GraphicsColor, GraphicsRectangle, GraphicsScene};
 use serde_json::{Value, json};
 
-use super::{RecordingGraphics, drawn_scene, mannie_plugin, open_viewport, rectangle};
+use super::{
+    RecordingGraphics, drawn_scene, mannie_plugin, open_viewport, rectangle, selection_overlays,
+};
 use crate::graphics::Call;
 
 async fn select_rectangle(
@@ -50,12 +50,7 @@ async fn geometry_previews_the_fill_and_outline_and_commits_once() {
     let preview = drawn_scene(&graphics);
     let expected = GraphicsRectangle::new(-12.25, 23.5, 76.75, 1.0, GraphicsColor::new(255, 0, 0));
     assert_eq!(*rectangle(&preview), expected);
-    let mut outline = expected;
-    outline.color = GraphicsColor::new(255, 255, 255);
-    assert_eq!(
-        preview.overlays,
-        [GraphicsOverlay::RectangleOutline(outline)]
-    );
+    assert_eq!(preview.overlays, selection_overlays(expected));
 
     let read = hosted
         .invoke("read_viewport_document", target.clone())
@@ -282,4 +277,82 @@ async fn moving_both_axes_commits_at_exact_document_bounds_and_refuses_overflow(
         .await
         .unwrap_err();
     assert_eq!(refusal.code(), "invalid_input");
+}
+
+#[tokio::test]
+async fn resizing_updates_corner_handles_and_refuses_invalid_dimensions_before_the_host() {
+    let graphics = RecordingGraphics::default();
+    let hosted = HostedPlugin::new(mannie_plugin(), graphics.options()).await;
+
+    hosted.turn_on().await;
+
+    let (_viewport, scope, _) = open_viewport(&hosted, &graphics).await;
+    let (_target, mut edit, _) = select_rectangle(&hosted, &graphics, &scope.project).await;
+
+    // Corner resize down to exact minimum dimensions (1 x 1) keeps all four corner handles valid.
+    edit["x"] = json!(303.0);
+    edit["y"] = json!(223.0);
+    edit["width"] = json!(1.0);
+    edit["height"] = json!(1.0);
+
+    let minimal = hosted
+        .invoke("commit_viewport_geometry", edit.clone())
+        .await
+        .unwrap();
+    assert_eq!(minimal["revision"], 2);
+    let minimal_rect =
+        GraphicsRectangle::new(303.0, 223.0, 1.0, 1.0, GraphicsColor::new(255, 0, 0));
+    assert_eq!(
+        drawn_scene(&graphics).overlays,
+        selection_overlays(minimal_rect)
+    );
+
+    // Edge resize stretching to full document bounds leaves the other axis untouched.
+    edit["revision"] = minimal["revision"].clone();
+    edit["x"] = json!(-32_768.0);
+    edit["width"] = json!(65_536.0);
+
+    let full_width = hosted
+        .invoke("commit_viewport_geometry", edit.clone())
+        .await
+        .unwrap();
+    assert_eq!(full_width["revision"], 3);
+    assert_eq!(full_width["element"]["y"], 223.0);
+    assert_eq!(full_width["element"]["height"], 1.0);
+    let full_width_rect = GraphicsRectangle::new(
+        -32_768.0,
+        223.0,
+        65_536.0,
+        1.0,
+        GraphicsColor::new(255, 0, 0),
+    );
+    assert_eq!(
+        drawn_scene(&graphics).overlays,
+        selection_overlays(full_width_rect)
+    );
+
+    // Invalid corner or edge resizes are refused by the plugin before any draw reaches the host.
+    edit["revision"] = full_width["revision"].clone();
+    for (x, y, width, height) in [
+        (64.0, 64.0, 0.5, 160.0),
+        (64.0, 64.0, 240.0, 0.5),
+        (64.0, 64.0, -10.0, 160.0),
+        (64.0, 64.0, 240.0, -10.0),
+        (-32_769.0, 64.0, 240.0, 160.0),
+        (32_768.0, 64.0, 1.0, 160.0),
+        (64.0, -32_769.0, 240.0, 160.0),
+        (64.0, 32_768.0, 240.0, 1.0),
+    ] {
+        let mut invalid = edit.clone();
+        invalid["x"] = json!(x);
+        invalid["y"] = json!(y);
+        invalid["width"] = json!(width);
+        invalid["height"] = json!(height);
+
+        for command in ["set_viewport_geometry", "commit_viewport_geometry"] {
+            let refusal = hosted.invoke(command, invalid.clone()).await.unwrap_err();
+            assert_eq!(refusal.code(), "invalid_input");
+        }
+    }
+    assert_eq!(graphics.calls(), Vec::new());
 }

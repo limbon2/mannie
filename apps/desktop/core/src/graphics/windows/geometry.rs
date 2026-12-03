@@ -1,7 +1,7 @@
 //! Device-pixel placement and the offset of the native crop within a frame.
 
 use mannie_plugin_sdk::services::graphics::{
-    GraphicsPlacement, GraphicsRect, GraphicsRectangle, GraphicsTransform,
+    GraphicsHandle, GraphicsPlacement, GraphicsRect, GraphicsRectangle, GraphicsTransform,
 };
 use skia_safe::Rect;
 use windows::Win32::Foundation::RECT;
@@ -60,6 +60,23 @@ impl DrawingArea {
             project_y(rectangle.y + rectangle.height),
         )
     }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "bounded physical coordinates fit Skia's f32 canvas"
+    )]
+    pub(super) fn handle(&self, handle: GraphicsHandle, view: GraphicsTransform) -> Rect {
+        let scale = view.zoom * self.scale;
+        let center_x = self.origin_x + (handle.x - view.origin_x) * scale;
+        let center_y = self.origin_y + (handle.y - view.origin_y) * scale;
+        let half = (handle.size * self.scale) / 2.0;
+        Rect::new(
+            (center_x - half) as f32,
+            (center_y - half) as f32,
+            (center_x + half) as f32,
+            (center_y + half) as f32,
+        )
+    }
 }
 
 #[expect(
@@ -101,5 +118,23 @@ mod tests {
             area.rectangle(rect, GraphicsTransform::IDENTITY),
             Rect::from_xywh(30.0, 20.0, 100.0, 80.0)
         );
+
+        let handle = GraphicsHandle::new(
+            25.0,
+            20.0,
+            8.0,
+            GraphicsColor::new(255, 255, 255),
+            GraphicsColor::new(24, 24, 27),
+        );
+
+        for zoom in [0.5, 1.0, 4.0] {
+            let view = GraphicsTransform::new(5.0, 10.0, zoom);
+            let projected_rect = area.rectangle(rect, view);
+            let projected_handle = area.handle(handle, view);
+            assert_eq!(projected_handle.center_x(), projected_rect.left);
+            assert_eq!(projected_handle.center_y(), projected_rect.top);
+            assert_eq!(projected_handle.width(), 16.0);
+            assert_eq!(projected_handle.height(), 16.0);
+        }
     }
 }

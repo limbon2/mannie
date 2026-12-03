@@ -105,6 +105,10 @@ pub const MAX_OVERLAYS: usize = 1024;
 pub const MAX_SCENE_BYTES: usize = 256 * 1024;
 /// Width of a rectangle outline after projection to the device framebuffer.
 pub const OUTLINE_DEVICE_PIXELS: f32 = 2.0;
+/// Smallest accepted handle size in CSS pixels.
+pub const MIN_HANDLE_CSS_PIXELS: f64 = 1.0;
+/// Largest accepted handle size in CSS pixels.
+pub const MAX_HANDLE_CSS_PIXELS: f64 = 64.0;
 
 /// The document point at the full viewport's top left and its magnification.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -179,6 +183,49 @@ impl GraphicsRectangle {
     }
 }
 
+/// A square handle anchored at a document point, sized in CSS pixels so it
+/// keeps its on-screen size across zoom changes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct GraphicsHandle {
+    /// Center coordinate on the horizontal axis, in document units.
+    pub x: f64,
+    /// Center coordinate on the vertical axis, in document units.
+    pub y: f64,
+    /// Width and height of the square handle, in CSS pixels.
+    pub size: f64,
+    /// Interior fill color.
+    pub fill: GraphicsColor,
+    /// Border stroke color.
+    pub stroke: GraphicsColor,
+}
+
+impl GraphicsHandle {
+    /// A square handle centered at `(x, y)` with the supplied CSS size and colors.
+    pub const fn new(
+        x: f64,
+        y: f64,
+        size: f64,
+        fill: GraphicsColor,
+        stroke: GraphicsColor,
+    ) -> Self {
+        Self {
+            x,
+            y,
+            size,
+            fill,
+            stroke,
+        }
+    }
+
+    fn valid(self) -> bool {
+        let bounds = -DOCUMENT_LIMIT..=DOCUMENT_LIMIT;
+        let sizes = MIN_HANDLE_CSS_PIXELS..=MAX_HANDLE_CSS_PIXELS;
+        bounds.contains(&self.x) && bounds.contains(&self.y) && sizes.contains(&self.size)
+    }
+}
+
 /// A filled primitive, painted in list order over the background.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -193,6 +240,8 @@ pub enum GraphicsShape {
 pub enum GraphicsOverlay {
     /// Strokes the rectangle's transformed edges with a two-device-pixel pen.
     RectangleOutline(GraphicsRectangle),
+    /// Paints a filled, two-device-pixel-stroked square centered on a document point.
+    Handle(GraphicsHandle),
 }
 
 /// The complete drawing state for one frame.
@@ -231,6 +280,7 @@ impl GraphicsScene {
         let shapes_fit = self.shapes.len() <= MAX_SHAPES;
         let overlays_fit = self.overlays.len() <= MAX_OVERLAYS;
         let valid_view = self.view.valid();
+
         if !(shapes_fit && overlays_fit && valid_view) {
             return false;
         }
@@ -239,10 +289,11 @@ impl GraphicsScene {
             .shapes
             .iter()
             .all(|GraphicsShape::Rectangle(rect)| rect.valid());
-        let overlays_valid = self
-            .overlays
-            .iter()
-            .all(|GraphicsOverlay::RectangleOutline(rect)| rect.valid());
+        let overlays_valid = self.overlays.iter().all(|overlay| match overlay {
+            GraphicsOverlay::RectangleOutline(rect) => rect.valid(),
+            GraphicsOverlay::Handle(handle) => handle.valid(),
+        });
+
         if !(shapes_valid && overlays_valid) {
             return false;
         }
@@ -450,6 +501,10 @@ mod tests {
             "overlays": [{
                 "kind": "rectangle_outline", "x": -2.0, "y": 1.0, "width": 60.0, "height": 80.0,
                 "color": {"red": 255, "green": 255, "blue": 255}
+            }, {
+                "kind": "handle", "x": -2.0, "y": 1.0, "size": 8.0,
+                "fill": {"red": 255, "green": 255, "blue": 255},
+                "stroke": {"red": 24, "green": 24, "blue": 27}
             }]
         });
         let drawing: GraphicsScene = serde_json::from_value(scene.clone()).unwrap();
@@ -535,6 +590,42 @@ mod tests {
             GraphicsTransform::new(0.0, 0.0, f64::NAN),
         ] {
             assert!(!GraphicsScene::new(white, invalid, vec![], vec![]).valid());
+        }
+
+        let dark = GraphicsColor::new(24, 24, 27);
+        let handle = GraphicsHandle::new(-DOCUMENT_LIMIT, DOCUMENT_LIMIT, 8.0, white, dark);
+        assert!(handle.valid());
+        assert!(
+            GraphicsHandle::new(
+                DOCUMENT_LIMIT,
+                -DOCUMENT_LIMIT,
+                MIN_HANDLE_CSS_PIXELS,
+                white,
+                dark
+            )
+            .valid()
+        );
+        assert!(GraphicsHandle::new(0.0, 0.0, MAX_HANDLE_CSS_PIXELS, white, dark).valid());
+
+        for invalid in [
+            GraphicsHandle::new(-DOCUMENT_LIMIT - 1.0, 0.0, 8.0, white, dark),
+            GraphicsHandle::new(0.0, DOCUMENT_LIMIT + 1.0, 8.0, white, dark),
+            GraphicsHandle::new(f64::NAN, 0.0, 8.0, white, dark),
+            GraphicsHandle::new(0.0, f64::INFINITY, 8.0, white, dark),
+            GraphicsHandle::new(0.0, 0.0, MIN_HANDLE_CSS_PIXELS - 0.1, white, dark),
+            GraphicsHandle::new(0.0, 0.0, 0.0, white, dark),
+            GraphicsHandle::new(0.0, 0.0, -4.0, white, dark),
+            GraphicsHandle::new(0.0, 0.0, MAX_HANDLE_CSS_PIXELS + 0.1, white, dark),
+            GraphicsHandle::new(0.0, 0.0, f64::NAN, white, dark),
+            GraphicsHandle::new(0.0, 0.0, f64::INFINITY, white, dark),
+        ] {
+            let scene = GraphicsScene::new(
+                white,
+                GraphicsTransform::IDENTITY,
+                vec![],
+                vec![GraphicsOverlay::Handle(invalid)],
+            );
+            assert!(!scene.valid());
         }
     }
 

@@ -32,6 +32,7 @@ pub(crate) struct GraphicsSurfaceReport {
     pub(crate) center: Option<[u8; 3]>,
     pub(crate) corner: Option<[u8; 3]>,
     pub(crate) outline_edge: Option<[[u8; 3]; 4]>,
+    pub(crate) handle_corner: Option<[u8; 3]>,
 }
 
 #[cfg(not(windows))]

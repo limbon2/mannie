@@ -11,8 +11,8 @@ use mannie_plugin_harness::host::{CallFailure, HostedPlugin};
 use mannie_plugin_sdk::ipc::{ChannelMessage, PluginStream};
 use mannie_plugin_sdk::manifest::Manifest;
 use mannie_plugin_sdk::services::graphics::{
-    GraphicsColor, GraphicsError, GraphicsOverlay, GraphicsPlacement, GraphicsRectangle,
-    GraphicsScene, GraphicsShape, GraphicsView,
+    GraphicsColor, GraphicsError, GraphicsHandle, GraphicsOverlay, GraphicsPlacement,
+    GraphicsRectangle, GraphicsScene, GraphicsShape, GraphicsView,
 };
 use serde_json::{Value, json};
 
@@ -224,6 +224,22 @@ fn rectangle(scene: &GraphicsScene) -> &GraphicsRectangle {
     rect
 }
 
+fn selection_overlays(rect: GraphicsRectangle) -> Vec<GraphicsOverlay> {
+    let white = GraphicsColor::new(255, 255, 255);
+    let dark = GraphicsColor::new(24, 24, 27);
+    let outline = GraphicsRectangle::new(rect.x, rect.y, rect.width, rect.height, white);
+    let right = rect.x + rect.width;
+    let bottom = rect.y + rect.height;
+
+    vec![
+        GraphicsOverlay::RectangleOutline(outline),
+        GraphicsOverlay::Handle(GraphicsHandle::new(rect.x, rect.y, 8.0, white, dark)),
+        GraphicsOverlay::Handle(GraphicsHandle::new(right, rect.y, 8.0, white, dark)),
+        GraphicsOverlay::Handle(GraphicsHandle::new(right, bottom, 8.0, white, dark)),
+        GraphicsOverlay::Handle(GraphicsHandle::new(rect.x, bottom, 8.0, white, dark)),
+    ]
+}
+
 fn drawn_scene(graphics: &RecordingGraphics) -> GraphicsScene {
     let calls = graphics.calls();
     assert_eq!(calls.len(), 1, "expected one graphics call: {calls:?}");
@@ -369,12 +385,7 @@ async fn selection_and_fill_share_the_scene_and_only_a_fill_commit_changes_the_d
     let selected = drawn_scene(&graphics);
     let fill = rectangle(&selected);
     assert_eq!(fill.color, GraphicsColor::new(0, 255, 0));
-    let white = GraphicsColor::new(255, 255, 255);
-    let outline = GraphicsRectangle::new(fill.x, fill.y, fill.width, fill.height, white);
-    assert_eq!(
-        selected.overlays,
-        [GraphicsOverlay::RectangleOutline(outline)]
-    );
+    assert_eq!(selected.overlays, selection_overlays(*fill));
     hosted
         .invoke("set_viewport_selection", selection.clone())
         .await
@@ -465,7 +476,7 @@ async fn selection_requires_the_current_element_project_and_lease() {
         .invoke("set_viewport_selection", selection.clone())
         .await
         .unwrap();
-    assert_eq!(drawn_scene(&graphics).overlays.len(), 1);
+    assert_eq!(drawn_scene(&graphics).overlays.len(), 5);
 
     let mut second = hosted
         .open_channel("follow_viewport", json!({"projectId": scope.project}))

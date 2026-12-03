@@ -64,6 +64,7 @@ export interface WindowState {
 export interface GraphicsSurface {
   readonly center: readonly number[] | null;
   readonly corner: readonly number[] | null;
+  readonly handleCorner: readonly number[] | null;
   readonly height: number;
   readonly outlineEdge: readonly (readonly number[])[] | null;
   readonly visible: boolean;

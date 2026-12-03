@@ -16,6 +16,14 @@ export const IDENTITY_VIEW: View = { origin: { x: 0, y: 0 }, zoom: 1 };
 
 export type SelectionInput = { bounds: LayerRect; client: Point; kind: 'point' } | { kind: 'clear' | 'select' };
 
+/** The native scene's forward transform maps document units to CSS client pixels (ADR-0087). */
+export function clientPoint(doc: Point, bounds: LayerRect, view: View = IDENTITY_VIEW): Point {
+  return {
+    x: bounds.x + (doc.x - view.origin.x) * view.zoom,
+    y: bounds.y + (doc.y - view.origin.y) * view.zoom,
+  };
+}
+
 /** The native scene's inverse transform uses CSS pixels relative to the full viewport (ADR-0087). */
 export function documentPoint(client: Point, bounds: LayerRect, view: View = IDENTITY_VIEW): Point {
   return {
@@ -29,7 +37,7 @@ export function hasGeometry(rect: GraphicsRect): rect is LayerRect {
   return [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite);
 }
 
-function contains(rect: LayerRect, point: Point): boolean {
+export function containsPoint(rect: LayerRect, point: Point): boolean {
   const withinWidth = point.x >= rect.x && point.x < rect.x + rect.width;
   const withinHeight = point.y >= rect.y && point.y < rect.y + rect.height;
   return withinWidth && withinHeight;
@@ -42,10 +50,10 @@ export function hitsElement(
   clip: GraphicsRect,
   view: View = IDENTITY_VIEW,
 ): boolean {
-  if (!hasGeometry(element) || !hasGeometry(clip) || !contains(clip, client)) {
+  if (!hasGeometry(element) || !hasGeometry(clip) || !containsPoint(clip, client)) {
     return false;
   }
-  return contains(element, documentPoint(client, bounds, view));
+  return containsPoint(element, documentPoint(client, bounds, view));
 }
 
 export function nextSelection(
@@ -59,10 +67,10 @@ export function nextSelection(
     return null;
   }
   if (input.kind === 'point') {
-    if (!hasGeometry(clip) || !contains(clip, input.client)) {
+    if (!hasGeometry(clip) || !containsPoint(clip, input.client)) {
       return current;
     }
-    return contains(element, documentPoint(input.client, input.bounds)) ? element.id : null;
+    return containsPoint(element, documentPoint(input.client, input.bounds)) ? element.id : null;
   }
   return element.id;
 }

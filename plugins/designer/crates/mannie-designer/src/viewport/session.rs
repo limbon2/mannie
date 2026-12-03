@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use futures_util::{StreamExt as _, stream};
 use mannie_plugin_sdk::ipc::PluginStream;
 use mannie_plugin_sdk::services::graphics::{
-    GraphicsApi, GraphicsColor, GraphicsEvent, GraphicsOverlay, GraphicsPlacement,
+    GraphicsApi, GraphicsColor, GraphicsEvent, GraphicsHandle, GraphicsOverlay, GraphicsPlacement,
     GraphicsRectangle, GraphicsScene, GraphicsShape, GraphicsTransform, GraphicsView,
 };
 use tokio::sync::Mutex as AsyncMutex;
@@ -21,6 +21,9 @@ use crate::plugin::{DESIGNER, Projects};
 
 const BACKGROUND: GraphicsColor = GraphicsColor::new(32, 34, 38);
 const OUTLINE: GraphicsColor = GraphicsColor::new(255, 255, 255);
+const HANDLE_FILL: GraphicsColor = GraphicsColor::new(255, 255, 255);
+const HANDLE_STROKE: GraphicsColor = GraphicsColor::new(24, 24, 27);
+const HANDLE_SIZE_CSS_PIXELS: f64 = 8.0;
 
 /// Full saturation and value, including both red endpoints of the slider.
 fn color(hue: u16) -> GraphicsColor {
@@ -95,6 +98,26 @@ impl Canvas {
                 scene
                     .overlays
                     .push(GraphicsOverlay::RectangleOutline(rectangle(OUTLINE)));
+
+                let right = geometry.x + geometry.width;
+                let bottom = geometry.y + geometry.height;
+
+                for (x, y) in [
+                    (geometry.x, geometry.y),
+                    (right, geometry.y),
+                    (right, bottom),
+                    (geometry.x, bottom),
+                ] {
+                    scene
+                        .overlays
+                        .push(GraphicsOverlay::Handle(GraphicsHandle::new(
+                            x,
+                            y,
+                            HANDLE_SIZE_CSS_PIXELS,
+                            HANDLE_FILL,
+                            HANDLE_STROKE,
+                        )));
+                }
             }
         }
 
@@ -498,10 +521,13 @@ fn document_error(failure: DocumentFailure, canvas: &Canvas) -> ViewportError {
 #[cfg(test)]
 mod tests {
     use mannie_plugin_sdk::services::graphics::{
-        GraphicsOverlay, GraphicsShape, GraphicsTransform,
+        DOCUMENT_LIMIT, GraphicsOverlay, GraphicsShape, GraphicsTransform,
     };
 
-    use super::{Canvas, OUTLINE, ViewportError, validated_scene};
+    use super::{
+        Canvas, HANDLE_FILL, HANDLE_SIZE_CSS_PIXELS, HANDLE_STROKE, OUTLINE, ViewportError,
+        validated_scene,
+    };
     use crate::document::{DocumentElement, DocumentSnapshot};
 
     #[test]
@@ -527,8 +553,15 @@ mod tests {
         let [GraphicsShape::Rectangle(fill)] = scene.shapes.as_slice() else {
             panic!("expected one rectangle");
         };
-        let [GraphicsOverlay::RectangleOutline(outline)] = scene.overlays.as_slice() else {
-            panic!("expected one rectangle outline");
+        let [
+            GraphicsOverlay::RectangleOutline(outline),
+            GraphicsOverlay::Handle(nw),
+            GraphicsOverlay::Handle(ne),
+            GraphicsOverlay::Handle(se),
+            GraphicsOverlay::Handle(sw),
+        ] = scene.overlays.as_slice()
+        else {
+            panic!("expected one rectangle outline and four corner handles");
         };
 
         for rect in [fill, outline] {
@@ -538,6 +571,41 @@ mod tests {
             );
         }
         assert_eq!(outline.color, OUTLINE);
+        let corners = [
+            (nw, -20.0, 75.0),
+            (ne, 50.0, 75.0),
+            (se, 50.0, 155.0),
+            (sw, -20.0, 155.0),
+        ];
+
+        for (handle, x, y) in corners {
+            assert_eq!(
+                [handle.x, handle.y, handle.size],
+                [x, y, HANDLE_SIZE_CSS_PIXELS]
+            );
+            assert_eq!(handle.fill, HANDLE_FILL);
+            assert_eq!(handle.stroke, HANDLE_STROKE);
+        }
+
+        let max_element = DocumentElement {
+            x: -DOCUMENT_LIMIT,
+            y: -DOCUMENT_LIMIT,
+            width: DOCUMENT_LIMIT * 2.0,
+            height: DOCUMENT_LIMIT * 2.0,
+            ..DocumentElement::seed()
+        };
+        let max_selected = max_element.id.clone();
+        let max_canvas = Canvas {
+            document: Some(DocumentSnapshot {
+                revision: 1,
+                element: max_element,
+            }),
+            ..Canvas::default()
+        };
+        let max_scene =
+            validated_scene(max_canvas.scene_with_selection(None, Some(&max_selected))).unwrap();
+        assert_eq!(max_scene.overlays.len(), 5);
+
         let mut invalid = scene;
         let GraphicsShape::Rectangle(rect) = &mut invalid.shapes[0];
         rect.width = f64::INFINITY;

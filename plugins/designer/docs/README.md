@@ -40,6 +40,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Canvas selection](selection.md) describes how the owner selects the rectangle with the pointer or keyboard.
 - [Geometry fields](geometry-fields.md) move and resize the selected rectangle in document units.
 - [Move](move.md) drags the rectangle on the canvas and nudges the selection with arrow keys.
+- [Resize](resize.md) resizes the selected rectangle from its corner and edge handles, with Shift for aspect ratio and Alt for centered scaling.
 
 ## Design
 

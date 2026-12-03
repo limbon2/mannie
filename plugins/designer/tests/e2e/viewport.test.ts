@@ -33,12 +33,13 @@ const SECOND_RECTANGLE = { height: 118, width: 190, x: 47, y: 87 };
 const GEOMETRY_PROJECT = 'Geometry edits';
 const GEOMETRY_REFERENCE = 'Geometry reference';
 const MOVE_PROJECT = 'Move rectangle';
+const RESIZE_PROJECT = 'Resize rectangle';
 const GEOMETRY_FIELDS = ['x', 'y', 'width', 'height'] as const;
 const visibleTestWindow = process.platform === 'win32' && process.env.MANNIE_E2E_SHOW_WINDOW !== undefined;
 const readScreen = fileURLToPath(new URL('./support/screen-pixels.ps1', import.meta.url));
 
 type DesktopAction =
-  'Click' | 'Edge' | 'Minimized' | 'Offscreen' | 'Ready' | 'Restore' | 'RestorePointer' | 'Sample' | 'Show';
+  'Click' | 'Edge' | 'Handle' | 'Minimized' | 'Offscreen' | 'Ready' | 'Restore' | 'RestorePointer' | 'Sample' | 'Show';
 
 async function desktopWindow(action: DesktopAction, bounds: readonly number[] = []): Promise<string> {
   const pid = await processId();
@@ -308,29 +309,39 @@ async function checkSelectionAnnouncement(expected: string): Promise<void> {
   );
 }
 
-/** Sample consecutive device pixels across the left edge, away from both corners. */
+/** Sample consecutive device pixels across the left edge and verify corner handle visibility. */
 async function checkSelectionEdge(selected: boolean, rectangle = SEED): Promise<void> {
   const expected = selected ? [BACKGROUND, OUTLINE, OUTLINE, RED] : [BACKGROUND, BACKGROUND, RED, RED];
+  const expectedHandle = selected ? OUTLINE : BACKGROUND;
   await browser.waitUntil(
     async () => {
       const [surface] = await graphicsSurfaces();
-      const matches = JSON.stringify(surface?.outlineEdge) === JSON.stringify(expected);
-      return surface?.visible && matches;
+      const edgeMatches = JSON.stringify(surface?.outlineEdge) === JSON.stringify(expected);
+      const handleMatches = sameColor(surface?.handleCorner, expectedHandle);
+      return surface?.visible && edgeMatches && handleMatches;
     },
-    { interval: 10, timeoutMsg: 'the native framebuffer did not show the expected selection edge' },
+    { interval: 10, timeoutMsg: 'the native framebuffer did not show the expected selection edge and corner handle' },
   );
   if (visibleTestWindow) {
     const wanted = expected.map(String).join('/');
+    const wantedHandles = [expectedHandle, expectedHandle, expectedHandle, expectedHandle].map(String).join('/');
     let sampled = '';
+    let sampledHandles = '';
     let bounds: number[] = [];
     try {
       await browser.waitUntil(async () => {
         bounds = await rectangleScreenBounds(rectangle);
         sampled = (await desktopWindow('Edge', bounds)).split(/\r?\n/).join('/');
-        return sampled === wanted;
+        sampledHandles = (await desktopWindow('Handle', bounds)).split(/\r?\n/).join('/');
+        const edgeMatches = sampled === wanted;
+        const handlesMatch = sampledHandles === wantedHandles;
+        return edgeMatches && handlesMatch;
       });
     } catch (error) {
-      throw new Error(`Expected composed edge ${wanted} at ${bounds.join(', ')}. Saw ${sampled}.`, { cause: error });
+      throw new Error(
+        `Expected composed edge ${wanted} and handles ${wantedHandles} at ${bounds.join(', ')}. Saw edge ${sampled} and handles ${sampledHandles}.`,
+        { cause: error },
+      );
     }
   }
 }
@@ -1129,6 +1140,275 @@ describe('Designer native viewport', () => {
     await clickCanvas(60, nudged.y + 24);
     await expect(xField).toHaveValue('-32768');
     await expect(yField).toHaveValue(String(nudged.y));
+  });
+
+  it('resizes the rectangle from corners and edges with Shift, Alt, minimum clamping and cancel recovery', async function () {
+    if (process.platform !== 'win32') {
+      this.skip();
+    }
+    await createProject(RESIZE_PROJECT);
+    await $(SLIDER).waitForEnabled();
+    await checkHue(0, RED);
+
+    interface ResizePoint {
+      x: number;
+      y: number;
+    }
+
+    interface ResizeKeyModifiers {
+      alt?: boolean;
+      shift?: boolean;
+    }
+
+    async function canvasPoint(localX: number, localY: number): Promise<ResizePoint> {
+      return browser.execute(
+        (selector, dx, dy) => {
+          const canvas = document.querySelector(selector)?.getBoundingClientRect();
+          if (!canvas) {
+            throw new Error('the Designer viewport is missing');
+          }
+          return {
+            x: Math.round(canvas.x + dx),
+            y: Math.round(canvas.y + dy),
+          };
+        },
+        PLACEHOLDER,
+        localX,
+        localY,
+      );
+    }
+
+    async function dragHandle(
+      startX: number,
+      startY: number,
+      moveX: number,
+      moveY: number,
+      modifiers: ResizeKeyModifiers = {},
+    ): Promise<void> {
+      const keyDowns = [
+        ...(modifiers.shift ? [{ type: 'keyDown' as const, value: Key.Shift }] : []),
+        ...(modifiers.alt ? [{ type: 'keyDown' as const, value: Key.Alt }] : []),
+      ];
+      const waitForKeys = keyDowns.map(() => ({ duration: 0, type: 'pause' as const }));
+      await browser.performActions([
+        ...(keyDowns.length > 0 ? [{ actions: keyDowns, id: 'designer-resize-keys', type: 'key' as const }] : []),
+        {
+          actions: [
+            ...waitForKeys,
+            { duration: 0, type: 'pointerMove', x: startX, y: startY },
+            { button: 0, type: 'pointerDown' },
+            { duration: 0, type: 'pointerMove', x: moveX, y: moveY },
+          ],
+          id: 'designer-resize',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    }
+
+    async function releaseHandle(): Promise<void> {
+      await browser.performActions([
+        {
+          actions: [{ button: 0, type: 'pointerUp' }],
+          id: 'designer-resize',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    }
+
+    const xField = $(geometryField('x'));
+    const yField = $(geometryField('y'));
+    const widthField = $(geometryField('width'));
+    const heightField = $(geometryField('height'));
+    const canvas = $(CANVAS);
+    const original = storedElement(RESIZE_PROJECT);
+    const baseRevision = Number(original.revision);
+
+    // Select the seeded rectangle and confirm handles and hover cursors appear.
+    await clickCanvas(SEED.x + 24, SEED.y + 24);
+    await checkSelectionEdge(true, SEED);
+
+    const seStart = await canvasPoint(SEED.x + SEED.width, SEED.y + SEED.height);
+    const eastStart = await canvasPoint(SEED.x + SEED.width, SEED.y + SEED.height / 2);
+    try {
+      await browser.performActions([
+        {
+          actions: [{ duration: 0, type: 'pointerMove', x: seStart.x, y: seStart.y }],
+          id: 'designer-hover',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+      await expect(canvas).toHaveAttribute('data-designer-cursor', 'nwse-resize');
+
+      await browser.performActions([
+        {
+          actions: [{ duration: 0, type: 'pointerMove', x: eastStart.x, y: eastStart.y }],
+          id: 'designer-hover',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+      await expect(canvas).toHaveAttribute('data-designer-cursor', 'ew-resize');
+    } finally {
+      await browser.releaseActions();
+    }
+
+    // 1. Clicking the outer half of a corner handle with 2 CSS px jitter keeps selection and writes nothing.
+    const nwOuter = await canvasPoint(SEED.x - 3, SEED.y - 3);
+    try {
+      await dragHandle(nwOuter.x, nwOuter.y, nwOuter.x - 2, nwOuter.y);
+      await releaseHandle();
+    } finally {
+      await browser.releaseActions();
+    }
+    await checkSelectionEdge(true, SEED);
+    expect(storedElement(RESIZE_PROJECT)).toEqual(original);
+
+    // 2. Corner resize from SE keeps NW anchored and commits once.
+    const afterSe = { height: 180, width: 280, x: 64, y: 64 };
+    try {
+      await dragHandle(seStart.x, seStart.y, seStart.x + 40, seStart.y + 20);
+      await expect(widthField).toHaveValue(String(afterSe.width));
+      await expect(heightField).toHaveValue(String(afterSe.height));
+      await checkSelectionEdge(true, afterSe);
+      await checkScreenPixels(RED, afterSe);
+      expect(storedElement(RESIZE_PROJECT)).toEqual(original);
+      await releaseHandle();
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => storedElement(RESIZE_PROJECT).revision === baseRevision + 1);
+    expect(storedElement(RESIZE_PROJECT)).toMatchObject({ ...afterSe, revision: baseRevision + 1 });
+
+    // 3. Dragging NW past the SE anchor clamps to 1x1 without inverting, and Escape restores start without writing.
+    const nwAfterSe = await canvasPoint(afterSe.x, afterSe.y);
+    try {
+      await dragHandle(nwAfterSe.x, nwAfterSe.y, nwAfterSe.x + 360, nwAfterSe.y + 260);
+      await expect(xField).toHaveValue(String(afterSe.x + afterSe.width - 1));
+      await expect(yField).toHaveValue(String(afterSe.y + afterSe.height - 1));
+      await expect(widthField).toHaveValue('1');
+      await expect(heightField).toHaveValue('1');
+      await browser.keys(Key.Escape);
+      await expect(xField).toHaveValue(String(afterSe.x));
+      await expect(yField).toHaveValue(String(afterSe.y));
+      await expect(widthField).toHaveValue(String(afterSe.width));
+      await expect(heightField).toHaveValue(String(afterSe.height));
+      await checkSelectionEdge(true, afterSe);
+    } finally {
+      await browser.releaseActions();
+    }
+    expect(storedElement(RESIZE_PROJECT).revision).toBe(baseRevision + 1);
+
+    // 4. Corner resize from NW keeps SE anchored at (344, 244) and commits once.
+    const afterNw = { height: 190, width: 294, x: 50, y: 54 };
+    try {
+      await dragHandle(nwAfterSe.x, nwAfterSe.y, nwAfterSe.x - 14, nwAfterSe.y - 10);
+      await expect(xField).toHaveValue(String(afterNw.x));
+      await expect(yField).toHaveValue(String(afterNw.y));
+      await expect(widthField).toHaveValue(String(afterNw.width));
+      await expect(heightField).toHaveValue(String(afterNw.height));
+      await releaseHandle();
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => storedElement(RESIZE_PROJECT).revision === baseRevision + 2);
+    expect(storedElement(RESIZE_PROJECT)).toMatchObject({ ...afterNw, revision: baseRevision + 2 });
+
+    // 5. Edge resize from E resizes width alone (ignoring Y motion) and commits once.
+    const eastEdge = await canvasPoint(afterNw.x + afterNw.width, afterNw.y + afterNw.height / 2);
+    const afterEast = { height: 190, width: 240, x: 50, y: 54 };
+    try {
+      await dragHandle(eastEdge.x, eastEdge.y, eastEdge.x - 54, eastEdge.y + 60);
+      await expect(xField).toHaveValue(String(afterEast.x));
+      await expect(yField).toHaveValue(String(afterEast.y));
+      await expect(widthField).toHaveValue(String(afterEast.width));
+      await expect(heightField).toHaveValue(String(afterEast.height));
+      await releaseHandle();
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => storedElement(RESIZE_PROJECT).revision === baseRevision + 3);
+    expect(storedElement(RESIZE_PROJECT)).toMatchObject({ ...afterEast, revision: baseRevision + 3 });
+
+    // 6. Edge resize from N resizes Y and height alone and commits once.
+    const northEdge = await canvasPoint(afterEast.x + afterEast.width / 2, afterEast.y);
+    const afterNorth = { height: 160, width: 240, x: 50, y: 84 };
+    try {
+      await dragHandle(northEdge.x, northEdge.y, northEdge.x + 40, northEdge.y + 30);
+      await expect(xField).toHaveValue(String(afterNorth.x));
+      await expect(yField).toHaveValue(String(afterNorth.y));
+      await expect(widthField).toHaveValue(String(afterNorth.width));
+      await expect(heightField).toHaveValue(String(afterNorth.height));
+      await releaseHandle();
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => storedElement(RESIZE_PROJECT).revision === baseRevision + 4);
+    expect(storedElement(RESIZE_PROJECT)).toMatchObject({ ...afterNorth, revision: baseRevision + 4 });
+
+    // 7. Shift-constrained resize from SE keeps the 3:2 aspect ratio (240x160 -> 300x200).
+    const seConstrained = await canvasPoint(afterNorth.x + afterNorth.width, afterNorth.y + afterNorth.height);
+    const afterShift = { height: 200, width: 300, x: 50, y: 84 };
+    try {
+      await dragHandle(seConstrained.x, seConstrained.y, seConstrained.x + 60, seConstrained.y + 10, { shift: true });
+      await expect(widthField).toHaveValue(String(afterShift.width));
+      await expect(heightField).toHaveValue(String(afterShift.height));
+      await checkSelectionEdge(true, afterShift);
+      await releaseHandle();
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => storedElement(RESIZE_PROJECT).revision === baseRevision + 5);
+    expect(storedElement(RESIZE_PROJECT)).toMatchObject({ ...afterShift, revision: baseRevision + 5 });
+
+    // 8. Alt-centered edge resize from E keeps center X=200 and Y/height untouched (300 -> 240, x: 50 -> 80).
+    const eastCentered = await canvasPoint(afterShift.x + afterShift.width, afterShift.y + afterShift.height / 2);
+    const afterAlt = { height: 200, width: 240, x: 80, y: 84 };
+    try {
+      await dragHandle(eastCentered.x, eastCentered.y, eastCentered.x - 30, eastCentered.y, { alt: true });
+      await expect(xField).toHaveValue(String(afterAlt.x));
+      await expect(widthField).toHaveValue(String(afterAlt.width));
+      await expect(yField).toHaveValue(String(afterAlt.y));
+      await expect(heightField).toHaveValue(String(afterAlt.height));
+      await releaseHandle();
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => storedElement(RESIZE_PROJECT).revision === baseRevision + 6);
+    expect(storedElement(RESIZE_PROJECT)).toMatchObject({ ...afterAlt, revision: baseRevision + 6 });
+
+    // 9. Shift+Alt combined corner resize from SE keeps center (200, 184) and 6:5 ratio (240x200 -> 300x250).
+    const seBoth = await canvasPoint(afterAlt.x + afterAlt.width, afterAlt.y + afterAlt.height);
+    const afterBoth = { height: 250, width: 300, x: 50, y: 59 };
+    try {
+      await dragHandle(seBoth.x, seBoth.y, seBoth.x + 30, seBoth.y + 5, { alt: true, shift: true });
+      await expect(xField).toHaveValue(String(afterBoth.x));
+      await expect(yField).toHaveValue(String(afterBoth.y));
+      await expect(widthField).toHaveValue(String(afterBoth.width));
+      await expect(heightField).toHaveValue(String(afterBoth.height));
+      await checkSelectionEdge(true, afterBoth);
+      await checkScreenPixels(RED, afterBoth);
+      await releaseHandle();
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => storedElement(RESIZE_PROJECT).revision === baseRevision + 7);
+    expect(storedElement(RESIZE_PROJECT)).toMatchObject({ ...afterBoth, revision: baseRevision + 7 });
+    await checkSelectionAnnouncement('Rectangle selected. X 50, Y 59, width 300, height 250.');
+
+    // Reloading restores the final resized rectangle.
+    await browser.refresh();
+    await waitForApp();
+    await $(ENTRY).click();
+    await clickWithText('[data-designer-projects] button', RESIZE_PROJECT);
+    await clickCanvas(afterBoth.x + 24, afterBoth.y + 24);
+    await expect(xField).toHaveValue(String(afterBoth.x));
+    await expect(yField).toHaveValue(String(afterBoth.y));
+    await expect(widthField).toHaveValue(String(afterBoth.width));
+    await expect(heightField).toHaveValue(String(afterBoth.height));
+    await checkSelectionEdge(true, afterBoth);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

@@ -14,6 +14,7 @@ pub(super) struct FramePixels {
     center: Option<[u8; 3]>,
     corner: Option<[u8; 3]>,
     outline_edge: Option<[[u8; 3]; 4]>,
+    handle_corner: Option<[u8; 3]>,
 }
 
 impl FramePixels {
@@ -28,8 +29,30 @@ impl FramePixels {
             center: pixel(target, x, y),
             corner: pixel(target, 0, 0),
             outline_edge: outline_edge(target, area, scene),
+            handle_corner: handle_corner(target, area, scene),
         }
     }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the SDK bounds physical coordinates within i32"
+)]
+fn handle_corner(
+    target: &mut skia_safe::Surface,
+    area: &DrawingArea,
+    scene: &GraphicsScene,
+) -> Option<[u8; 3]> {
+    let GraphicsShape::Rectangle(first) = scene.shapes.first()?;
+    let rect = area.rectangle(*first, scene.view);
+    let x = rect.left.round() as i32 - 2;
+    let y = rect.top.round() as i32 - 2;
+
+    if !(0..target.width()).contains(&x) || !(0..target.height()).contains(&y) {
+        return None;
+    }
+
+    pixel(target, x, y)
 }
 
 #[expect(
@@ -91,5 +114,6 @@ pub(super) fn report(surface: &Surface) -> Option<GraphicsSurfaceReport> {
         center: pixels.and_then(|sample| sample.center),
         corner: pixels.and_then(|sample| sample.corner),
         outline_edge: pixels.and_then(|sample| sample.outline_edge),
+        handle_corner: pixels.and_then(|sample| sample.handle_corner),
     })
 }
