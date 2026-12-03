@@ -1,7 +1,9 @@
 //! Designer projects and their canvas documents (Designer ADR-0001 and ADR-0002).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use mannie_plugin_sdk::services::graphics::MAX_SHAPES;
 use mannie_plugin_sdk::services::store::{
     Constraint, Durability, Expect, Migration, ModuleStoreApi, Row, Statement, StoreError,
     StoreModule, WriteBatch,
@@ -61,17 +63,24 @@ const INSERT_PROJECT: &str =
     "INSERT INTO designer_projects (id, name, created_at) VALUES (?1, ?2, ?3)";
 
 // The left join distinguishes a missing project, an unopened document, and an
-// initialized document whose element is gone in a single consistent read.
+// initialized document with zero or more elements in one consistent read.
 const SELECT_DOCUMENT: &str =
     "SELECT p.document_revision, e.id, e.x, e.y, e.width, e.height, e.hue, e.rotation
     FROM designer_projects p LEFT JOIN designer_elements e ON e.project_id = p.id
-    WHERE p.id = ?1 ORDER BY e.stacking_position, e.id LIMIT 2";
+    WHERE p.id = ?1 ORDER BY e.stacking_position, e.id";
 const ADVANCE_REVISION: &str =
     "UPDATE designer_projects SET document_revision = document_revision + 1
     WHERE id = ?1 AND document_revision = ?2";
-const INSERT_SEED: &str = "INSERT INTO designer_elements
-    (id, project_id, x, y, width, height, hue, stacking_position, created_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)";
+const INSERT_ELEMENT: &str = "INSERT INTO designer_elements
+    (id, project_id, x, y, width, height, hue, rotation, stacking_position, created_at)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
+const SHIFT_STACKING_UP: &str = "UPDATE designer_elements
+    SET stacking_position = stacking_position + 1
+    WHERE project_id = ?1 AND stacking_position >= ?2";
+const DELETE_ELEMENT: &str = "DELETE FROM designer_elements WHERE project_id = ?1 AND id = ?2";
+const SHIFT_STACKING_DOWN: &str = "UPDATE designer_elements
+    SET stacking_position = stacking_position - 1
+    WHERE project_id = ?1 AND stacking_position > ?2";
 const SET_HUE: &str = "UPDATE designer_elements SET hue = ?3 WHERE project_id = ?1 AND id = ?2";
 const SET_GEOMETRY: &str = "UPDATE designer_elements SET x = ?3, y = ?4, width = ?5, height = ?6
     WHERE project_id = ?1 AND id = ?2";
@@ -86,7 +95,10 @@ pub(crate) const MODULE: StoreModule = StoreModule::new(
         INSERT_PROJECT,
         SELECT_DOCUMENT,
         ADVANCE_REVISION,
-        INSERT_SEED,
+        INSERT_ELEMENT,
+        SHIFT_STACKING_UP,
+        DELETE_ELEMENT,
+        SHIFT_STACKING_DOWN,
         SET_HUE,
         SET_GEOMETRY,
         SET_ROTATION,
@@ -114,6 +126,31 @@ fn revision_batch(project_id: &str, revision: u32) -> WriteBatch {
         .bind(project_id)
         .bind(revision);
     WriteBatch::new().push(advance, Expect::Changes(1))
+}
+
+fn insert_element_statement(
+    project_id: &str,
+    element: &DocumentElement,
+    stacking_position: u32,
+    created_at: i64,
+) -> Statement {
+    let rotation = if element.rotation == 0.0 {
+        0.0
+    } else {
+        element.rotation
+    };
+
+    Statement::new(INSERT_ELEMENT)
+        .bind(element.id.as_str())
+        .bind(project_id)
+        .bind(element.x)
+        .bind(element.y)
+        .bind(element.width)
+        .bind(element.height)
+        .bind(u32::from(element.hue))
+        .bind(rotation)
+        .bind(stacking_position)
+        .bind(created_at)
 }
 
 /// Why the store refused a write that the plugin maps.
@@ -175,42 +212,64 @@ impl DesignerStore {
             .map_err(WriteFailure::from)
     }
 
-    /// Only an uninitialized project returns None. A missing or malformed
-    /// saved element must never lead to a new seed.
+    /// Only an uninitialized project returns None. An initialized document with
+    /// zero elements stays empty instead of seeding a new rectangle (Designer ADR-0002).
     async fn read_document(
         &self,
         project_id: &str,
     ) -> Result<Option<DocumentSnapshot>, DocumentFailure> {
         let query = Statement::new(SELECT_DOCUMENT).bind(project_id);
         let rows = self.api.query(query).await?;
-        let row = match rows.as_slice() {
-            [] => return Err(DocumentFailure::ProjectMissing),
-            [row] => row,
-            _ => return Err(DocumentFailure::StorageFailed),
+
+        let Some(first) = rows.first() else {
+            return Err(DocumentFailure::ProjectMissing);
         };
-        let revision = row.get::<u32>(0)?;
-        let id = row.get::<Option<String>>(1)?;
-
-        if revision == 0 && id.is_none() {
-            return Ok(None);
-        }
-
-        let element = DocumentElement {
-            id: id.ok_or(DocumentFailure::StorageFailed)?,
-            x: row.get(2)?,
-            y: row.get(3)?,
-            width: row.get(4)?,
-            height: row.get(5)?,
-            hue: u16::try_from(row.get::<u32>(6)?)
-                .map_err(|_out_of_range| StoreError::InvalidValue { column: 6 })?,
-            rotation: row.get(7)?,
-        };
-
-        if revision == 0 || !element.valid() {
+        if rows.len() > MAX_SHAPES {
             return Err(DocumentFailure::StorageFailed);
         }
 
-        Ok(Some(DocumentSnapshot { revision, element }))
+        let revision = first.get::<u32>(0)?;
+        let first_id = first.get::<Option<String>>(1)?;
+        let no_elements = rows.len() == 1 && first_id.is_none();
+
+        if no_elements {
+            if revision == 0 {
+                return Ok(None);
+            }
+
+            return Ok(Some(DocumentSnapshot {
+                revision,
+                elements: Vec::new(),
+            }));
+        }
+
+        if revision == 0 {
+            return Err(DocumentFailure::StorageFailed);
+        }
+
+        let mut elements = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let element = DocumentElement {
+                id: row
+                    .get::<Option<String>>(1)?
+                    .ok_or(DocumentFailure::StorageFailed)?,
+                x: row.get(2)?,
+                y: row.get(3)?,
+                width: row.get(4)?,
+                height: row.get(5)?,
+                hue: u16::try_from(row.get::<u32>(6)?)
+                    .map_err(|_out_of_range| StoreError::InvalidValue { column: 6 })?,
+                rotation: row.get(7)?,
+            };
+
+            if !element.valid() {
+                return Err(DocumentFailure::StorageFailed);
+            }
+
+            elements.push(element);
+        }
+
+        Ok(Some(DocumentSnapshot { revision, elements }))
     }
 
     pub(crate) async fn document(
@@ -223,21 +282,13 @@ impl DesignerStore {
         }
 
         let element = DocumentElement::seed();
-        let insert = Statement::new(INSERT_SEED)
-            .bind(element.id.as_str())
-            .bind(project_id)
-            .bind(element.x)
-            .bind(element.y)
-            .bind(element.width)
-            .bind(element.height)
-            .bind(u32::from(element.hue))
-            .bind(created_at);
+        let insert = insert_element_statement(project_id, &element, 0, created_at);
         let batch = revision_batch(project_id, 0).push(insert, Expect::Changes(1));
 
         match self.api.write(batch, Durability::Full).await {
             Ok(_) => Ok(DocumentSnapshot {
                 revision: 1,
-                element,
+                elements: vec![element],
             }),
             // A concurrent first open has already seeded the document.
             Err(StoreError::Expectation { index: 0 }) => self
@@ -252,14 +303,18 @@ impl DesignerStore {
         &self,
         project_id: &str,
         confirmed: &DocumentSnapshot,
+        element_id: &str,
         edit: DocumentEdit,
     ) -> Result<DocumentSnapshot, DocumentFailure> {
+        if confirmed.element(element_id).is_none() {
+            return Err(DocumentFailure::StaleRevision);
+        }
+
         let revision = confirmed
             .revision
             .checked_add(1)
             .ok_or(DocumentFailure::StorageFailed)?;
 
-        let element_id = confirmed.element.id.as_str();
         let update = match edit {
             DocumentEdit::Hue(hue) => Statement::new(SET_HUE)
                 .bind(project_id)
@@ -281,9 +336,124 @@ impl DesignerStore {
 
         match self.api.write(batch, Durability::Full).await {
             Ok(_) => {
-                let mut element = confirmed.element.clone();
-                edit.apply(&mut element);
-                Ok(DocumentSnapshot { revision, element })
+                let mut next = confirmed.clone();
+                next.revision = revision;
+                if let Some(element) = next.element_mut(element_id) {
+                    edit.apply(element);
+                }
+
+                Ok(next)
+            }
+            Err(StoreError::Expectation { .. }) => Err(DocumentFailure::StaleRevision),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(crate) async fn create_element(
+        &self,
+        project_id: &str,
+        confirmed: &DocumentSnapshot,
+        element: DocumentElement,
+        index: Option<usize>,
+        created_at: i64,
+    ) -> Result<DocumentSnapshot, DocumentFailure> {
+        if confirmed.elements.len() >= MAX_SHAPES {
+            return Err(DocumentFailure::ElementLimitReached);
+        }
+        if !element.valid() {
+            return Err(DocumentFailure::StorageFailed);
+        }
+        if confirmed.element(&element.id).is_some() {
+            return Err(DocumentFailure::StaleRevision);
+        }
+
+        let revision = confirmed
+            .revision
+            .checked_add(1)
+            .ok_or(DocumentFailure::StorageFailed)?;
+
+        let insert_at = index
+            .unwrap_or(confirmed.elements.len())
+            .min(confirmed.elements.len());
+        let stacking_position =
+            u32::try_from(insert_at).map_err(|_out_of_range| DocumentFailure::StorageFailed)?;
+
+        let mut batch = revision_batch(project_id, confirmed.revision);
+        if insert_at < confirmed.elements.len() {
+            let shift = Statement::new(SHIFT_STACKING_UP)
+                .bind(project_id)
+                .bind(stacking_position);
+            batch = batch.push(shift, Expect::Any);
+        }
+
+        let insert = insert_element_statement(project_id, &element, stacking_position, created_at);
+        batch = batch.push(insert, Expect::Changes(1));
+
+        match self.api.write(batch, Durability::Full).await {
+            Ok(_) => {
+                let mut elements = confirmed.elements.clone();
+                elements.insert(insert_at, element);
+                Ok(DocumentSnapshot { revision, elements })
+            }
+            Err(StoreError::Expectation { .. }) => Err(DocumentFailure::StaleRevision),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Removes the requested elements in one erasing transaction (Designer ADR-0002, ADR-0048).
+    pub(crate) async fn delete_elements(
+        &self,
+        project_id: &str,
+        confirmed: &DocumentSnapshot,
+        element_ids: &[String],
+    ) -> Result<DocumentSnapshot, DocumentFailure> {
+        if element_ids.is_empty() {
+            return Err(DocumentFailure::StaleRevision);
+        }
+
+        let mut indices = Vec::with_capacity(element_ids.len());
+        let mut seen = HashSet::with_capacity(element_ids.len());
+        for id in element_ids {
+            if !seen.insert(id.as_str()) {
+                return Err(DocumentFailure::StaleRevision);
+            }
+
+            let index = confirmed
+                .index_of(id)
+                .ok_or(DocumentFailure::StaleRevision)?;
+            indices.push((index, id.as_str()));
+        }
+
+        // Delete from highest stacking position downward so each shift keeps positions dense.
+        indices.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.0));
+
+        let revision = confirmed
+            .revision
+            .checked_add(1)
+            .ok_or(DocumentFailure::StorageFailed)?;
+
+        let mut batch = revision_batch(project_id, confirmed.revision);
+        for (index, id) in &indices {
+            let delete = Statement::new(DELETE_ELEMENT).bind(project_id).bind(*id);
+            batch = batch.push(delete, Expect::Changes(1));
+
+            let stacking_position =
+                u32::try_from(*index).map_err(|_out_of_range| DocumentFailure::StorageFailed)?;
+            let shift = Statement::new(SHIFT_STACKING_DOWN)
+                .bind(project_id)
+                .bind(stacking_position);
+            batch = batch.push(shift, Expect::Any);
+        }
+
+        match self.api.write(batch, Durability::Erase).await {
+            Ok(_) => {
+                let elements = confirmed
+                    .elements
+                    .iter()
+                    .filter(|element| !seen.contains(element.id.as_str()))
+                    .cloned()
+                    .collect();
+                Ok(DocumentSnapshot { revision, elements })
             }
             Err(StoreError::Expectation { .. }) => Err(DocumentFailure::StaleRevision),
             Err(error) => Err(error.into()),

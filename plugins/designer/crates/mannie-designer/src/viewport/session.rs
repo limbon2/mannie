@@ -1,7 +1,7 @@
 //! The status subscription owns the live edit target and its selection.
 //! The host clips document geometry after transforming it (ADR-0087).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures_util::{StreamExt as _, stream};
@@ -9,15 +9,20 @@ use mannie_plugin_sdk::ipc::PluginStream;
 use mannie_plugin_sdk::services::graphics::{
     DOCUMENT_LIMIT, GraphicsApi, GraphicsColor, GraphicsEvent, GraphicsHandle, GraphicsLine,
     GraphicsOverlay, GraphicsPlacement, GraphicsRectangle, GraphicsScene, GraphicsShape,
-    GraphicsTransform, GraphicsView,
+    GraphicsTransform, GraphicsView, MAX_SHAPES,
 };
 use tokio::sync::Mutex as AsyncMutex;
+use uuid::Uuid;
 
 use super::{
-    PlaceViewport, SetViewportColor, SetViewportSelection, SetViewportView, ViewportError,
-    ViewportGeometry, ViewportRotation, ViewportTarget,
+    CreateViewportElement, DeleteViewportElements, PlaceViewport, SetViewportColor,
+    SetViewportSelection, SetViewportView, ViewportError, ViewportGeometry, ViewportRotation,
+    ViewportTarget,
 };
-use crate::document::{DocumentEdit, DocumentFailure, DocumentSnapshot};
+use crate::document::{
+    CreatedElement, DocumentEdit, DocumentElement, DocumentFailure, DocumentSnapshot,
+    RectangleGeometry,
+};
 use crate::plugin::{DESIGNER, Projects};
 
 const BACKGROUND: GraphicsColor = GraphicsColor::new(32, 34, 38);
@@ -71,10 +76,72 @@ fn validated_scene(scene: GraphicsScene) -> Result<GraphicsScene, ViewportError>
     Ok(scene)
 }
 
+fn push_single_selection_overlays(
+    overlays: &mut Vec<GraphicsOverlay>,
+    geometry: RectangleGeometry,
+    rotation: f64,
+) {
+    let outline = GraphicsRectangle::new(
+        geometry.x,
+        geometry.y,
+        geometry.width,
+        geometry.height,
+        OUTLINE,
+    )
+    .with_rotation(rotation);
+    overlays.push(GraphicsOverlay::RectangleOutline(outline));
+
+    let right = geometry.x + geometry.width;
+    let bottom = geometry.y + geometry.height;
+    let center_x = geometry.x + geometry.width / 2.0;
+    let center_y = geometry.y + geometry.height / 2.0;
+    let (top_x, top_y) = rotate_point(center_x, geometry.y, center_x, center_y, rotation);
+    let (sin, cos) = rotation.to_radians().sin_cos();
+    let stem_x = ROTATION_HANDLE_OFFSET_CSS_PIXELS * sin;
+    let stem_y = -ROTATION_HANDLE_OFFSET_CSS_PIXELS * cos;
+
+    overlays.push(GraphicsOverlay::Line(
+        GraphicsLine::new(top_x, top_y, top_x, top_y, OUTLINE)
+            .with_offsets((0.0, 0.0), (stem_x, stem_y)),
+    ));
+
+    for (x, y) in [
+        (geometry.x, geometry.y),
+        (right, geometry.y),
+        (right, bottom),
+        (geometry.x, bottom),
+    ] {
+        let (rx, ry) = rotate_point(x, y, center_x, center_y, rotation);
+
+        overlays.push(GraphicsOverlay::Handle(
+            GraphicsHandle::new(rx, ry, HANDLE_SIZE_CSS_PIXELS, HANDLE_FILL, HANDLE_STROKE)
+                .with_rotation(rotation),
+        ));
+    }
+
+    overlays.push(GraphicsOverlay::Handle(
+        GraphicsHandle::new(
+            top_x,
+            top_y,
+            ROTATION_HANDLE_SIZE_CSS_PIXELS,
+            HANDLE_FILL,
+            HANDLE_STROKE,
+        )
+        .with_offset(stem_x, stem_y)
+        .with_round(true),
+    ));
+}
+
+#[derive(Debug, Clone)]
+struct ElementPreview {
+    element_id: String,
+    edit: DocumentEdit,
+}
+
 struct Canvas {
     document: Option<DocumentSnapshot>,
     writable: bool,
-    preview: Option<DocumentEdit>,
+    preview: Option<ElementPreview>,
     selected: Option<String>,
     view: GraphicsTransform,
     placement: Option<GraphicsPlacement>,
@@ -94,29 +161,42 @@ impl Default for Canvas {
 }
 
 impl Canvas {
-    fn scene(&self, edit: Option<DocumentEdit>) -> GraphicsScene {
-        self.scene_with_state(edit, self.selected.as_deref(), self.view)
+    fn scene(&self, preview: Option<&ElementPreview>) -> GraphicsScene {
+        Self::scene_for(
+            self.document.as_ref(),
+            preview,
+            self.selected.as_deref(),
+            self.view,
+        )
     }
 
     fn scene_with_selection(
         &self,
-        edit: Option<DocumentEdit>,
+        preview: Option<&ElementPreview>,
         selected: Option<&str>,
     ) -> GraphicsScene {
-        self.scene_with_state(edit, selected, self.view)
+        Self::scene_for(self.document.as_ref(), preview, selected, self.view)
     }
 
-    fn scene_with_state(
-        &self,
-        edit: Option<DocumentEdit>,
+    fn scene_for(
+        document: Option<&DocumentSnapshot>,
+        preview: Option<&ElementPreview>,
         selected: Option<&str>,
         view: GraphicsTransform,
     ) -> GraphicsScene {
         let mut scene = GraphicsScene::new(BACKGROUND, view, vec![], vec![]);
 
-        if let Some(document) = &self.document {
-            let element = &document.element;
-            let (geometry, hue, rotation) = match edit {
+        let Some(document) = document else {
+            return scene;
+        };
+
+        let mut selected_target: Option<(RectangleGeometry, f64)> = None;
+
+        for element in &document.elements {
+            let matching_edit = preview
+                .filter(|active| active.element_id == element.id)
+                .map(|active| active.edit);
+            let (geometry, hue, rotation) = match matching_edit {
                 Some(DocumentEdit::Geometry(geometry)) => (geometry, element.hue, element.rotation),
                 Some(DocumentEdit::Hue(hue)) => (element.geometry(), hue, element.rotation),
                 Some(DocumentEdit::Rotation(rotation)) => {
@@ -124,70 +204,23 @@ impl Canvas {
                 }
                 None => (element.geometry(), element.hue, element.rotation),
             };
-            let rectangle = |color| {
-                GraphicsRectangle::new(
-                    geometry.x,
-                    geometry.y,
-                    geometry.width,
-                    geometry.height,
-                    color,
-                )
-                .with_rotation(rotation)
-            };
-            let fill = color(hue);
-            scene.shapes.push(GraphicsShape::Rectangle(rectangle(fill)));
+            let rectangle = GraphicsRectangle::new(
+                geometry.x,
+                geometry.y,
+                geometry.width,
+                geometry.height,
+                color(hue),
+            )
+            .with_rotation(rotation);
+            scene.shapes.push(GraphicsShape::Rectangle(rectangle));
+
             if selected == Some(element.id.as_str()) {
-                scene
-                    .overlays
-                    .push(GraphicsOverlay::RectangleOutline(rectangle(OUTLINE)));
-
-                let right = geometry.x + geometry.width;
-                let bottom = geometry.y + geometry.height;
-                let center_x = geometry.x + geometry.width / 2.0;
-                let center_y = geometry.y + geometry.height / 2.0;
-                let (top_x, top_y) =
-                    rotate_point(center_x, geometry.y, center_x, center_y, rotation);
-                let (sin, cos) = rotation.to_radians().sin_cos();
-                let stem_x = ROTATION_HANDLE_OFFSET_CSS_PIXELS * sin;
-                let stem_y = -ROTATION_HANDLE_OFFSET_CSS_PIXELS * cos;
-
-                scene.overlays.push(GraphicsOverlay::Line(
-                    GraphicsLine::new(top_x, top_y, top_x, top_y, OUTLINE)
-                        .with_offsets((0.0, 0.0), (stem_x, stem_y)),
-                ));
-
-                for (x, y) in [
-                    (geometry.x, geometry.y),
-                    (right, geometry.y),
-                    (right, bottom),
-                    (geometry.x, bottom),
-                ] {
-                    let (rx, ry) = rotate_point(x, y, center_x, center_y, rotation);
-
-                    scene.overlays.push(GraphicsOverlay::Handle(
-                        GraphicsHandle::new(
-                            rx,
-                            ry,
-                            HANDLE_SIZE_CSS_PIXELS,
-                            HANDLE_FILL,
-                            HANDLE_STROKE,
-                        )
-                        .with_rotation(rotation),
-                    ));
-                }
-
-                scene.overlays.push(GraphicsOverlay::Handle(
-                    GraphicsHandle::new(
-                        top_x,
-                        top_y,
-                        ROTATION_HANDLE_SIZE_CSS_PIXELS,
-                        HANDLE_FILL,
-                        HANDLE_STROKE,
-                    )
-                    .with_offset(stem_x, stem_y)
-                    .with_round(true),
-                ));
+                selected_target = Some((geometry, rotation));
             }
+        }
+
+        if let Some((geometry, rotation)) = selected_target {
+            push_single_selection_overlays(&mut scene.overlays, geometry, rotation);
         }
 
         scene
@@ -201,6 +234,28 @@ struct Surface {
 }
 
 impl Surface {
+    async fn confirmed_document<'a>(
+        &self,
+        graphics: &dyn GraphicsApi,
+        canvas: &'a mut Canvas,
+        revision: u32,
+    ) -> Result<&'a DocumentSnapshot, ViewportError> {
+        let document = canvas
+            .document
+            .as_ref()
+            .ok_or(ViewportError::StaleRevision)?;
+
+        let matches_revision = canvas.writable && document.revision == revision;
+        if matches_revision {
+            return Ok(document);
+        }
+
+        canvas.preview = None;
+        canvas.writable = false;
+        self.draw(graphics, canvas.scene(None)).await?;
+        Err(ViewportError::StaleRevision)
+    }
+
     async fn confirmed_edit<'a>(
         &self,
         graphics: &dyn GraphicsApi,
@@ -213,7 +268,9 @@ impl Surface {
             .as_ref()
             .ok_or(ViewportError::StaleRevision)?;
 
-        if canvas.writable && document.revision == revision && document.element.id == element_id {
+        let matches_revision = canvas.writable && document.revision == revision;
+        let element_exists = document.element(element_id).is_some();
+        if matches_revision && element_exists {
             return Ok(document);
         }
 
@@ -227,10 +284,10 @@ impl Surface {
         &self,
         graphics: &dyn GraphicsApi,
         canvas: &mut Canvas,
-        edit: DocumentEdit,
+        preview: ElementPreview,
     ) -> Result<(), ViewportError> {
-        self.draw(graphics, canvas.scene(Some(edit))).await?;
-        canvas.preview = Some(edit);
+        self.draw(graphics, canvas.scene(Some(&preview))).await?;
+        canvas.preview = Some(preview);
         Ok(())
     }
 
@@ -407,7 +464,13 @@ impl Viewports {
         canvas.preview = None;
         canvas.writable = result.is_ok();
 
-        if canvas.selected.as_ref() != canvas.document.as_ref().map(|doc| &doc.element.id) {
+        let keeps_selection = canvas.selected.as_deref().is_some_and(|id| {
+            canvas
+                .document
+                .as_ref()
+                .is_some_and(|doc| doc.element(id).is_some())
+        });
+        if !keeps_selection {
             canvas.selected = None;
         }
 
@@ -437,7 +500,8 @@ impl Viewports {
 
         surface.place(self.graphics.as_ref(), placement).await?;
 
-        if !placement.visible && canvas.preview.take().is_some() {
+        let hide_clears_preview = !placement.visible && canvas.preview.take().is_some();
+        if hide_clears_preview {
             // Replace the hidden surface's draft before its next presentation.
             surface
                 .draw(self.graphics.as_ref(), canvas.scene(None))
@@ -451,7 +515,12 @@ impl Viewports {
         let surface = self.target(&input.project_id, &input.lease)?;
         let mut canvas = surface.canvas.lock().await;
         self.check(&surface)?;
-        if !canvas.writable {
+
+        let has_element = canvas
+            .document
+            .as_ref()
+            .is_some_and(|document| document.element(&input.element_id).is_some());
+        if !canvas.writable || !has_element {
             return Err(ViewportError::StaleRevision);
         }
 
@@ -459,7 +528,10 @@ impl Viewports {
             .preview(
                 self.graphics.as_ref(),
                 &mut canvas,
-                DocumentEdit::Hue(input.hue),
+                ElementPreview {
+                    element_id: input.element_id,
+                    edit: DocumentEdit::Hue(input.hue),
+                },
             )
             .await
     }
@@ -481,7 +553,10 @@ impl Viewports {
             .preview(
                 graphics,
                 &mut canvas,
-                DocumentEdit::Geometry(input.geometry()),
+                ElementPreview {
+                    element_id: input.element_id.clone(),
+                    edit: DocumentEdit::Geometry(input.geometry()),
+                },
             )
             .await
     }
@@ -503,7 +578,10 @@ impl Viewports {
             .preview(
                 graphics,
                 &mut canvas,
-                DocumentEdit::Rotation(input.rotation),
+                ElementPreview {
+                    element_id: input.element_id,
+                    edit: DocumentEdit::Rotation(input.rotation),
+                },
             )
             .await
     }
@@ -513,28 +591,30 @@ impl Viewports {
         let mut canvas = surface.canvas.lock().await;
         self.check(&surface)?;
 
-        let current = canvas
-            .document
-            .as_ref()
-            .map(|document| &document.element.id);
-
-        if !canvas.writable
-            || input
-                .element_id
+        let unknown_element = input.element_id.as_deref().is_some_and(|id| {
+            canvas
+                .document
                 .as_ref()
-                .is_some_and(|id| Some(id) != current)
-        {
+                .is_none_or(|document| document.element(id).is_none())
+        });
+        if !canvas.writable || unknown_element {
             return Err(ViewportError::StaleRevision);
         }
         if input.element_id == canvas.selected {
             return Ok(());
         }
 
-        let preview = match (canvas.preview, &input.element_id) {
-            (Some(DocumentEdit::Geometry(_) | DocumentEdit::Rotation(_)), None) => None,
-            (preview, _) => preview,
+        let preview = match (&canvas.preview, &input.element_id) {
+            (
+                Some(ElementPreview {
+                    element_id,
+                    edit: DocumentEdit::Geometry(_) | DocumentEdit::Rotation(_),
+                }),
+                next_selected,
+            ) if next_selected.as_deref() != Some(element_id.as_str()) => None,
+            (preview, _) => preview.clone(),
         };
-        let scene = canvas.scene_with_selection(preview, input.element_id.as_deref());
+        let scene = canvas.scene_with_selection(preview.as_ref(), input.element_id.as_deref());
 
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
@@ -553,14 +633,19 @@ impl Viewports {
         }
 
         let transform = input.transform();
-        let same_view = canvas.view.origin_x.to_bits() == transform.origin_x.to_bits()
-            && canvas.view.origin_y.to_bits() == transform.origin_y.to_bits()
-            && canvas.view.zoom.to_bits() == transform.zoom.to_bits();
-        if same_view {
+        let same_origin = canvas.view.origin_x.to_bits() == transform.origin_x.to_bits()
+            && canvas.view.origin_y.to_bits() == transform.origin_y.to_bits();
+        let same_zoom = canvas.view.zoom.to_bits() == transform.zoom.to_bits();
+        if same_origin && same_zoom {
             return Ok(());
         }
 
-        let scene = canvas.scene_with_state(canvas.preview, canvas.selected.as_deref(), transform);
+        let scene = Canvas::scene_for(
+            canvas.document.as_ref(),
+            canvas.preview.as_ref(),
+            canvas.selected.as_deref(),
+            transform,
+        );
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
         canvas.view = transform;
@@ -585,19 +670,27 @@ impl Viewports {
             .await?
             .clone();
 
+        let preview = ElementPreview {
+            element_id: element_id.to_owned(),
+            edit,
+        };
+
         // The host checks its lease and that this scene can be presented
         // before the store admits the write.
         surface
-            .draw(self.graphics.as_ref(), canvas.scene(Some(edit)))
+            .draw(self.graphics.as_ref(), canvas.scene(Some(&preview)))
             .await?;
         self.check(&surface)?;
 
         canvas.preview = None;
+        let current = document
+            .element(element_id)
+            .ok_or(ViewportError::StaleRevision)?;
         let unchanged = match edit {
-            DocumentEdit::Geometry(geometry) => document.element.geometry() == geometry,
+            DocumentEdit::Geometry(geometry) => current.geometry() == geometry,
             DocumentEdit::Rotation(rotation) => {
                 let normalized = if rotation == 0.0 { 0.0 } else { rotation };
-                document.element.rotation.to_bits() == normalized.to_bits()
+                current.rotation.to_bits() == normalized.to_bits()
             }
             DocumentEdit::Hue(_) => false,
         };
@@ -608,7 +701,7 @@ impl Viewports {
         let result = self
             .projects
             .store()
-            .edit_document(&project_id, &document, edit)
+            .edit_document(&project_id, &document, element_id, edit)
             .await;
 
         match result {
@@ -627,12 +720,181 @@ impl Viewports {
             }
         }
     }
+
+    pub(super) async fn create_element(
+        &self,
+        input: CreateViewportElement,
+    ) -> Result<CreatedElement, ViewportError> {
+        let surface = self.target(&input.project_id, &input.lease)?;
+        let mut canvas = surface.canvas.lock().await;
+        let mut cache = self.confirmed.lock().await;
+        self.check(&surface)?;
+
+        let document = surface
+            .confirmed_document(self.graphics.as_ref(), &mut canvas, input.revision)
+            .await?
+            .clone();
+
+        if document.elements.len() >= MAX_SHAPES {
+            return Err(ViewportError::ElementLimitReached);
+        }
+
+        let element_id = input
+            .element_id
+            .unwrap_or_else(|| Uuid::now_v7().to_string());
+        if document.element(&element_id).is_some() {
+            return Err(ViewportError::StaleRevision);
+        }
+
+        let element = DocumentElement {
+            id: element_id.clone(),
+            x: input.x,
+            y: input.y,
+            width: input.width,
+            height: input.height,
+            rotation: if input.rotation == 0.0 {
+                0.0
+            } else {
+                input.rotation
+            },
+            hue: input.hue,
+        };
+        let insert_at = input
+            .stacking_position
+            .map_or(document.elements.len(), |pos| {
+                (pos as usize).min(document.elements.len())
+            });
+
+        let mut candidate_elements = document.elements.clone();
+        candidate_elements.insert(insert_at, element.clone());
+        let candidate = DocumentSnapshot {
+            revision: document.revision,
+            elements: candidate_elements,
+        };
+        let scene = Canvas::scene_for(
+            Some(&candidate),
+            None,
+            canvas.selected.as_deref(),
+            canvas.view,
+        );
+
+        surface.draw(self.graphics.as_ref(), scene).await?;
+        self.check(&surface)?;
+        canvas.preview = None;
+
+        let result = self
+            .projects
+            .store()
+            .create_element(
+                &input.project_id,
+                &document,
+                element,
+                Some(insert_at),
+                self.projects.now(),
+            )
+            .await;
+
+        match result {
+            Ok(saved) => {
+                cache.insert(input.project_id, saved.clone());
+                canvas.document = Some(saved.clone());
+                Ok(CreatedElement {
+                    document: saved,
+                    element_id,
+                })
+            }
+            Err(failure) => {
+                drop(cache);
+                canvas.writable = false;
+                surface
+                    .draw(self.graphics.as_ref(), canvas.scene(None))
+                    .await?;
+                Err(document_error(failure, &canvas))
+            }
+        }
+    }
+
+    pub(super) async fn delete_elements(
+        &self,
+        input: DeleteViewportElements,
+    ) -> Result<DocumentSnapshot, ViewportError> {
+        let surface = self.target(&input.project_id, &input.lease)?;
+        let mut canvas = surface.canvas.lock().await;
+        let mut cache = self.confirmed.lock().await;
+        self.check(&surface)?;
+
+        let document = surface
+            .confirmed_document(self.graphics.as_ref(), &mut canvas, input.revision)
+            .await?
+            .clone();
+
+        let targets: HashSet<&str> = input.element_ids.iter().map(String::as_str).collect();
+        let all_present = input
+            .element_ids
+            .iter()
+            .all(|id| document.element(id).is_some());
+        if !all_present {
+            canvas.preview = None;
+            canvas.writable = false;
+            surface
+                .draw(self.graphics.as_ref(), canvas.scene(None))
+                .await?;
+            return Err(ViewportError::StaleRevision);
+        }
+
+        let remaining: Vec<DocumentElement> = document
+            .elements
+            .iter()
+            .filter(|element| !targets.contains(element.id.as_str()))
+            .cloned()
+            .collect();
+        let candidate = DocumentSnapshot {
+            revision: document.revision,
+            elements: remaining,
+        };
+        let next_selected = canvas
+            .selected
+            .as_deref()
+            .filter(|id| !targets.contains(*id));
+        let clear_selection = next_selected.is_none();
+        let scene = Canvas::scene_for(Some(&candidate), None, next_selected, canvas.view);
+
+        surface.draw(self.graphics.as_ref(), scene).await?;
+        self.check(&surface)?;
+        canvas.preview = None;
+
+        let result = self
+            .projects
+            .store()
+            .delete_elements(&input.project_id, &document, &input.element_ids)
+            .await;
+
+        match result {
+            Ok(saved) => {
+                cache.insert(input.project_id, saved.clone());
+                canvas.document = Some(saved.clone());
+                if clear_selection {
+                    canvas.selected = None;
+                }
+                Ok(saved)
+            }
+            Err(failure) => {
+                drop(cache);
+                canvas.writable = false;
+                surface
+                    .draw(self.graphics.as_ref(), canvas.scene(None))
+                    .await?;
+                Err(document_error(failure, &canvas))
+            }
+        }
+    }
 }
 
 fn document_error(failure: DocumentFailure, canvas: &Canvas) -> ViewportError {
     match failure {
         DocumentFailure::ProjectMissing => ViewportError::ProjectMissing,
         DocumentFailure::StaleRevision => ViewportError::StaleRevision,
+        DocumentFailure::ElementLimitReached => ViewportError::ElementLimitReached,
         DocumentFailure::StorageFailed => ViewportError::StorageFailed {
             confirmed: canvas.document.clone(),
         },
@@ -665,7 +927,7 @@ mod tests {
         let canvas = Canvas {
             document: Some(DocumentSnapshot {
                 revision: 1,
-                element,
+                elements: vec![element],
             }),
             ..Canvas::default()
         };
@@ -767,12 +1029,53 @@ mod tests {
         let max_canvas = Canvas {
             document: Some(DocumentSnapshot {
                 revision: 1,
-                element: max_element,
+                elements: vec![max_element],
             }),
             ..Canvas::default()
         };
         let max_scene =
             validated_scene(max_canvas.scene_with_selection(None, Some(&max_selected))).unwrap();
         assert_eq!(max_scene.overlays.len(), 7);
+    }
+
+    #[test]
+    fn paints_multiple_elements_in_stacking_order_with_selection_overlays_above_all_shapes() {
+        let first = DocumentElement {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 80.0,
+            hue: 0,
+            ..DocumentElement::seed()
+        };
+        let second = DocumentElement {
+            x: 34.0,
+            y: 44.0,
+            width: 120.0,
+            height: 90.0,
+            hue: 240,
+            ..DocumentElement::seed()
+        };
+        let selected = second.id.clone();
+        let canvas = Canvas {
+            document: Some(DocumentSnapshot {
+                revision: 2,
+                elements: vec![first, second],
+            }),
+            ..Canvas::default()
+        };
+
+        let scene = validated_scene(canvas.scene_with_selection(None, Some(&selected))).unwrap();
+        assert_eq!(scene.shapes.len(), 2);
+        let [
+            GraphicsShape::Rectangle(bottom),
+            GraphicsShape::Rectangle(top),
+        ] = scene.shapes.as_slice()
+        else {
+            panic!("expected two rectangles in stacking order");
+        };
+        assert_eq!([bottom.x, bottom.y], [10.0, 20.0]);
+        assert_eq!([top.x, top.y], [34.0, 44.0]);
+        assert_eq!(scene.overlays.len(), 7);
     }
 }

@@ -50,7 +50,9 @@ fn the_interface_lists_the_commands_and_channels() {
             "commit_viewport_geometry",
             "set_viewport_rotation",
             "commit_viewport_rotation",
-            "set_viewport_view"
+            "set_viewport_view",
+            "create_viewport_element",
+            "delete_viewport_elements"
         ]
     );
     assert_eq!(
@@ -307,8 +309,17 @@ async fn a_project_draws_the_initial_red_rectangle_and_the_selected_hue() {
     assert_eq!(rectangle(&initial).color, GraphicsColor::new(255, 0, 0));
     assert_eq!(initial.overlays, Vec::new());
 
-    let color =
-        |lease: &str, hue: u16| json!({"projectId": scope.project, "lease": lease, "hue": hue});
+    let doc = hosted
+        .invoke(
+            "read_viewport_document",
+            json!({"projectId": scope.project, "lease": "lease-1"}),
+        )
+        .await
+        .unwrap();
+    let element_id = doc["elements"][0]["id"].clone();
+    graphics.calls();
+
+    let color = |lease: &str, hue: u16| json!({"projectId": scope.project, "lease": lease, "elementId": element_id, "hue": hue});
     assert_eq!(
         hosted
             .invoke("set_viewport_color", color("lease-1", 361))
@@ -402,9 +413,14 @@ async fn selection_and_fill_share_the_scene_and_only_a_fill_commit_changes_the_d
     graphics.calls();
 
     let mut selection = target.clone();
-    selection["elementId"] = document["element"]["id"].clone();
+    selection["elementId"] = document["elements"][0]["id"].clone();
 
-    let preview = json!({"projectId": scope.project, "lease": "lease-1", "hue": 120});
+    let preview = json!({
+        "projectId": scope.project,
+        "lease": "lease-1",
+        "elementId": document["elements"][0]["id"],
+        "hue": 120
+    });
     hosted.invoke("set_viewport_color", preview).await.unwrap();
     assert_eq!(drawn_scene(&graphics).overlays, Vec::new());
 
@@ -487,7 +503,7 @@ async fn selection_requires_the_current_element_project_and_lease() {
     graphics.calls();
 
     let mut selection = target;
-    selection["elementId"] = document["element"]["id"].clone();
+    selection["elementId"] = document["elements"][0]["id"].clone();
     for (field, value, code) in [
         ("elementId", "bad-id", "invalid_input"),
         (
@@ -561,7 +577,7 @@ async fn old_revisions_and_closed_or_replaced_leases_cannot_commit() {
         .await
         .unwrap();
     let edit = json!({
-        "projectId": scope.project, "lease": "lease-1", "elementId": document["element"]["id"],
+        "projectId": scope.project, "lease": "lease-1", "elementId": document["elements"][0]["id"],
         "revision": document["revision"], "hue": 240
     });
 
@@ -570,7 +586,7 @@ async fn old_revisions_and_closed_or_replaced_leases_cannot_commit() {
         .await
         .unwrap();
     assert_eq!(saved["revision"], 2);
-    assert_eq!(saved["element"]["hue"], 240);
+    assert_eq!(saved["elements"][0]["hue"], 240);
     let error = hosted
         .invoke("commit_viewport_color", edit.clone())
         .await
@@ -650,10 +666,15 @@ async fn storage_failures_redraw_the_confirmed_fill_and_recover_on_the_same_leas
         .await
         .unwrap();
     let edit = json!({
-        "projectId": scope.project, "lease": "lease-1", "elementId": document["element"]["id"],
+        "projectId": scope.project, "lease": "lease-1", "elementId": document["elements"][0]["id"],
         "revision": document["revision"], "hue": 120
     });
-    let preview = json!({"projectId": scope.project, "lease": "lease-1", "hue": 120});
+    let preview = json!({
+        "projectId": scope.project,
+        "lease": "lease-1",
+        "elementId": document["elements"][0]["id"],
+        "hue": 120
+    });
     hosted.invoke("set_viewport_color", preview).await.unwrap();
     hosted
         .core
@@ -691,7 +712,7 @@ async fn storage_failures_redraw_the_confirmed_fill_and_recover_on_the_same_leas
         .unwrap();
 
     let saved = hosted.invoke("commit_viewport_color", edit).await.unwrap();
-    assert_eq!(saved["element"]["hue"], 120);
+    assert_eq!(saved["elements"][0]["hue"], 120);
     hosted
         .core
         .store

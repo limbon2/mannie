@@ -1,4 +1,4 @@
-//! The project's saved rectangle, in document units (Designer ADR-0002).
+//! A project's saved canvas elements, in document units (Designer ADR-0002).
 
 use mannie_plugin_sdk::services::store::StoreError;
 use serde::{Deserialize, Serialize};
@@ -19,12 +19,16 @@ impl RectangleGeometry {
     pub(crate) fn valid(self) -> bool {
         let bounds = -DOCUMENT_LIMIT..=DOCUMENT_LIMIT;
         let edges = [self.x, self.y, self.x + self.width, self.y + self.height];
-        self.width >= 1.0 && self.height >= 1.0 && edges.iter().all(|edge| bounds.contains(edge))
+        let valid_size = self.width >= 1.0 && self.height >= 1.0;
+        let within_bounds = edges.iter().all(|edge| bounds.contains(edge));
+        valid_size && within_bounds
     }
 }
 
 pub(crate) fn valid_rotation(rotation: f64) -> bool {
-    rotation.is_finite() && (0.0..360.0).contains(&rotation)
+    let finite = rotation.is_finite();
+    let in_range = (0.0..360.0).contains(&rotation);
+    finite && in_range
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -95,18 +99,41 @@ impl DocumentElement {
     }
 }
 
-/// The revision and the element come from the same committed transaction.
+/// The revision and ordered elements (bottom to top) come from the same committed transaction.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DocumentSnapshot {
     pub(crate) revision: u32,
-    pub(crate) element: DocumentElement,
+    pub(crate) elements: Vec<DocumentElement>,
+}
+
+impl DocumentSnapshot {
+    pub(crate) fn element(&self, id: &str) -> Option<&DocumentElement> {
+        self.elements.iter().find(|element| element.id == id)
+    }
+
+    pub(crate) fn element_mut(&mut self, id: &str) -> Option<&mut DocumentElement> {
+        self.elements.iter_mut().find(|element| element.id == id)
+    }
+
+    pub(crate) fn index_of(&self, id: &str) -> Option<usize> {
+        self.elements.iter().position(|element| element.id == id)
+    }
+}
+
+/// The saved document plus the ID of the newly created element.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreatedElement {
+    pub(crate) document: DocumentSnapshot,
+    pub(crate) element_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DocumentFailure {
     ProjectMissing,
     StaleRevision,
+    ElementLimitReached,
     StorageFailed,
 }
 

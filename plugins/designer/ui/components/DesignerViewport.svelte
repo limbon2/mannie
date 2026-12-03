@@ -6,6 +6,7 @@
   import { formatCount } from '@mannie/plugin-sdk/format';
   import Maximize2Icon from '@mannie/plugin-sdk/icons/maximize-2';
   import Redo2Icon from '@mannie/plugin-sdk/icons/redo-2';
+  import SquarePlusIcon from '@mannie/plugin-sdk/icons/square-plus';
   import Undo2Icon from '@mannie/plugin-sdk/icons/undo-2';
   import ZoomInIcon from '@mannie/plugin-sdk/icons/zoom-in';
   import ZoomOutIcon from '@mannie/plugin-sdk/icons/zoom-out';
@@ -14,6 +15,7 @@
   import type { ProjectView } from '../generated/bindings.js';
   import { m } from '../generated/messages.js';
   import { ProjectViewport } from '../state/viewport.svelte.js';
+  import { addRectangleShortcutOf } from '../utils/canvas-elements.js';
   import { formatGeometryValue } from '../utils/canvas-geometry.js';
   import { historyShortcutOf } from '../utils/canvas-history.js';
   import { nudgeDirectionOf } from '../utils/canvas-move.js';
@@ -45,9 +47,8 @@
   const formattedHue = $derived(m.designer_hue_degrees({ value: formatCount(viewport.hue) }));
   const sceneReady = $derived(viewport.confirmed !== null && viewport.failure === null);
   const selectionText = $derived.by(() => {
-    const element = viewport.confirmed?.element;
-    const selected = element?.id === viewport.selectedId;
-    if (!selected || !hasGeometry(element)) {
+    const element = viewport.selectedElement;
+    if (!element || !hasGeometry(element)) {
       return m.designer_selection_empty();
     }
     const rotation = element.rotation ?? 0;
@@ -163,6 +164,11 @@
     if (fitShortcutOf(event) && outsideTextInput) {
       event.preventDefault();
       viewport.fitDrawing();
+      return;
+    }
+    if (addRectangleShortcutOf(event) && outsideTextInput) {
+      event.preventDefault();
+      viewport.addRectangle();
     }
   }
 
@@ -403,6 +409,19 @@
     <h2 class="min-w-0 truncate text-base font-medium" data-content="">{project.name}</h2>
     <div class="flex shrink-0 items-center gap-1" data-designer-toolbar="">
       <Button
+        aria-label={m.designer_add_rectangle()}
+        data-designer-add-rectangle=""
+        disabled={!viewport.canSelect}
+        size="sm"
+        title={m.designer_add_rectangle()}
+        variant="outline"
+        onclick={() => viewport.addRectangle()}
+      >
+        <SquarePlusIcon class="size-4" />
+        <span>{m.designer_add_rectangle()}</span>
+      </Button>
+
+      <Button
         aria-label={m.designer_undo()}
         data-designer-undo=""
         disabled={!viewport.canUndo}
@@ -491,7 +510,7 @@
         <Slider
           class="min-h-6"
           data-designer-hue=""
-          disabled={!viewport.canEdit}
+          disabled={!viewport.canEditHue}
           max={360}
           min={0}
           step={1}

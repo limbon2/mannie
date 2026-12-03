@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  ADD_OFFSET,
+  addRectangleShortcutOf,
+  clampElementPosition,
+  DEFAULT_RECT_HEIGHT,
+  DEFAULT_RECT_HUE,
+  DEFAULT_RECT_WIDTH,
+  nextAddedElement,
+} from '../../ui/utils/canvas-elements.js';
+import { DOCUMENT_LIMIT } from '../../ui/utils/canvas-geometry.js';
+import { IDENTITY_VIEW } from '../../ui/utils/canvas-selection.js';
+
+const BOUNDS = { height: 400, width: 600, x: 0, y: 0 };
+
+describe('adding new rectangles', () => {
+  it('places the next rectangle at a deterministic visible offset from the selected or topmost element', () => {
+    const first = {
+      height: 160,
+      hue: 0,
+      id: 'first',
+      rotation: 0,
+      width: 240,
+      x: 64,
+      y: 64,
+    };
+    const second = {
+      height: 120,
+      hue: 120,
+      id: 'second',
+      rotation: 0,
+      width: 180,
+      x: 150,
+      y: 120,
+    };
+
+    // With first selected, offsets from first.
+    expect(nextAddedElement([first, second], 'first', BOUNDS, IDENTITY_VIEW)).toEqual({
+      height: DEFAULT_RECT_HEIGHT,
+      hue: DEFAULT_RECT_HUE,
+      rotation: 0,
+      width: DEFAULT_RECT_WIDTH,
+      x: 64 + ADD_OFFSET,
+      y: 64 + ADD_OFFSET,
+    });
+
+    // With nothing selected, offsets from the topmost element.
+    expect(nextAddedElement([first, second], null, BOUNDS, IDENTITY_VIEW)).toEqual({
+      height: DEFAULT_RECT_HEIGHT,
+      hue: DEFAULT_RECT_HUE,
+      rotation: 0,
+      width: DEFAULT_RECT_WIDTH,
+      x: 150 + ADD_OFFSET,
+      y: 120 + ADD_OFFSET,
+    });
+  });
+
+  it('centers in the visible viewport when empty or when the reference offset is off screen', () => {
+    expect(nextAddedElement([], null, BOUNDS, IDENTITY_VIEW)).toEqual({
+      height: DEFAULT_RECT_HEIGHT,
+      hue: DEFAULT_RECT_HUE,
+      rotation: 0,
+      width: DEFAULT_RECT_WIDTH,
+      x: 180,
+      y: 120,
+    });
+
+    const farOff = {
+      height: 160,
+      hue: 0,
+      id: 'far',
+      rotation: 0,
+      width: 240,
+      x: 5000,
+      y: 5000,
+    };
+    const panned = { origin: { x: 200, y: 100 }, zoom: 2 };
+    // Viewport center in doc coordinates: (200 + 600/4, 100 + 400/4) = (350, 200).
+    expect(nextAddedElement([farOff], 'far', BOUNDS, panned)).toEqual({
+      height: DEFAULT_RECT_HEIGHT,
+      hue: DEFAULT_RECT_HUE,
+      rotation: 0,
+      width: DEFAULT_RECT_WIDTH,
+      x: 350 - DEFAULT_RECT_WIDTH / 2,
+      y: 200 - DEFAULT_RECT_HEIGHT / 2,
+    });
+  });
+
+  it('clamps element positions to document bounds and matches Shift+R', () => {
+    expect(clampElementPosition(DOCUMENT_LIMIT, DOCUMENT_LIMIT, 240, 160)).toEqual({
+      x: DOCUMENT_LIMIT - 240,
+      y: DOCUMENT_LIMIT - 160,
+    });
+    expect(clampElementPosition(-DOCUMENT_LIMIT - 50, -DOCUMENT_LIMIT - 50, 240, 160)).toEqual({
+      x: -DOCUMENT_LIMIT,
+      y: -DOCUMENT_LIMIT,
+    });
+
+    const base = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+    expect(addRectangleShortcutOf({ ...base, key: 'R', shiftKey: true })).toBe(true);
+    expect(addRectangleShortcutOf({ ...base, key: 'r', shiftKey: true })).toBe(true);
+    expect(addRectangleShortcutOf({ ...base, key: 'r' })).toBe(false);
+    expect(addRectangleShortcutOf({ ...base, ctrlKey: true, key: 'R', shiftKey: true })).toBe(false);
+    expect(addRectangleShortcutOf({ ...base, altKey: true, key: 'R', shiftKey: true })).toBe(false);
+  });
+});

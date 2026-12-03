@@ -19,7 +19,7 @@ async fn select_rectangle(
         .expect("the open viewport has a seeded rectangle");
     graphics.calls();
 
-    let id = &document["element"]["id"];
+    let id = &document["elements"][0]["id"];
     let selection = json!({"projectId": project_id, "lease": "lease-1", "elementId": id});
     hosted
         .invoke("set_viewport_selection", selection)
@@ -57,7 +57,7 @@ async fn geometry_previews_the_fill_and_outline_and_commits_once() {
         .await
         .unwrap();
     assert_eq!(read["revision"], 1);
-    assert_eq!(read["element"]["x"], 64.0);
+    assert_eq!(read["elements"][0]["x"], 64.0);
     let calls = graphics.calls();
     let [Call::Draw(_, _, restored), Call::Place(_, _, _)] = calls.as_slice() else {
         panic!("expected the confirmed scene after reading: {calls:?}");
@@ -78,9 +78,9 @@ async fn geometry_previews_the_fill_and_outline_and_commits_once() {
         .unwrap();
     assert_eq!(drawn_scene(&graphics), preview);
     assert_eq!(saved["revision"], 2);
-    assert_eq!(saved["element"]["id"], edit["elementId"]);
+    assert_eq!(saved["elements"][0]["id"], edit["elementId"]);
     for field in ["x", "y", "width", "height"] {
-        assert_eq!(saved["element"][field], edit[field]);
+        assert_eq!(saved["elements"][0][field], edit[field]);
     }
 
     edit["revision"] = saved["revision"].clone();
@@ -232,7 +232,7 @@ async fn a_failed_geometry_write_restores_the_confirmed_pixels_and_revision() {
         .await
         .unwrap();
     assert_eq!(confirmed["revision"], 1);
-    assert_eq!(confirmed["element"]["x"], 64.0);
+    assert_eq!(confirmed["elements"][0]["x"], 64.0);
     hosted
         .core
         .store
@@ -266,8 +266,8 @@ async fn moving_both_axes_commits_at_exact_document_bounds_and_refuses_overflow(
         .await
         .unwrap();
     assert_eq!(saved["revision"], 2);
-    assert_eq!(saved["element"]["x"], 32_528.0);
-    assert_eq!(saved["element"]["y"], -32_768.0);
+    assert_eq!(saved["elements"][0]["x"], 32_528.0);
+    assert_eq!(saved["elements"][0]["y"], -32_768.0);
 
     edit["revision"] = saved["revision"].clone();
     edit["x"] = json!(32_529.0);
@@ -317,8 +317,8 @@ async fn resizing_updates_corner_handles_and_refuses_invalid_dimensions_before_t
         .await
         .unwrap();
     assert_eq!(full_width["revision"], 3);
-    assert_eq!(full_width["element"]["y"], 223.0);
-    assert_eq!(full_width["element"]["height"], 1.0);
+    assert_eq!(full_width["elements"][0]["y"], 223.0);
+    assert_eq!(full_width["elements"][0]["height"], 1.0);
     let full_width_rect = GraphicsRectangle::new(
         -32_768.0,
         223.0,
@@ -390,7 +390,7 @@ async fn rotation_previews_commits_once_and_refuses_out_of_range_angles_before_t
         .unwrap();
     assert_eq!(drawn_scene(&graphics), preview);
     assert_eq!(saved["revision"], 2);
-    assert_eq!(saved["element"]["rotation"], 45.0);
+    assert_eq!(saved["elements"][0]["rotation"], 45.0);
 
     // Committing the same rotation writes nothing and keeps the revision unchanged.
     rotate["revision"] = saved["revision"].clone();
@@ -473,5 +473,102 @@ async fn viewport_view_updates_the_scene_transform_and_refuses_out_of_bounds_val
             .unwrap_err();
         assert_eq!(refusal.code(), "invalid_input");
     }
+    assert_eq!(graphics.calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn creating_and_deleting_elements_preserves_stacking_order_and_validates_inputs() {
+    let graphics = RecordingGraphics::default();
+    let hosted = HostedPlugin::new(mannie_plugin(), graphics.options()).await;
+
+    hosted.turn_on().await;
+
+    let (_viewport, scope, _) = open_viewport(&hosted, &graphics).await;
+    let target = json!({"projectId": scope.project, "lease": "lease-1"});
+    let initial = hosted
+        .invoke("read_viewport_document", target.clone())
+        .await
+        .unwrap();
+    graphics.calls();
+
+    let created = hosted
+        .invoke(
+            "create_viewport_element",
+            json!({
+                "projectId": scope.project,
+                "lease": "lease-1",
+                "revision": initial["revision"],
+                "elementId": null,
+                "x": 88.0,
+                "y": 88.0,
+                "width": 240.0,
+                "height": 160.0,
+                "rotation": 0.0,
+                "hue": 120,
+                "stackingPosition": null
+            }),
+        )
+        .await
+        .unwrap();
+    let new_id = created["elementId"].as_str().unwrap().to_owned();
+    assert_ne!(new_id, initial["elements"][0]["id"].as_str().unwrap());
+    assert_eq!(created["document"]["revision"], 2);
+    assert_eq!(created["document"]["elements"].as_array().unwrap().len(), 2);
+
+    let scene = drawn_scene(&graphics);
+    assert_eq!(scene.shapes.len(), 2);
+
+    // Deleting the newly created element restores the original single-element scene.
+    let after_delete = hosted
+        .invoke(
+            "delete_viewport_elements",
+            json!({
+                "projectId": scope.project,
+                "lease": "lease-1",
+                "revision": 2,
+                "elementIds": [new_id]
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(after_delete["revision"], 3);
+    assert_eq!(after_delete["elements"].as_array().unwrap().len(), 1);
+    assert_eq!(drawn_scene(&graphics).shapes.len(), 1);
+
+    // Invalid creation/deletion inputs are refused before reaching the host.
+    let bad_create = hosted
+        .invoke(
+            "create_viewport_element",
+            json!({
+                "projectId": scope.project,
+                "lease": "lease-1",
+                "revision": 3,
+                "elementId": null,
+                "x": 0.0,
+                "y": 0.0,
+                "width": 0.5,
+                "height": 100.0,
+                "rotation": 0.0,
+                "hue": 0,
+                "stackingPosition": null
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(bad_create.code(), "invalid_input");
+
+    let empty_delete = hosted
+        .invoke(
+            "delete_viewport_elements",
+            json!({
+                "projectId": scope.project,
+                "lease": "lease-1",
+                "revision": 3,
+                "elementIds": []
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(empty_delete.code(), "invalid_input");
     assert_eq!(graphics.calls(), Vec::new());
 }

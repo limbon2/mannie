@@ -5,10 +5,26 @@ export const MAX_HISTORY_ENTRIES = 100;
 
 export type HistoryDirection = 'redo' | 'undo';
 
+export interface SnapshotElement {
+  height: number;
+  hue: number;
+  id: string;
+  rotation: number;
+  width: number;
+  x: number;
+  y: number;
+}
+
+export interface IndexedElement {
+  element: SnapshotElement;
+  index: number;
+}
+
 export type CanvasHistoryEntry =
   | { after: LayerRect; before: LayerRect; elementId: string; kind: 'geometry' }
   | { after: number; before: number; elementId: string; kind: 'hue' }
-  | { after: number; before: number; elementId: string; kind: 'rotation' };
+  | { after: number; before: number; elementId: string; kind: 'rotation' }
+  | { created: IndexedElement; kind: 'create' };
 
 export interface HistoryStack<T> {
   readonly future: readonly T[];

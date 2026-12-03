@@ -46,6 +46,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Zoom](zoom.md) zooms the canvas around the pointer with the wheel or toolbar and keyboard controls from 5% to 6,400%, keeping hit testing and handle sizes aligned.
 - [Pan](pan.md) pans the camera with Space-drag, middle-button drag or keyboard arrow shortcuts without changing element coordinates.
 - [Fit the drawing](fit-drawing.md) frames all canvas elements with a margin or restores the starting view on an empty canvas via a toolbar control or Shift+1 / Ctrl+1.
+- [Add a rectangle](add-rectangle.md) creates, persists and selects a new rectangle at a deterministic visible offset with its own stable ID and single-step undo.
 
 ## Design
 

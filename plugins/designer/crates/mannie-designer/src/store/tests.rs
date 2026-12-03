@@ -4,7 +4,9 @@ use futures_util::future::join;
 use mannie_plugin_harness::runtime::{Harness, open_store_with};
 use mannie_plugin_harness::store::{PluginModule, Store};
 use mannie_plugin_sdk::ids::PluginId;
+use mannie_plugin_sdk::services::graphics::MAX_SHAPES;
 use mannie_plugin_sdk::services::store::StoreModule;
+use uuid::Uuid;
 
 use super::{
     DesignerStore, INSERT_PROJECT, MODULE, PREFIX, PROJECT_MIGRATION, ProjectRecord,
@@ -58,37 +60,34 @@ async fn an_upgrade_and_concurrent_first_opens_keep_one_stable_rectangle() {
         let first = first.unwrap();
         assert_eq!(again.unwrap(), first);
         assert_eq!(first.revision, 1);
-        assert_eq!(first.element.hue, 0);
+        assert_eq!(first.elements.len(), 1);
+        let first_el = &first.elements[0];
+        assert_eq!(first_el.hue, 0);
         assert_eq!(
-            [
-                first.element.x,
-                first.element.y,
-                first.element.width,
-                first.element.height
-            ],
+            [first_el.x, first_el.y, first_el.width, first_el.height],
             [64.0, 64.0, 240.0, 160.0]
         );
 
         add_project(&designer, SECOND).await;
 
         let second = designer.document(SECOND, 4000).await.unwrap();
-        assert_ne!(first.element.id, second.element.id);
+        assert_ne!(first.elements[0].id, second.elements[0].id);
         assert_eq!(
             designer
-                .edit_document(SECOND, &first, DocumentEdit::Hue(1))
+                .edit_document(SECOND, &first, &first.elements[0].id, DocumentEdit::Hue(1))
                 .await,
             Err(DocumentFailure::StaleRevision)
         );
 
         let saved = designer
-            .edit_document(FIRST, &first, DocumentEdit::Hue(360))
+            .edit_document(FIRST, &first, &first.elements[0].id, DocumentEdit::Hue(360))
             .await
             .unwrap();
         assert_eq!(saved.revision, 2);
-        assert_eq!(saved.element.id, first.element.id);
+        assert_eq!(saved.elements[0].id, first.elements[0].id);
         assert_eq!(
             designer
-                .edit_document(FIRST, &first, DocumentEdit::Hue(230))
+                .edit_document(FIRST, &first, &first.elements[0].id, DocumentEdit::Hue(230))
                 .await,
             Err(DocumentFailure::StaleRevision)
         );
@@ -100,25 +99,35 @@ async fn an_upgrade_and_concurrent_first_opens_keep_one_stable_rectangle() {
             height: 1.0,
         };
         let edit = DocumentEdit::Geometry(geometry);
-        let moved = designer.edit_document(FIRST, &saved, edit).await.unwrap();
-        assert_eq!(moved.element.geometry(), geometry);
+        let moved = designer
+            .edit_document(FIRST, &saved, &saved.elements[0].id, edit)
+            .await
+            .unwrap();
+        assert_eq!(moved.elements[0].geometry(), geometry);
         assert_eq!(moved.revision, 3);
         assert_eq!(
-            designer.edit_document(FIRST, &saved, edit).await,
+            designer
+                .edit_document(FIRST, &saved, &saved.elements[0].id, edit)
+                .await,
             Err(DocumentFailure::StaleRevision)
         );
         let rotated = designer
-            .edit_document(FIRST, &moved, DocumentEdit::Rotation(45.5))
+            .edit_document(
+                FIRST,
+                &moved,
+                &moved.elements[0].id,
+                DocumentEdit::Rotation(45.5),
+            )
             .await
             .unwrap();
-        assert_eq!(rotated.element.rotation, 45.5);
+        assert_eq!(rotated.elements[0].rotation.to_bits(), 45.5_f64.to_bits());
         assert_eq!(rotated.revision, 4);
         assert_eq!(designer.document(SECOND, 5000).await.unwrap(), second);
         rotated
     };
 
     let (_store, reopened) = open(&path, MODULE);
-    assert_eq!(document.element.hue, 360);
+    assert_eq!(document.elements[0].hue, 360);
     assert_eq!(reopened.document(FIRST, 6000).await.unwrap(), document);
 }
 
@@ -151,6 +160,7 @@ async fn failed_writes_roll_back_the_revision_and_reads_never_reseed_initialized
 
     let initial = designer.document(FIRST, 1000).await.unwrap();
     assert_eq!(initial.revision, 1);
+    let element_id = initial.elements[0].id.clone();
     store
         .execute_unlisted(
             "CREATE TRIGGER refuse_hue BEFORE UPDATE OF hue ON designer_elements
@@ -161,7 +171,7 @@ async fn failed_writes_roll_back_the_revision_and_reads_never_reseed_initialized
 
     assert_eq!(
         designer
-            .edit_document(FIRST, &initial, DocumentEdit::Hue(240))
+            .edit_document(FIRST, &initial, &element_id, DocumentEdit::Hue(240))
             .await,
         Err(DocumentFailure::StorageFailed)
     );
@@ -173,25 +183,126 @@ async fn failed_writes_roll_back_the_revision_and_reads_never_reseed_initialized
         .unwrap();
 
     let saved = designer
-        .edit_document(FIRST, &initial, DocumentEdit::Hue(240))
+        .edit_document(FIRST, &initial, &element_id, DocumentEdit::Hue(240))
         .await
         .unwrap();
-    assert_eq!(saved.element.hue, 240);
+    assert_eq!(saved.elements[0].hue, 240);
     assert_eq!(saved.revision, 2);
 
-    store
-        .execute_unlisted("DELETE FROM designer_elements")
+    // An initialized document whose elements were removed stays empty and never reseeds (ADR-0002).
+    let emptied = designer
+        .delete_elements(FIRST, &saved, std::slice::from_ref(&element_id))
         .await
         .unwrap();
-    assert_eq!(
-        designer.document(FIRST, 3000).await,
-        Err(DocumentFailure::StorageFailed)
-    );
+    assert_eq!(emptied.revision, 3);
+    assert_eq!(emptied.elements, Vec::new());
+    assert_eq!(designer.document(FIRST, 3000).await.unwrap(), emptied);
     let rows = store
         .query_unlisted("SELECT id FROM designer_elements")
         .await
         .unwrap();
     assert_eq!(rows, []);
+}
+
+#[tokio::test]
+async fn creates_orders_restores_and_erases_multiple_elements_within_the_scene_limit() {
+    let harness = Harness::start().await;
+    let path = harness.data_folder().join("designer-multi.sqlite");
+    let erased_id = Uuid::now_v7().to_string();
+
+    {
+        let (_store, designer) = open(&path, MODULE);
+        add_project(&designer, FIRST).await;
+
+        let first = designer.document(FIRST, 1000).await.unwrap();
+        let added = DocumentElement {
+            id: erased_id.clone(),
+            x: 88.0,
+            y: 88.0,
+            width: 120.0,
+            height: 90.0,
+            rotation: 15.0,
+            hue: 180,
+        };
+        let with_two = designer
+            .create_element(FIRST, &first, added.clone(), None, 2000)
+            .await
+            .unwrap();
+        assert_eq!(with_two.revision, 2);
+        assert_eq!(with_two.elements.len(), 2);
+        assert_eq!(with_two.elements[1], added);
+
+        // Inserting at index 0 places an element below the existing ones.
+        let bottom = DocumentElement {
+            x: 10.0,
+            y: 10.0,
+            width: 50.0,
+            height: 50.0,
+            ..DocumentElement::seed()
+        };
+        let with_three = designer
+            .create_element(FIRST, &with_two, bottom.clone(), Some(0), 3000)
+            .await
+            .unwrap();
+        assert_eq!(with_three.revision, 3);
+        assert_eq!(
+            with_three
+                .elements
+                .iter()
+                .map(|el| el.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                bottom.id.as_str(),
+                first.elements[0].id.as_str(),
+                added.id.as_str()
+            ]
+        );
+
+        // Deleting the added element erases it and keeps stacking positions dense.
+        let after_delete = designer
+            .delete_elements(FIRST, &with_three, std::slice::from_ref(&erased_id))
+            .await
+            .unwrap();
+        assert_eq!(after_delete.revision, 4);
+        assert_eq!(
+            after_delete
+                .elements
+                .iter()
+                .map(|el| el.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![bottom.id.as_str(), first.elements[0].id.as_str()]
+        );
+    }
+
+    // Durability::Erase guarantees the deleted element's UUID is gone from the SQLite and WAL files.
+    let db_bytes = std::fs::read(&path).unwrap();
+    let wal_bytes = std::fs::read(path.with_extension("sqlite-wal")).unwrap_or_default();
+    assert!(
+        !db_bytes
+            .windows(erased_id.len())
+            .any(|window| window == erased_id.as_bytes()),
+        "deleted element ID remained in database file"
+    );
+    assert!(
+        !wal_bytes
+            .windows(erased_id.len())
+            .any(|window| window == erased_id.as_bytes()),
+        "deleted element ID remained in WAL file"
+    );
+
+    // Rejecting past MAX_SHAPES returns ElementLimitReached.
+    let (_store, designer) = open(&path, MODULE);
+    let current = designer.document(FIRST, 4000).await.unwrap();
+    let mut full = current.clone();
+    while full.elements.len() < MAX_SHAPES {
+        full.elements.push(DocumentElement::seed());
+    }
+    assert_eq!(
+        designer
+            .create_element(FIRST, &full, DocumentElement::seed(), None, 5000)
+            .await,
+        Err(DocumentFailure::ElementLimitReached)
+    );
 }
 
 #[test]

@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   CommitViewportColor,
+  CreateViewportElement,
+  DeleteViewportElements,
+  DocumentElement,
   DocumentSnapshot,
   GraphicsEvent,
   ViewportGeometry,
@@ -22,6 +25,8 @@ const core = vi.hoisted(() => ({
   commitViewportColor: vi.fn(),
   commitViewportGeometry: vi.fn(),
   commitViewportRotation: vi.fn(),
+  createViewportElement: vi.fn(),
+  deleteViewportElements: vi.fn(),
   followViewport: vi.fn(),
   placeViewport: vi.fn(),
   readViewportDocument: vi.fn(),
@@ -39,6 +44,8 @@ vi.mock('../../../ui/generated/bindings.js', () => ({
     commitViewportColor: core.commitViewportColor,
     commitViewportGeometry: core.commitViewportGeometry,
     commitViewportRotation: core.commitViewportRotation,
+    createViewportElement: core.createViewportElement,
+    deleteViewportElements: core.deleteViewportElements,
     placeViewport: core.placeViewport,
     readViewportDocument: core.readViewportDocument,
     setViewportColor: core.setViewportColor,
@@ -73,15 +80,17 @@ const ok = { data: null, status: 'ok' };
 
 function snapshot(hue = 0, revision = 1, rotation = 0): DocumentSnapshot {
   return {
-    element: {
-      height: 160,
-      hue,
-      id: 'rectangle',
-      rotation,
-      width: 240,
-      x: 64,
-      y: 64,
-    },
+    elements: [
+      {
+        height: 160,
+        hue,
+        id: 'rectangle',
+        rotation,
+        width: 240,
+        x: 64,
+        y: 64,
+      },
+    ],
     revision,
   };
 }
@@ -122,26 +131,44 @@ beforeEach(() => {
   core.setViewportView.mockResolvedValue(ok);
   core.placeViewport.mockResolvedValue(ok);
   core.readViewportDocument.mockResolvedValue(readResult());
-  let saved = snapshot().element;
+  let elements: DocumentElement[] = [...snapshot().elements];
+  let createdCount = 0;
   core.commitViewportColor.mockImplementation((input: CommitViewportColor) => {
-    saved = { ...saved, hue: input.hue };
-    return Promise.resolve({ data: { element: saved, revision: input.revision + 1 }, status: 'ok' });
+    elements = elements.map((el) => (el.id === input.elementId ? { ...el, hue: input.hue } : el));
+    return Promise.resolve({ data: { elements: [...elements], revision: input.revision + 1 }, status: 'ok' });
   });
   core.commitViewportGeometry.mockImplementation((input: ViewportGeometry) => {
     const { height, width, x, y } = input;
-
-    saved = {
-      ...saved,
-      height,
-      width,
-      x,
-      y,
-    };
-    return Promise.resolve({ data: { element: saved, revision: input.revision + 1 }, status: 'ok' });
+    elements = elements.map((el) => (el.id === input.elementId ? { ...el, height, width, x, y } : el));
+    return Promise.resolve({ data: { elements: [...elements], revision: input.revision + 1 }, status: 'ok' });
   });
   core.commitViewportRotation.mockImplementation((input: ViewportRotation) => {
-    saved = { ...saved, rotation: input.rotation };
-    return Promise.resolve({ data: { element: saved, revision: input.revision + 1 }, status: 'ok' });
+    elements = elements.map((el) => (el.id === input.elementId ? { ...el, rotation: input.rotation } : el));
+    return Promise.resolve({ data: { elements: [...elements], revision: input.revision + 1 }, status: 'ok' });
+  });
+  core.createViewportElement.mockImplementation((input: CreateViewportElement) => {
+    createdCount += 1;
+    const elementId = input.elementId ?? `created-${String(createdCount)}`;
+    const next: DocumentElement = {
+      height: input.height,
+      hue: input.hue,
+      id: elementId,
+      rotation: input.rotation,
+      width: input.width,
+      x: input.x,
+      y: input.y,
+    };
+    const index = input.stackingPosition === null ? elements.length : Math.min(input.stackingPosition, elements.length);
+    elements = [...elements.slice(0, index), next, ...elements.slice(index)];
+    return Promise.resolve({
+      data: { document: { elements: [...elements], revision: input.revision + 1 }, elementId },
+      status: 'ok',
+    });
+  });
+  core.deleteViewportElements.mockImplementation((input: DeleteViewportElements) => {
+    const targets = new Set(input.elementIds);
+    elements = elements.filter((el) => !targets.has(el.id));
+    return Promise.resolve({ data: { elements: [...elements], revision: input.revision + 1 }, status: 'ok' });
   });
 });
 
@@ -213,7 +240,7 @@ describe('the selected rectangle geometry fields', () => {
     expect(core.commitViewportGeometry).toHaveBeenCalledTimes(2);
     expect(session.geometryText('x')).toBe(formatGeometryValue(-22.5));
     expect(session.geometryText('y')).toBe('80');
-    expect(session.confirmed?.element.hue).toBe(90);
+    expect(session.confirmed?.elements[0]?.hue).toBe(90);
   });
 
   it('hits the acknowledged preview, and a hide cancels the draft before a late blur can save it', async () => {
@@ -478,7 +505,7 @@ describe('moving the rectangle by pointer drag and arrow keys', () => {
       core.readViewportDocument.mockResolvedValueOnce({ data: session.confirmed, status: 'ok' });
       session.retryDocument();
       await vi.waitFor(() => expect(session.confirmed?.revision).toBe(3));
-      expect(session.confirmed?.element).toMatchObject({ x: 65, y: 64 });
+      expect(session.confirmed?.elements[0]).toMatchObject({ x: 65, y: 64 });
       expect(core.commitViewportGeometry).toHaveBeenCalledTimes(3);
 
       // Switching projects flushes a completed nudge run before releasing the old lease.
@@ -697,7 +724,7 @@ describe('resizing the rectangle with corner and edge handles', () => {
 
     session.retryDocument();
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
-    expect(session.confirmed?.element).toMatchObject({
+    expect(session.confirmed?.elements[0]).toMatchObject({
       height: 170,
       width: 254,
       x: 50,
@@ -754,7 +781,7 @@ describe('the Designer viewport', () => {
     session.place({ ...shown, bounds: { ...rect, width: 260 } });
     await vi.waitFor(() => expect(session.canSelect).toBe(true));
     session.commitHue(120);
-    await vi.waitFor(() => expect(session.confirmed?.element.hue).toBe(120));
+    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.hue).toBe(120));
     expect(core.setViewportSelection).toHaveBeenCalledTimes(1);
     expect(session.selectedId).toBe('rectangle');
   });
@@ -858,15 +885,25 @@ describe('the Designer viewport', () => {
     paused.resolve(ok);
 
     await vi.waitFor(() => expect(core.setViewportColor).toHaveBeenCalledTimes(2));
-    expect(core.setViewportColor).toHaveBeenNthCalledWith(2, { hue: 240, lease: 'dragging', projectId: 'drag' });
+    expect(core.setViewportColor).toHaveBeenNthCalledWith(2, {
+      elementId: 'rectangle',
+      hue: 240,
+      lease: 'dragging',
+      projectId: 'drag',
+    });
     expect(core.commitViewportColor).not.toHaveBeenCalled();
     session.commitHue(240);
-    await vi.waitFor(() => expect(session.confirmed?.element.hue).toBe(240));
+    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.hue).toBe(240));
     expect(core.commitViewportColor).toHaveBeenCalledTimes(1);
     session.changeHue(90);
     session.place({ ...shown, visible: false });
     await vi.waitFor(() =>
-      expect(core.setViewportColor).toHaveBeenLastCalledWith({ hue: 240, lease: 'dragging', projectId: 'drag' }),
+      expect(core.setViewportColor).toHaveBeenLastCalledWith({
+        elementId: 'rectangle',
+        hue: 240,
+        lease: 'dragging',
+        projectId: 'drag',
+      }),
     );
     expect(session.hue).toBe(240);
     expect(core.commitViewportColor).toHaveBeenCalledTimes(1);
@@ -1069,7 +1106,7 @@ describe('undo and redo history', () => {
       },
     ];
     const capture = (): RecordedState => {
-      const el = session.confirmed?.element;
+      const el = session.confirmed?.elements[0];
       const geometry = el ? geometryOf(el) : null;
       if (!el || !geometry) {
         throw new Error('missing element');
@@ -1271,7 +1308,7 @@ describe('undo and redo history', () => {
     expect(session.canUndo).toBe(true);
     session.undo();
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(3));
-    expect(session.confirmed?.element.x).toBe(64);
+    expect(session.confirmed?.elements[0]?.x).toBe(64);
     expect(session.canUndo).toBe(false);
     expect(session.canRedo).toBe(true);
 
@@ -1279,7 +1316,7 @@ describe('undo and redo history', () => {
       session.changeHue(step);
       session.commitHue(step);
     }
-    await vi.waitFor(() => expect(session.confirmed?.element.hue).toBe(MAX_HISTORY_ENTRIES + 3));
+    await vi.waitFor(() => expect(session.confirmed?.elements[0]?.hue).toBe(MAX_HISTORY_ENTRIES + 3));
     expect(projectHistory.stack('drawing').past).toHaveLength(MAX_HISTORY_ENTRIES);
   });
 });
@@ -1327,7 +1364,7 @@ describe('rotating the rectangle with the handle and angle field', () => {
     expect(session.rotationText()).toBe('15');
     session.endDrag(1, pos20, { alt: false, shift: true });
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
-    expect(session.confirmed?.element.rotation).toBe(15);
+    expect(session.confirmed?.elements[0]?.rotation).toBe(15);
 
     // Angle field rejects out-of-range values and commits normalized values.
     session.changeRotation('500');
@@ -1341,7 +1378,7 @@ describe('rotating the rectangle with the handle and angle field', () => {
     );
     session.commitRotation();
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(3));
-    expect(session.confirmed?.element.rotation).toBe(90);
+    expect(session.confirmed?.elements[0]?.rotation).toBe(90);
 
     // At 90 degrees, clicking inside the old left arm (x=75, y=144) misses and clears selection.
     session.select({ bounds: wideRect, client: { x: 75, y: 144 }, kind: 'point' });
@@ -1362,10 +1399,10 @@ describe('rotating the rectangle with the handle and angle field', () => {
     // Undo and redo restore and reapply rotation.
     session.undo();
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(4));
-    expect(session.confirmed?.element.rotation).toBe(15);
+    expect(session.confirmed?.elements[0]?.rotation).toBe(15);
     session.redo();
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(5));
-    expect(session.confirmed?.element.rotation).toBe(90);
+    expect(session.confirmed?.elements[0]?.rotation).toBe(90);
   });
 });
 
@@ -1404,7 +1441,7 @@ describe('zooming the camera view', () => {
     session.moveDrag(1, { x: 120, y: 80 });
     session.endDrag(1, { x: 120, y: 80 });
     await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
-    expect(session.confirmed?.element.x).toBeCloseTo(84, 1);
+    expect(session.confirmed?.elements[0]?.x).toBeCloseTo(84, 1);
 
     // Resetting zoom returns to 100%, and zooming out/in steps presets cleanly without adding commits.
     const commitsBefore = core.commitViewportGeometry.mock.calls.length;
@@ -1490,5 +1527,61 @@ describe('zooming the camera view', () => {
     session.fitDrawing();
     expect(core.setViewportView).toHaveBeenCalledTimes(viewCallsAfterFit);
     expect(core.commitViewportGeometry).not.toHaveBeenCalled();
+  });
+});
+
+describe('adding multiple rectangles', () => {
+  it('adds a rectangle at a deterministic offset, selects it, edits independently, undoes and redoes with its ID', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
+    session.place({ bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true });
+    await vi.waitFor(() => expect(session.canSelect).toBe(true));
+
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    const added = session.confirmed?.elements[1];
+    expect(added).toMatchObject({ height: 160, hue: 0, id: 'created-1', rotation: 0, width: 240, x: 88, y: 88 });
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-1'));
+    expect(session.geometryText('x')).toBe('88');
+    expect(session.geometryText('y')).toBe('88');
+
+    // Editing the added rectangle leaves the first rectangle intact.
+    session.changeHue(180);
+    session.commitHue(180);
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(3));
+    expect(session.confirmed?.elements[0]?.hue).toBe(0);
+    expect(session.confirmed?.elements[1]?.hue).toBe(180);
+
+    // Undo hue edit, then undo add rectangle -> erases created-1 and restores single element.
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(4));
+    expect(session.confirmed?.elements[1]?.hue).toBe(0);
+
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(5));
+    expect(session.confirmed?.elements).toHaveLength(1);
+    expect(session.selectedId).toBeNull();
+    expect(core.deleteViewportElements).toHaveBeenCalledWith(
+      expect.objectContaining({ elementIds: ['created-1'], revision: 4 }),
+    );
+
+    // Redo restores created-1 at its original stacking position with the same ID.
+    session.redo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(6));
+    expect(session.confirmed?.elements).toHaveLength(2);
+    expect(session.confirmed?.elements[1]?.id).toBe('created-1');
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-1'));
+    expect(core.createViewportElement).toHaveBeenLastCalledWith(
+      expect.objectContaining({ elementId: 'created-1', stackingPosition: 1 }),
+    );
+
+    // Reporting element_limit_reached surfaces an actionable document error without adding history.
+    core.createViewportElement.mockResolvedValueOnce({
+      error: { code: 'element_limit_reached', origin: 'plugin' },
+      status: 'error',
+    });
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.documentError).not.toBeNull());
+    expect(session.confirmed?.elements).toHaveLength(2);
   });
 });

@@ -1,6 +1,7 @@
 //! The project's native viewport, its generated commands and the scene that
 //! Designer draws. The desktop hosts the graphics surface for this view.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use mannie_plugin_sdk::ipc::{
@@ -8,12 +9,14 @@ use mannie_plugin_sdk::ipc::{
 };
 use mannie_plugin_sdk::services::graphics::{
     DOCUMENT_LIMIT, GraphicsApi, GraphicsError, GraphicsEvent, GraphicsPlacement,
-    GraphicsTransform, MAX_ZOOM, MIN_ZOOM,
+    GraphicsTransform, MAX_SHAPES, MAX_ZOOM, MIN_ZOOM,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::document::{DocumentEdit, DocumentSnapshot, RectangleGeometry, valid_rotation};
+use crate::document::{
+    CreatedElement, DocumentEdit, DocumentSnapshot, RectangleGeometry, valid_rotation,
+};
 use crate::plugin::Projects;
 
 mod session;
@@ -27,11 +30,19 @@ fn validate_project(project: &str) -> Result<(), InputRefusal> {
 
 fn validate_target(project: &str, lease: &str) -> Result<(), InputRefusal> {
     validate_project(project)?;
-    if lease.is_empty() || lease.len() > 128 || lease.chars().any(char::is_control) {
+    let bad_length = lease.is_empty() || lease.len() > 128;
+    let has_control = lease.chars().any(char::is_control);
+    if bad_length || has_control {
         return Err(InputRefusal::new("lease"));
     }
 
     Ok(())
+}
+
+fn validate_element_id(element_id: &str) -> Result<(), InputRefusal> {
+    uuid::Uuid::try_parse(element_id)
+        .map(|_| ())
+        .map_err(|_error| InputRefusal::new("elementId"))
 }
 
 #[derive(Debug, Deserialize, Type)]
@@ -83,12 +94,14 @@ impl Validate for PlaceViewport {
 struct SetViewportColor {
     project_id: String,
     lease: String,
+    element_id: String,
     hue: u16,
 }
 
 impl Validate for SetViewportColor {
     fn validate(&self) -> Result<(), InputRefusal> {
         validate_target(&self.project_id, &self.lease)?;
+        validate_element_id(&self.element_id)?;
         if self.hue > 360 {
             return Err(InputRefusal::new("hue"));
         }
@@ -109,7 +122,7 @@ impl Validate for SetViewportSelection {
     fn validate(&self) -> Result<(), InputRefusal> {
         validate_target(&self.project_id, &self.lease)?;
         if let Some(id) = &self.element_id {
-            uuid::Uuid::try_parse(id).map_err(|_error| InputRefusal::new("elementId"))?;
+            validate_element_id(id)?;
         }
 
         Ok(())
@@ -129,7 +142,7 @@ struct CommitViewportColor {
 impl Validate for CommitViewportColor {
     fn validate(&self) -> Result<(), InputRefusal> {
         validate_target(&self.project_id, &self.lease)?;
-        uuid::Uuid::try_parse(&self.element_id).map_err(|_error| InputRefusal::new("elementId"))?;
+        validate_element_id(&self.element_id)?;
 
         if self.hue > 360 {
             return Err(InputRefusal::new("hue"));
@@ -166,7 +179,7 @@ impl ViewportGeometry {
 impl Validate for ViewportGeometry {
     fn validate(&self) -> Result<(), InputRefusal> {
         validate_target(&self.project_id, &self.lease)?;
-        uuid::Uuid::try_parse(&self.element_id).map_err(|_error| InputRefusal::new("elementId"))?;
+        validate_element_id(&self.element_id)?;
 
         if !self.geometry().valid() {
             return Err(InputRefusal::new("geometry"));
@@ -189,10 +202,97 @@ struct ViewportRotation {
 impl Validate for ViewportRotation {
     fn validate(&self) -> Result<(), InputRefusal> {
         validate_target(&self.project_id, &self.lease)?;
-        uuid::Uuid::try_parse(&self.element_id).map_err(|_error| InputRefusal::new("elementId"))?;
+        validate_element_id(&self.element_id)?;
 
         if !valid_rotation(self.rotation) {
             return Err(InputRefusal::new("rotation"));
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateViewportElement {
+    project_id: String,
+    lease: String,
+    revision: u32,
+    element_id: Option<String>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    rotation: f64,
+    hue: u16,
+    stacking_position: Option<u32>,
+}
+
+impl CreateViewportElement {
+    fn geometry(&self) -> RectangleGeometry {
+        RectangleGeometry {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+impl Validate for CreateViewportElement {
+    fn validate(&self) -> Result<(), InputRefusal> {
+        validate_target(&self.project_id, &self.lease)?;
+        if let Some(id) = &self.element_id {
+            validate_element_id(id)?;
+        }
+        if !self.geometry().valid() {
+            return Err(InputRefusal::new("geometry"));
+        }
+        if !valid_rotation(self.rotation) {
+            return Err(InputRefusal::new("rotation"));
+        }
+        if self.hue > 360 {
+            return Err(InputRefusal::new("hue"));
+        }
+        if let Some(position) = self.stacking_position
+            && usize::try_from(position).is_err_and(|_| true)
+        {
+            return Err(InputRefusal::new("stackingPosition"));
+        }
+        if let Some(position) = self.stacking_position
+            && (position as usize) > MAX_SHAPES
+        {
+            return Err(InputRefusal::new("stackingPosition"));
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeleteViewportElements {
+    project_id: String,
+    lease: String,
+    revision: u32,
+    element_ids: Vec<String>,
+}
+
+impl Validate for DeleteViewportElements {
+    fn validate(&self) -> Result<(), InputRefusal> {
+        validate_target(&self.project_id, &self.lease)?;
+
+        let invalid_count = self.element_ids.is_empty() || self.element_ids.len() > MAX_SHAPES;
+        if invalid_count {
+            return Err(InputRefusal::new("elementIds"));
+        }
+
+        let mut seen = HashSet::with_capacity(self.element_ids.len());
+        for id in &self.element_ids {
+            validate_element_id(id).map_err(|_refusal| InputRefusal::new("elementIds"))?;
+            if !seen.insert(id.as_str()) {
+                return Err(InputRefusal::new("elementIds"));
+            }
         }
 
         Ok(())
@@ -248,6 +348,8 @@ enum ViewportError {
     StaleLease,
     #[error("the saved document changed")]
     StaleRevision,
+    #[error("the drawing has reached the element limit")]
+    ElementLimitReached,
     #[error("the document could not be read or saved")]
     StorageFailed { confirmed: Option<DocumentSnapshot> },
 }
@@ -274,6 +376,7 @@ impl PluginError for ViewportError {
             Self::InvalidPlacement => "designer.invalid_placement",
             Self::StaleLease => "designer.stale_lease",
             Self::StaleRevision => "designer.stale_revision",
+            Self::ElementLimitReached => "designer.element_limit_reached",
             Self::StorageFailed { .. } => "designer.storage_failed",
         }
     }
@@ -303,7 +406,7 @@ struct SetViewportColorCommand;
 
 impl CommandSpec for SetViewportColorCommand {
     const NAME: &'static str = "set_viewport_color";
-    const DOCS: &'static str = "Previews the rectangle hue on the current viewport.";
+    const DOCS: &'static str = "Previews one rectangle's hue on the current viewport.";
     type Input = SetViewportColor;
     type Output = ();
     type Error = ViewportError;
@@ -390,6 +493,28 @@ impl CommandSpec for SetViewportViewCommand {
     type Error = ViewportError;
 }
 
+struct CreateViewportElementCommand;
+
+impl CommandSpec for CreateViewportElementCommand {
+    const NAME: &'static str = "create_viewport_element";
+    const DOCS: &'static str =
+        "Creates and persists one rectangle element against its confirmed document revision.";
+    type Input = CreateViewportElement;
+    type Output = CreatedElement;
+    type Error = ViewportError;
+}
+
+struct DeleteViewportElementsCommand;
+
+impl CommandSpec for DeleteViewportElementsCommand {
+    const NAME: &'static str = "delete_viewport_elements";
+    const DOCS: &'static str =
+        "Erases one or more elements against their confirmed document revision.";
+    type Input = DeleteViewportElements;
+    type Output = DocumentSnapshot;
+    type Error = ViewportError;
+}
+
 pub(crate) fn interface(base: Interface) -> Interface {
     base.channel::<FollowViewportChannel>()
         .command::<PlaceViewportCommand>()
@@ -402,6 +527,8 @@ pub(crate) fn interface(base: Interface) -> Interface {
         .command::<SetViewportRotationCommand>()
         .command::<CommitViewportRotationCommand>()
         .command::<SetViewportViewCommand>()
+        .command::<CreateViewportElementCommand>()
+        .command::<DeleteViewportElementsCommand>()
 }
 
 pub(crate) fn handlers(
@@ -420,6 +547,8 @@ pub(crate) fn handlers(
     let previewing_rotation = Arc::clone(&viewports);
     let saving_rotation = Arc::clone(&viewports);
     let saving_color = Arc::clone(&viewports);
+    let viewing = Arc::clone(&viewports);
+    let creating = Arc::clone(&viewports);
     base.channel::<FollowViewportChannel, _, _>(move |input| {
         let viewports = Arc::clone(&opening);
         async move { viewports.open(input.project_id).await }
@@ -493,7 +622,15 @@ pub(crate) fn handlers(
         }
     })
     .command::<SetViewportViewCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&viewports);
+        let viewports = Arc::clone(&viewing);
         async move { viewports.set_view(input).await }
+    })
+    .command::<CreateViewportElementCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&creating);
+        async move { viewports.create_element(input).await }
+    })
+    .command::<DeleteViewportElementsCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&viewports);
+        async move { viewports.delete_elements(input).await }
     })
 }

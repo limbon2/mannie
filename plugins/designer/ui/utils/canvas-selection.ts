@@ -93,22 +93,56 @@ export function hitsElement(
   return containsPoint(element, localPoint);
 }
 
+/** Returns the topmost element (paint order: end of list is frontmost) under the pointer. */
+export function hitTopElement(
+  client: Point,
+  bounds: LayerRect,
+  elements: readonly DocumentElement[],
+  clip: GraphicsRect,
+  view: View = IDENTITY_VIEW,
+): DocumentElement | null {
+  if (!hasGeometry(clip) || !containsPoint(clip, client)) {
+    return null;
+  }
+  for (let index = elements.length - 1; index >= 0; index -= 1) {
+    const candidate = elements[index];
+    if (hitsElement(client, bounds, candidate, clip, view)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 export function nextSelection(
   current: string | null,
   input: SelectionInput,
-  element: DocumentElement,
+  elements: readonly DocumentElement[],
   clip: GraphicsRect,
   view: View = IDENTITY_VIEW,
 ): string | null {
-  const clear = input.kind === 'clear';
-  if (clear || !hasGeometry(element)) {
+  if (input.kind === 'clear') {
     return null;
   }
   if (input.kind === 'point') {
     if (!hasGeometry(clip) || !containsPoint(clip, input.client)) {
       return current;
     }
-    return hitsElement(input.client, input.bounds, element, clip, view) ? element.id : null;
+    return hitTopElement(input.client, input.bounds, elements, clip, view)?.id ?? null;
   }
-  return element.id;
+  if (current !== null) {
+    const stillExists = elements.some((element) => {
+      const matches = element.id === current;
+      return matches && hasGeometry(element);
+    });
+    if (stillExists) {
+      return current;
+    }
+  }
+  for (let index = elements.length - 1; index >= 0; index -= 1) {
+    const candidate = elements[index];
+    if (hasGeometry(candidate)) {
+      return candidate.id;
+    }
+  }
+  return null;
 }

@@ -48,6 +48,7 @@ const HISTORY_PROJECT = 'Undo redo';
 const HISTORY_SECOND_PROJECT = 'Undo redo separate';
 const ROTATE_PROJECT = 'Rotate rectangle';
 const ZOOM_PROJECT = 'Zoom camera';
+const MULTI_PROJECT = 'Multiple rectangles';
 const GEOMETRY_FIELDS = ['x', 'y', 'width', 'height'] as const;
 const visibleTestWindow = process.platform === 'win32' && process.env.MANNIE_E2E_SHOW_WINDOW !== undefined;
 const readScreen = fileURLToPath(new URL('./support/screen-pixels.ps1', import.meta.url));
@@ -85,6 +86,21 @@ function plantLegacyProject(): void {
       PRAGMA user_version = ${String(version - 2)};
       COMMIT;
     `);
+  } finally {
+    database.close();
+  }
+}
+
+function storedElements(name: string): Record<string, unknown>[] {
+  const database = openValidationStore();
+  try {
+    const statement = database.prepare(`
+      SELECT e.id, e.x, e.y, e.width, e.height, e.hue, e.rotation, e.stacking_position AS stackingPosition, p.document_revision AS revision
+      FROM designer_elements e JOIN designer_projects p ON p.id = e.project_id
+      WHERE p.name = ?
+      ORDER BY e.stacking_position, e.id
+    `);
+    return statement.all(name);
   } finally {
     database.close();
   }
@@ -1939,6 +1955,67 @@ describe('Designer native viewport', () => {
     await expect(zoomReset).toHaveAttribute('data-designer-zoom', '100');
     await browser.keys([Key.Ctrl, '1']);
     await expect(zoomReset).toHaveAttribute('data-designer-zoom', String(fittedZoomFromButton));
+  });
+
+  it('adds rectangles via toolbar and keyboard with distinct IDs, persists across reload and removes in one undo', async function () {
+    if (process.platform !== 'win32') {
+      this.skip();
+    }
+    await createProject(MULTI_PROJECT);
+    await $(SLIDER).waitForEnabled();
+    await checkHue(0, RED);
+
+    const addButton = $('[data-designer-add-rectangle]');
+    const undoButton = $('[data-designer-undo]');
+    const xField = $(geometryField('x'));
+    const yField = $(geometryField('y'));
+
+    const before = storedElements(MULTI_PROJECT);
+    expect(before).toHaveLength(1);
+    const firstId = String(before[0]?.id);
+
+    // Add a second rectangle via toolbar button -> offset (+24, +24) to (88, 88), selected immediately.
+    await addButton.click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 2);
+    const afterTwo = storedElements(MULTI_PROJECT);
+    const secondId = String(afterTwo[1]?.id);
+    expect(secondId).not.toBe(firstId);
+    expect(afterTwo[1]).toMatchObject({ height: 160, stackingPosition: 1, width: 240, x: 88, y: 88 });
+    await expect(xField).toHaveValue('88');
+    await expect(yField).toHaveValue('88');
+
+    // Add a third rectangle via Shift+R keyboard shortcut -> offset (+24, +24) to (112, 112).
+    await $(CANVAS).click();
+    await browser.keys([Key.Shift, 'r']);
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 3);
+    const afterThree = storedElements(MULTI_PROJECT);
+    const thirdId = String(afterThree[2]?.id);
+    expect(thirdId).not.toBe(firstId);
+    expect(thirdId).not.toBe(secondId);
+    expect(afterThree[2]).toMatchObject({ stackingPosition: 2, x: 112, y: 112 });
+
+    // One undo removes the third rectangle, leaving both first and second intact.
+    await undoButton.click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 2);
+    expect(storedElements(MULTI_PROJECT).map((row) => row.id)).toEqual([firstId, secondId]);
+
+    // Reloading preserves both rectangles with distinct IDs and both render on the native surface.
+    await browser.refresh();
+    await waitForApp();
+    await $(ENTRY).click();
+    await clickWithText('[data-designer-projects] button', MULTI_PROJECT);
+    await $(SLIDER).waitForEnabled();
+    expect(storedElements(MULTI_PROJECT).map((row) => row.id)).toEqual([firstId, secondId]);
+    // Sample inside the second rectangle's exposed bottom-right area (316, 236) -> RED!
+    await withFramebufferCenter(316, 236, async () => {
+      await browser.waitUntil(
+        async () => {
+          const [surface] = await graphicsSurfaces();
+          return sameColor(surface?.center, RED);
+        },
+        { timeoutMsg: 'added second rectangle did not render at its offset position after reload' },
+      );
+    });
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {
