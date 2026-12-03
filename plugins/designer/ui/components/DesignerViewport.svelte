@@ -39,6 +39,7 @@
   let canvasRef = $state<HTMLButtonElement | null>(null);
 
   let capturedPointerId: number | null = null;
+  let spaceUsedForPan = false;
 
   const formattedHue = $derived(m.designer_hue_degrees({ value: formatCount(viewport.hue) }));
   const sceneReady = $derived(viewport.confirmed !== null && viewport.failure === null);
@@ -113,6 +114,18 @@
       viewport.cancelPreview();
       return;
     }
+    const outsideTextInput = !isTextInputTarget(event.target) && !hasOpenDialog();
+    const isSpaceKey = event.code === 'Space' || event.key === ' ';
+    if (isSpaceKey && outsideTextInput) {
+      if (!event.repeat) {
+        spaceUsedForPan = false;
+      }
+      viewport.setSpacePan(true);
+      if (event.target !== canvasRef) {
+        event.preventDefault();
+      }
+      return;
+    }
     const adjusting = viewport.activeHandle !== null || viewport.cursor === 'grabbing';
     const isGestureModifier = event.key === 'Shift' || event.key === 'Alt';
     if (adjusting && isGestureModifier) {
@@ -123,7 +136,6 @@
       return;
     }
     const shortcut = historyShortcutOf(event);
-    const outsideTextInput = !isTextInputTarget(event.target) && !hasOpenDialog();
     const hasHistoryShortcut = shortcut !== null;
     if (hasHistoryShortcut && outsideTextInput) {
       event.preventDefault();
@@ -149,6 +161,15 @@
   }
 
   function handleWindowKeyUp(event: KeyboardEvent): void {
+    const isSpaceKey = event.code === 'Space' || event.key === ' ';
+    if (isSpaceKey) {
+      viewport.setSpacePan(false);
+      if (spaceUsedForPan) {
+        event.preventDefault();
+        spaceUsedForPan = false;
+      }
+      return;
+    }
     const adjusting = viewport.activeHandle !== null || viewport.cursor === 'grabbing';
     const isGestureModifier = event.key === 'Shift' || event.key === 'Alt';
     if (adjusting && isGestureModifier) {
@@ -157,6 +178,12 @@
       }
       viewport.updateResizeModifiers({ alt: event.altKey, shift: event.shiftKey });
     }
+  }
+
+  function handleWindowBlur(): void {
+    spaceUsedForPan = false;
+    viewport.setSpacePan(false);
+    viewport.cancelPreview();
   }
 
   function capturePointer(target: HTMLElement, pointerId: number): void {
@@ -187,6 +214,15 @@
 
   function startPointerMove(event: CanvasPointerEvent): void {
     viewport.clearSuppressedClick();
+    const isMiddle = event.button === 1 && event.isPrimary;
+    if (isMiddle) {
+      event.preventDefault();
+      const startedPan = viewport.beginPan(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (startedPan) {
+        capturePointer(event.currentTarget, event.pointerId);
+      }
+      return;
+    }
     const primary = event.button === 0 && event.isPrimary;
     const placeholder = event.currentTarget.parentElement;
     if (!primary || !placeholder) {
@@ -201,6 +237,9 @@
       shift: event.shiftKey,
     });
     if (started) {
+      if (viewport.panning) {
+        spaceUsedForPan = true;
+      }
       capturePointer(event.currentTarget, event.pointerId);
     }
   }
@@ -293,11 +332,31 @@
 
     const direction = nudgeDirectionOf(event.key);
     const hasDirection = direction !== null;
-    const unmodified = !event.altKey && !event.ctrlKey && !event.metaKey;
+    const noCtrlMeta = !event.ctrlKey && !event.metaKey;
+    if (hasDirection && noCtrlMeta && event.altKey && viewport.canSelect) {
+      event.preventDefault();
+      event.stopPropagation();
+      viewport.panByKey(direction, event.shiftKey);
+      return;
+    }
+    const unmodified = !event.altKey && noCtrlMeta;
     if (hasDirection && unmodified && viewport.canNudge) {
       event.preventDefault();
       event.stopPropagation();
       viewport.nudgeKeyDown(direction, event.shiftKey);
+      return;
+    }
+    const noSelection = viewport.selectedId === null;
+    if (hasDirection && unmodified && viewport.canSelect && noSelection) {
+      event.preventDefault();
+      event.stopPropagation();
+      viewport.panByKey(direction, event.shiftKey);
+    }
+  }
+
+  function handleCanvasAuxClick(event: MouseEvent): void {
+    if (event.button === 1) {
+      event.preventDefault();
     }
   }
 
@@ -327,7 +386,7 @@
 </script>
 
 <svelte:window
-  onblur={() => viewport.cancelPreview()}
+  onblur={handleWindowBlur}
   onkeydown={handleWindowKeyDown}
   onkeyup={handleWindowKeyUp}
   onpointercancel={() => viewport.cancelPreview()}
@@ -449,11 +508,13 @@
         data-designer-cursor={viewport.cursor === 'default' ? undefined : viewport.cursor}
         data-designer-dragging={viewport.dragging ? '' : undefined}
         data-designer-handle={viewport.activeHandle ?? undefined}
+        data-designer-panning={viewport.panning ? '' : undefined}
         data-designer-resizing={viewport.resizing ? '' : undefined}
         data-designer-rotating={viewport.rotating ? '' : undefined}
         disabled={!viewport.canSelect}
         variant="ghost"
         bind:ref={canvasRef}
+        onauxclick={handleCanvasAuxClick}
         onblur={handleCanvasBlur}
         onclick={activateCanvas}
         onkeydown={handleCanvasKeyDown}

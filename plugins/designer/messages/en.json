@@ -9,7 +9,7 @@
   "designer_hue_degrees": "{value}°",
   "designer_viewport_scene": "A rectangle with a hue of {hue} on a dark gray background.",
   "designer_canvas_name": "Project canvas",
-  "designer_canvas_instructions": "Press Enter or Space to select the rectangle. Use the arrow keys to move it, or Shift with an arrow key to move it by 10 units. Use the geometry fields below to resize or rotate with the keyboard, drag a corner or edge handle with Shift to keep the aspect ratio and Alt to resize from the center, or drag the rotation handle with Shift to snap every 15 degrees. Press Ctrl+Z to undo and Ctrl+Shift+Z or Ctrl+Y to redo. Press Escape to clear the selection.",
+  "designer_canvas_instructions": "Press Enter or Space to select the rectangle. Use the arrow keys to move it, or Shift with an arrow key to move it by 10 units. Hold Space and drag, drag with the middle mouse button, or press Alt with an arrow key to pan the canvas. Use the geometry fields below to resize or rotate with the keyboard, drag a corner or edge handle with Shift to keep the aspect ratio and Alt to resize from the center, or drag the rotation handle with Shift to snap every 15 degrees. Press Ctrl+Z to undo and Ctrl+Shift+Z or Ctrl+Y to redo. Press Escape to clear the selection.",
   "designer_undo": "Undo",
   "designer_redo": "Redo",
   "designer_zoom_in": "Zoom in",

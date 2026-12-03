@@ -5,9 +5,15 @@ import {
   clampOrigin,
   clampZoom,
   formatZoomPercent,
+  IDLE_PAN,
   MAX_ZOOM,
   MIN_ZOOM,
   nextZoomStop,
+  PAN_SHIFT_STEP_PX,
+  PAN_STEP_PX,
+  panByDirection,
+  panView,
+  reducePan,
   sameView,
   wheelZoomTarget,
   zoomAtPoint,
@@ -78,5 +84,31 @@ describe('camera zoom calculations', () => {
     expect(zoomShortcutOf({ ...base, key: '=', metaKey: true })).toBe('in');
     expect(zoomShortcutOf({ ...base, altKey: true, ctrlKey: true, key: '=' })).toBeNull();
     expect(zoomShortcutOf({ ...base, key: '=' })).toBeNull();
+  });
+
+  it('pans proportionally to zoom, clamps origins and supports keyboard steps and cancel rollback', () => {
+    const viewAt2x = { origin: { x: 100, y: 50 }, zoom: 2 };
+    // Dragging right by 40 CSS pixels at 2x moves origin left by 20 document units.
+    expect(panView(viewAt2x, 40, -20)).toEqual({ origin: { x: 80, y: 60 }, zoom: 2 });
+    expect(panView(IDENTITY_VIEW, -100_000, 100_000).origin).toEqual({ x: 32_768, y: -32_768 });
+
+    // Keyboard pan moves viewport origin along the arrow direction.
+    expect(panByDirection(IDENTITY_VIEW, 'right', false).origin).toEqual({ x: PAN_STEP_PX, y: 0 });
+    expect(panByDirection(IDENTITY_VIEW, 'down', true).origin).toEqual({ x: 0, y: PAN_SHIFT_STEP_PX });
+
+    // Pure pan reducer updates on move, suppresses trailing click on up and restores on cancel.
+    const started = reducePan(IDLE_PAN, { client: { x: 50, y: 50 }, kind: 'down', pointerId: 1, view: IDENTITY_VIEW });
+    const moved = reducePan(started.state, { client: { x: 110, y: 80 }, kind: 'move', pointerId: 1 });
+    expect(moved.effect).toEqual({ kind: 'view', view: { origin: { x: -60, y: -30 }, zoom: 1 } });
+
+    const cancelled = reducePan(moved.state, { kind: 'cancel', pointerId: 1 });
+    expect(cancelled.state).toEqual(IDLE_PAN);
+    expect(cancelled.effect).toEqual({ kind: 'view', view: IDENTITY_VIEW });
+    expect(cancelled.suppressClick).toBe(true);
+
+    const ended = reducePan(moved.state, { client: { x: 130, y: 80 }, kind: 'up', pointerId: 1 });
+    expect(ended.state).toEqual(IDLE_PAN);
+    expect(ended.effect).toEqual({ kind: 'view', view: { origin: { x: -80, y: -30 }, zoom: 1 } });
+    expect(ended.suppressClick).toBe(true);
   });
 });

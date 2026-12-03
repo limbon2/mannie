@@ -2,12 +2,17 @@ import type { LayerRect } from '@mannie/plugin-sdk/surface';
 
 import { DOCUMENT_LIMIT } from './canvas-geometry.js';
 import type { ShortcutKeyInput } from './canvas-history.js';
+import type { NudgeDirection } from './canvas-move.js';
 import { documentPoint, IDENTITY_VIEW, type Point, type View } from './canvas-selection.js';
 
 /** Smallest supported viewport magnification (ADR-0087). */
 export const MIN_ZOOM = 0.05;
 /** Largest supported viewport magnification (ADR-0087). */
 export const MAX_ZOOM = 64;
+/** Keyboard pan step in CSS pixels. */
+export const PAN_STEP_PX = 40;
+/** Shift-accelerated keyboard pan step in CSS pixels. */
+export const PAN_SHIFT_STEP_PX = 120;
 
 const ZOOM_STOPS: readonly number[] = [0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
 
@@ -133,4 +138,118 @@ export function zoomShortcutOf(input: ShortcutKeyInput): ZoomShortcut | null {
     return 'reset';
   }
   return null;
+}
+
+export interface PanIdle {
+  kind: 'idle';
+}
+
+export interface PanActive {
+  current: View;
+  kind: 'panning';
+  pointerId: number;
+  startClient: Point;
+  startView: View;
+}
+
+export type PanState = PanActive | PanIdle;
+
+export type PanEvent =
+  | { client: Point; kind: 'down'; pointerId: number; view: View }
+  | { client: Point; kind: 'move'; pointerId: number }
+  | { client: Point; kind: 'up'; pointerId: number }
+  | { kind: 'cancel'; pointerId?: number };
+
+export type PanEffect = { kind: 'none' } | { kind: 'view'; view: View };
+
+export interface PanTransition {
+  effect: PanEffect;
+  state: PanState;
+  suppressClick: boolean;
+}
+
+export const IDLE_PAN: PanIdle = { kind: 'idle' };
+
+const PAN_VECTORS: Record<NudgeDirection, Point> = {
+  down: { x: 0, y: 1 },
+  left: { x: -1, y: 0 },
+  right: { x: 1, y: 0 },
+  up: { x: 0, y: -1 },
+};
+
+/** Pans the view by a pointer drag delta in CSS pixels without changing element coordinates. */
+export function panView(view: View, dxCss: number, dyCss: number): View {
+  const validDelta = Number.isFinite(dxCss) && Number.isFinite(dyCss);
+  if (!validDelta) {
+    return view;
+  }
+  const zoom = clampZoom(view.zoom);
+  return {
+    origin: {
+      x: clampOrigin(view.origin.x - dxCss / zoom),
+      y: clampOrigin(view.origin.y - dyCss / zoom),
+    },
+    zoom,
+  };
+}
+
+/** Pans the view in one cardinal direction for keyboard navigation. */
+export function panByDirection(view: View, direction: NudgeDirection, shift = false): View {
+  const stepCss = shift ? PAN_SHIFT_STEP_PX : PAN_STEP_PX;
+  const vector = PAN_VECTORS[direction];
+  return panView(view, -vector.x * stepCss, -vector.y * stepCss);
+}
+
+/** Pure pointer-pan reducer over plain pointer events. */
+export function reducePan(state: PanState, event: PanEvent): PanTransition {
+  const unchanged: PanTransition = { effect: { kind: 'none' }, state, suppressClick: false };
+
+  if (event.kind === 'down') {
+    if (state.kind !== 'idle') {
+      return unchanged;
+    }
+    const nextState: PanActive = {
+      current: event.view,
+      kind: 'panning',
+      pointerId: event.pointerId,
+      startClient: event.client,
+      startView: event.view,
+    };
+    return { effect: { kind: 'none' }, state: nextState, suppressClick: false };
+  }
+
+  if (event.kind === 'cancel') {
+    if (state.kind === 'idle') {
+      return unchanged;
+    }
+    const wrongPointer = event.pointerId !== undefined && state.pointerId !== event.pointerId;
+    if (wrongPointer) {
+      return unchanged;
+    }
+    const effect: PanEffect = sameView(state.current, state.startView)
+      ? { kind: 'none' }
+      : { kind: 'view', view: state.startView };
+    return { effect, state: IDLE_PAN, suppressClick: true };
+  }
+
+  const inactive = state.kind === 'idle' || state.pointerId !== event.pointerId;
+  if (inactive) {
+    return unchanged;
+  }
+
+  if (event.kind === 'move') {
+    const next = panView(state.startView, event.client.x - state.startClient.x, event.client.y - state.startClient.y);
+    if (sameView(next, state.current)) {
+      return unchanged;
+    }
+    return {
+      effect: { kind: 'view', view: next },
+      state: { ...state, current: next },
+      suppressClick: false,
+    };
+  }
+
+  const final = panView(state.startView, event.client.x - state.startClient.x, event.client.y - state.startClient.y);
+  const effect: PanEffect = sameView(final, state.current) ? { kind: 'none' } : { kind: 'view', view: final };
+  return { effect, state: IDLE_PAN, suppressClick: true };
 }

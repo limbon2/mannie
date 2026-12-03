@@ -1408,4 +1408,51 @@ describe('zooming the camera view', () => {
     await vi.waitFor(() => expect(core.setViewportView).toHaveBeenLastCalledWith(expect.objectContaining({ zoom: 1 })));
     expect(core.commitViewportGeometry).toHaveBeenCalledTimes(commitsBefore);
   });
+
+  it('pans via Space-drag, middle-button drag and keyboard without selecting or modifying elements', async () => {
+    const session = new ProjectViewport('pan-project');
+    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
+    session.place({ bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true });
+    await session.open();
+    ready('lease-pan');
+    await vi.waitFor(() => expect(session.canSelect).toBe(true));
+
+    // Holding Space shows grab cursor and dragging over the rectangle pans without selecting it.
+    session.setSpacePan(true);
+    expect(session.cursor).toBe('grab');
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 100, y: 100 }, pointerId: 1 })).toBe(true);
+    expect(session.panning).toBe(true);
+    expect(session.cursor).toBe('grabbing');
+    session.moveDrag(1, { x: 160, y: 140 });
+    session.endDrag(1, { x: 160, y: 140 });
+    session.setSpacePan(false);
+
+    expect(session.selectedId).toBeNull();
+    expect(session.consumeSuppressedClick()).toBe(true);
+    expect(session.view).toEqual({ origin: { x: -60, y: -40 }, zoom: 1 });
+    await vi.waitFor(() =>
+      expect(core.setViewportView).toHaveBeenLastCalledWith(
+        expect.objectContaining({ originX: -60, originY: -40, zoom: 1 }),
+      ),
+    );
+
+    // After panning (-60, -40), the rectangle (64..304, 64..224) now renders at CSS (124..364, 104..264).
+    // Clicking old CSS position (80, 80) misses; clicking new CSS position (340, 240) hits!
+    session.select({ bounds: wideRect, client: { x: 80, y: 80 }, kind: 'point' });
+    expect(session.selectedId).toBeNull();
+    session.select({ bounds: wideRect, client: { x: 340, y: 240 }, kind: 'point' });
+    await vi.waitFor(() => expect(session.selectedId).toBe('rectangle'));
+
+    // Middle-button pan and Escape cancel restores the starting view.
+    expect(session.beginPan(2, { x: 200, y: 200 })).toBe(true);
+    session.moveDrag(2, { x: 250, y: 250 });
+    expect(session.view.origin).toEqual({ x: -110, y: -90 });
+    session.cancelDrag(2);
+    expect(session.view.origin).toEqual({ x: -60, y: -40 });
+
+    // Keyboard pan moves the view without touching stored geometry.
+    session.panByKey('right', false);
+    expect(session.view.origin).toEqual({ x: -20, y: -40 });
+    expect(core.commitViewportGeometry).not.toHaveBeenCalled();
+  });
 });

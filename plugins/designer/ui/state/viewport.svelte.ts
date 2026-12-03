@@ -67,9 +67,14 @@ import {
 } from '../utils/canvas-selection.js';
 import {
   formatZoomPercent,
+  IDLE_PAN,
   MAX_ZOOM,
   MIN_ZOOM,
   nextZoomStop,
+  panByDirection,
+  type PanState,
+  type PanTransition,
+  reducePan,
   sameView,
   wheelZoomTarget,
   zoomAtPoint,
@@ -193,6 +198,8 @@ export class ProjectViewport {
   dragging = $state(false);
   resizing = $state(false);
   rotating = $state(false);
+  panning = $state(false);
+  spacePanReady = $state(false);
   activeHandle = $state<ResizeHandle | null>(null);
   #generation = 0;
   #subscription: SubscriptionId | null = null;
@@ -215,6 +222,7 @@ export class ProjectViewport {
   #drag: DragState = IDLE_DRAG;
   #resize: ResizeState = IDLE_RESIZE;
   #rotate: RotateState = IDLE_ROTATE;
+  #pan: PanState = IDLE_PAN;
   #nudge: NudgeState = IDLE_NUDGE;
   #nudgePending = $state(false);
   #suppressClick = false;
@@ -361,14 +369,52 @@ export class ProjectViewport {
     this.#update();
   }
 
+  setSpacePan(held: boolean): void {
+    this.spacePanReady = held;
+  }
+
+  beginPan(pointerId: number, client: Point): boolean {
+    this.#suppressClick = false;
+    if (!this.canSelect || this.dragActive) {
+      return false;
+    }
+    this.flushNudge();
+    this.#cancelHue();
+    const transition = reducePan(IDLE_PAN, {
+      client,
+      kind: 'down',
+      pointerId,
+      view: this.view,
+    });
+    this.#pan = transition.state;
+    this.#syncGestureFlags();
+    return this.#pan.kind === 'panning';
+  }
+
+  panByKey(direction: NudgeDirection, shift = false): void {
+    if (!this.canSelect || this.dragActive) {
+      return;
+    }
+    const next = panByDirection(this.view, direction, shift);
+    if (sameView(next, this.view)) {
+      return;
+    }
+    projectViews.set(this.projectId, next);
+    this.#update();
+  }
+
   #currentRotation(): number {
     const raw = this.#rotationPreview ?? this.#presentedRotation ?? this.#fields.acceptedRotation;
     return normalizeRotation(raw);
   }
 
   get cursor(): ResizeCursor {
-    if (this.#rotate.kind !== 'idle') {
+    const rotatingHandle = this.#rotate.kind !== 'idle';
+    if (this.panning || rotatingHandle) {
       return 'grabbing';
+    }
+    if (this.canSelect && this.spacePanReady) {
+      return 'grab';
     }
     const rotation = this.#currentRotation();
     if (this.activeHandle !== null) {
@@ -527,6 +573,9 @@ export class ProjectViewport {
     if (!this.canSelect || !this.confirmed || !this.#placement || !this.#placementMatches(input.bounds)) {
       return false;
     }
+    if (this.spacePanReady) {
+      return this.beginPan(input.pointerId, input.client);
+    }
     this.flushNudge();
     const current = this.#presentedGeometry ?? this.#fields.accepted ?? geometryOf(this.confirmed.element);
     if (!current) {
@@ -598,6 +647,16 @@ export class ProjectViewport {
   }
 
   moveDrag(pointerId: number, client: Point, modifiers?: ResizeModifiers): void {
+    if (this.#pan.kind !== 'idle') {
+      const transition = reducePan(this.#pan, { client, kind: 'move', pointerId });
+
+      this.#pan = transition.state;
+      if (transition.effect.kind === 'view') {
+        projectViews.set(this.projectId, transition.effect.view);
+        this.#update();
+      }
+      return;
+    }
     if (this.#rotate.kind !== 'idle') {
       const wasPending = this.#rotate.kind === 'pending';
       const transition = reduceRotate(this.#rotate, {
@@ -687,6 +746,11 @@ export class ProjectViewport {
   }
 
   endDrag(pointerId: number, client: Point, modifiers?: ResizeModifiers): void {
+    if (this.#pan.kind !== 'idle') {
+      const transition = reducePan(this.#pan, { client, kind: 'up', pointerId });
+      this.#applyPanEnd(transition);
+      return;
+    }
     if (this.#rotate.kind !== 'idle') {
       const transition = reduceRotate(this.#rotate, {
         client,
@@ -716,6 +780,15 @@ export class ProjectViewport {
   }
 
   cancelDrag(pointerId?: number): boolean {
+    if (this.#pan.kind !== 'idle') {
+      const wrongPointer = pointerId !== undefined && this.#pan.pointerId !== pointerId;
+      if (wrongPointer) {
+        return false;
+      }
+      const transition = reducePan(this.#pan, { kind: 'cancel', pointerId });
+      this.#applyPanEnd(transition);
+      return true;
+    }
     if (this.#rotate.kind !== 'idle') {
       const wrongPointer = pointerId !== undefined && this.#rotate.pointerId !== pointerId;
       if (wrongPointer) {
@@ -750,12 +823,26 @@ export class ProjectViewport {
     const dragging = this.#drag.kind !== 'idle';
     const resizing = this.#resize.kind !== 'idle';
     const rotating = this.#rotate.kind !== 'idle';
+    const panning = this.#pan.kind !== 'idle';
 
     this.activeHandle = this.#resize.kind === 'idle' ? null : this.#resize.handle;
-    this.dragActive = dragging || resizing || rotating;
+    this.dragActive = dragging || resizing || rotating || panning;
     this.dragging = this.#drag.kind === 'dragging';
     this.resizing = this.#resize.kind === 'resizing';
     this.rotating = this.#rotate.kind === 'rotating';
+    this.panning = panning;
+  }
+
+  #applyPanEnd(transition: PanTransition): void {
+    this.#pan = transition.state;
+    this.#syncGestureFlags();
+    if (transition.suppressClick) {
+      this.#suppressClick = true;
+    }
+    if (transition.effect.kind === 'view') {
+      projectViews.set(this.projectId, transition.effect.view);
+      this.#update();
+    }
   }
 
   #applyRotateEnd(transition: RotateTransition): void {
@@ -915,6 +1002,7 @@ export class ProjectViewport {
     this.#drag = IDLE_DRAG;
     this.#resize = IDLE_RESIZE;
     this.#rotate = IDLE_ROTATE;
+    this.#pan = IDLE_PAN;
     this.#nudge = IDLE_NUDGE;
     this.#nudgePending = false;
     this.activeHandle = null;
@@ -924,6 +1012,8 @@ export class ProjectViewport {
     this.dragging = false;
     this.resizing = false;
     this.rotating = false;
+    this.panning = false;
+    this.spacePanReady = false;
     this.#gesturePreview = null;
     this.#rotationPreview = null;
     this.#suppressClick = false;

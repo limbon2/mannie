@@ -44,6 +44,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Undo and redo](undo-redo.md) reverses and reapplies completed geometry and fill edits per project for the current window session.
 - [Rotate](rotate.md) rotates the selected rectangle from a native rotation handle or an Angle field, with Shift snapping to 15-degree increments and rotated hit testing.
 - [Zoom](zoom.md) zooms the canvas around the pointer with the wheel or toolbar and keyboard controls from 5% to 6,400%, keeping hit testing and handle sizes aligned.
+- [Pan](pan.md) pans the camera with Space-drag, middle-button drag or keyboard arrow shortcuts without changing element coordinates.
 
 ## Design
 

@@ -1870,6 +1870,47 @@ describe('Designer native viewport', () => {
 
     // Zooming changed no stored document data.
     expect(storedElement(ZOOM_PROJECT).revision).toBe(baseRevision);
+
+    // Return to 100% and pan with Space+drag without selecting the rectangle.
+    await browser.keys([Key.Ctrl, '0']);
+    await clickCanvas(10, 10);
+    await expect(xField).toBeDisabled();
+
+    const dragStart = await browser.execute((selector) => {
+      const rect = document.querySelector(selector)?.getBoundingClientRect();
+      if (!rect) {
+        throw new Error('canvas missing');
+      }
+      return { x: Math.round(rect.x + 120), y: Math.round(rect.y + 120) };
+    }, PLACEHOLDER);
+    try {
+      await browser.performActions([
+        { actions: [{ type: 'keyDown', value: ' ' }], id: 'designer-pan-key', type: 'key' },
+        {
+          actions: [
+            { duration: 0, type: 'pause' },
+            { duration: 0, type: 'pointerMove', x: dragStart.x, y: dragStart.y },
+            { button: 0, type: 'pointerDown' },
+            { duration: 0, type: 'pointerMove', x: dragStart.x + 100, y: dragStart.y + 60 },
+            { button: 0, type: 'pointerUp' },
+          ],
+          id: 'designer-pan-ptr',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    // Space-drag panned without selecting the rectangle and left stored geometry intact.
+    await expect(xField).toBeDisabled();
+    expect(storedElement(ZOOM_PROJECT)).toMatchObject({ ...SEED, revision: baseRevision });
+
+    // Rectangle (64..304, 64..224) shifted right by 100 and down by 60 -> CSS (164..404, 124..284).
+    // Clicking CSS (350, 250) selects the panned rectangle and its stored X is still 64!
+    await clickCanvas(350, 250);
+    await expect(xField).toBeEnabled();
+    await expect(xField).toHaveValue('64');
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {
