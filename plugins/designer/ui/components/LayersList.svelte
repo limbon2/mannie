@@ -2,6 +2,10 @@
   import { Button } from '@mannie/plugin-sdk/components/button';
   import * as Sidebar from '@mannie/plugin-sdk/components/sidebar';
   import { formatCount } from '@mannie/plugin-sdk/format';
+  import ArrowDownIcon from '@mannie/plugin-sdk/icons/arrow-down';
+  import ArrowUpIcon from '@mannie/plugin-sdk/icons/arrow-up';
+  import ChevronsDownIcon from '@mannie/plugin-sdk/icons/chevrons-down';
+  import ChevronsUpIcon from '@mannie/plugin-sdk/icons/chevrons-up';
   import SquareIcon from '@mannie/plugin-sdk/icons/square';
 
   import { m } from '../generated/messages.js';
@@ -93,6 +97,56 @@
       {:else if rows.length === 0}
         <p class="px-2 text-xs text-muted-foreground" data-designer-layers-empty="">{m.designer_layers_empty()}</p>
       {:else}
+        <div class="mb-1 flex items-center gap-1 px-2" data-designer-layer-order-controls="">
+          <Button
+            aria-label={m.designer_layer_bring_to_front()}
+            data-designer-layer-order="front"
+            disabled={!viewport.canReorder('front')}
+            size="icon-sm"
+            title={m.designer_layer_bring_to_front()}
+            variant="ghost"
+            onclick={() => viewport.reorderSelected('front')}
+          >
+            <ChevronsUpIcon class="size-3.5" />
+          </Button>
+
+          <Button
+            aria-label={m.designer_layer_bring_forward()}
+            data-designer-layer-order="forward"
+            disabled={!viewport.canReorder('forward')}
+            size="icon-sm"
+            title={m.designer_layer_bring_forward()}
+            variant="ghost"
+            onclick={() => viewport.reorderSelected('forward')}
+          >
+            <ArrowUpIcon class="size-3.5" />
+          </Button>
+
+          <Button
+            aria-label={m.designer_layer_send_backward()}
+            data-designer-layer-order="backward"
+            disabled={!viewport.canReorder('backward')}
+            size="icon-sm"
+            title={m.designer_layer_send_backward()}
+            variant="ghost"
+            onclick={() => viewport.reorderSelected('backward')}
+          >
+            <ArrowDownIcon class="size-3.5" />
+          </Button>
+
+          <Button
+            aria-label={m.designer_layer_send_to_back()}
+            data-designer-layer-order="back"
+            disabled={!viewport.canReorder('back')}
+            size="icon-sm"
+            title={m.designer_layer_send_to_back()}
+            variant="ghost"
+            onclick={() => viewport.reorderSelected('back')}
+          >
+            <ChevronsDownIcon class="size-3.5" />
+          </Button>
+        </div>
+
         <div bind:this={listRef} class="max-h-72 overflow-y-auto overscroll-contain" data-designer-layers-scroll="">
           <Sidebar.Menu>
             {#each rows as row (row.id)}

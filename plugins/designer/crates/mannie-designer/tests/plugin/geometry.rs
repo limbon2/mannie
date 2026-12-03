@@ -624,3 +624,105 @@ async fn draft_rectangle_previews_above_shapes_and_clears_cleanly() {
     assert_eq!(bad_draft.code(), "invalid_input");
     assert_eq!(graphics.calls(), Vec::new());
 }
+
+#[tokio::test]
+async fn reordering_elements_updates_paint_order_persists_and_rejects_invalid_orders() {
+    let graphics = RecordingGraphics::default();
+    let hosted = HostedPlugin::new(mannie_plugin(), graphics.options()).await;
+
+    hosted.turn_on().await;
+
+    let (_viewport, scope, _) = open_viewport(&hosted, &graphics).await;
+    let target = json!({"projectId": scope.project, "lease": "lease-1"});
+    let initial = hosted
+        .invoke("read_viewport_document", target.clone())
+        .await
+        .unwrap();
+    let first_id = initial["elements"][0]["id"].as_str().unwrap().to_owned();
+
+    let created = hosted
+        .invoke(
+            "create_viewport_element",
+            json!({
+                "projectId": scope.project,
+                "lease": "lease-1",
+                "revision": 1,
+                "elementId": null,
+                "x": 88.0,
+                "y": 88.0,
+                "width": 240.0,
+                "height": 160.0,
+                "rotation": 0.0,
+                "hue": 240,
+                "stackingPosition": null
+            }),
+        )
+        .await
+        .unwrap();
+    let second_id = created["elementId"].as_str().unwrap().to_owned();
+    graphics.calls();
+
+    let reordered = hosted
+        .invoke(
+            "reorder_viewport_elements",
+            json!({
+                "projectId": scope.project,
+                "lease": "lease-1",
+                "revision": 2,
+                "order": [second_id, first_id]
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reordered["revision"], 3);
+    assert_eq!(reordered["elements"][0]["id"], second_id);
+    assert_eq!(reordered["elements"][1]["id"], first_id);
+
+    let scene = drawn_scene(&graphics);
+    let [
+        mannie_plugin_sdk::services::graphics::GraphicsShape::Rectangle(bottom),
+        mannie_plugin_sdk::services::graphics::GraphicsShape::Rectangle(top),
+    ] = scene.shapes.as_slice()
+    else {
+        panic!("expected two shapes in reordered paint order");
+    };
+    assert_eq!(bottom.color, GraphicsColor::new(0, 0, 255));
+    assert_eq!(top.color, GraphicsColor::new(255, 0, 0));
+
+    // Reading back confirms persisted stacking order.
+    let read = hosted
+        .invoke("read_viewport_document", target)
+        .await
+        .unwrap();
+    assert_eq!(read, reordered);
+    graphics.calls();
+
+    // Missing or duplicate IDs are refused before persisting.
+    let dup_error = hosted
+        .invoke(
+            "reorder_viewport_elements",
+            json!({
+                "projectId": scope.project,
+                "lease": "lease-1",
+                "revision": 3,
+                "order": [first_id, first_id]
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(dup_error.code(), "invalid_input");
+
+    let missing_error = hosted
+        .invoke(
+            "reorder_viewport_elements",
+            json!({
+                "projectId": scope.project,
+                "lease": "lease-1",
+                "revision": 3,
+                "order": [first_id]
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(missing_error.code(), "designer.stale_revision");
+}

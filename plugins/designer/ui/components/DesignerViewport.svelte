@@ -24,6 +24,7 @@
   import { addRectangleShortcutOf, deleteShortcutOf, duplicateShortcutOf } from '../utils/canvas-elements.js';
   import { formatGeometryValue } from '../utils/canvas-geometry.js';
   import { historyShortcutOf } from '../utils/canvas-history.js';
+  import { layerOrderShortcutOf } from '../utils/canvas-layers.js';
   import { nudgeDirectionOf } from '../utils/canvas-move.js';
   import { hasGeometry } from '../utils/canvas-selection.js';
   import { fitShortcutOf, zoomShortcutOf } from '../utils/canvas-view.js';
@@ -217,6 +218,13 @@
     if (duplicateShortcutOf(event) && outsideTextInput) {
       event.preventDefault();
       viewport.duplicateSelected();
+      return;
+    }
+    const orderAction = layerOrderShortcutOf(event);
+    const hasOrderShortcut = orderAction !== null;
+    if (hasOrderShortcut && outsideTextInput) {
+      event.preventDefault();
+      viewport.reorderSelected(orderAction);
     }
   }
 

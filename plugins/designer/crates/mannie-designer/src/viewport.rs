@@ -299,6 +299,36 @@ impl Validate for DeleteViewportElements {
     }
 }
 
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReorderViewportElements {
+    project_id: String,
+    lease: String,
+    revision: u32,
+    order: Vec<String>,
+}
+
+impl Validate for ReorderViewportElements {
+    fn validate(&self) -> Result<(), InputRefusal> {
+        validate_target(&self.project_id, &self.lease)?;
+
+        let invalid_count = self.order.is_empty() || self.order.len() > MAX_SHAPES;
+        if invalid_count {
+            return Err(InputRefusal::new("order"));
+        }
+
+        let mut seen = HashSet::with_capacity(self.order.len());
+        for id in &self.order {
+            validate_element_id(id).map_err(|_refusal| InputRefusal::new("order"))?;
+            if !seen.insert(id.as_str()) {
+                return Err(InputRefusal::new("order"));
+            }
+        }
+
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DraftRectangle {
@@ -570,6 +600,17 @@ impl CommandSpec for SetViewportDraftRectangleCommand {
     type Error = ViewportError;
 }
 
+struct ReorderViewportElementsCommand;
+
+impl CommandSpec for ReorderViewportElementsCommand {
+    const NAME: &'static str = "reorder_viewport_elements";
+    const DOCS: &'static str =
+        "Reorders all elements in stacking order against their confirmed document revision.";
+    type Input = ReorderViewportElements;
+    type Output = DocumentSnapshot;
+    type Error = ViewportError;
+}
+
 pub(crate) fn interface(base: Interface) -> Interface {
     base.channel::<FollowViewportChannel>()
         .command::<PlaceViewportCommand>()
@@ -585,6 +626,7 @@ pub(crate) fn interface(base: Interface) -> Interface {
         .command::<CreateViewportElementCommand>()
         .command::<DeleteViewportElementsCommand>()
         .command::<SetViewportDraftRectangleCommand>()
+        .command::<ReorderViewportElementsCommand>()
 }
 
 fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handlers {
@@ -596,6 +638,7 @@ fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handler
     let creating = Arc::clone(viewports);
     let deleting = Arc::clone(viewports);
     let drafting = Arc::clone(viewports);
+    let reordering = Arc::clone(viewports);
 
     base.command::<CommitViewportColorCommand, _, _>(move |input| {
         let viewports = Arc::clone(&saving_color);
@@ -660,6 +703,10 @@ fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handler
     .command::<SetViewportDraftRectangleCommand, _, _>(move |input| {
         let viewports = Arc::clone(&drafting);
         async move { viewports.set_draft_rectangle(input).await }
+    })
+    .command::<ReorderViewportElementsCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&reordering);
+        async move { viewports.reorder_elements(input).await }
     })
 }
 

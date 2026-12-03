@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { adjacentLayerId, layerRows } from '../../ui/utils/canvas-layers.js';
+import {
+  adjacentLayerId,
+  canReorder,
+  layerOrderShortcutOf,
+  layerRows,
+  reorderedIds,
+} from '../../ui/utils/canvas-layers.js';
 
 function makeElement(id: string) {
   return { height: 100, hue: 0, id, rotation: 0, width: 100, x: 0, y: 0 };
@@ -30,5 +36,32 @@ describe('layers list ordering and keyboard navigation', () => {
     expect(adjacentLayerId(rows, 'a', 'up')).toBe('b');
     expect(adjacentLayerId(rows, 'c', 'up')).toBe('c');
     expect(adjacentLayerId(rows, 'missing', 'down')).toBe('c');
+  });
+
+  it('reorders elements forward, backward, to front and to back with boundary no-ops and shortcuts', () => {
+    const ids = ['a', 'b', 'c'];
+    expect(reorderedIds(ids, ['a'], 'forward')).toEqual(['b', 'a', 'c']);
+    expect(reorderedIds(ids, ['a'], 'front')).toEqual(['b', 'c', 'a']);
+    expect(reorderedIds(ids, ['a'], 'backward')).toBeNull();
+    expect(reorderedIds(ids, ['a'], 'back')).toBeNull();
+    expect(canReorder(ids, ['a'], 'backward')).toBe(false);
+    expect(canReorder(ids, ['a'], 'forward')).toBe(true);
+
+    expect(reorderedIds(ids, ['c'], 'backward')).toEqual(['a', 'c', 'b']);
+    expect(reorderedIds(ids, ['c'], 'back')).toEqual(['c', 'a', 'b']);
+    expect(reorderedIds(ids, ['c'], 'forward')).toBeNull();
+    expect(reorderedIds(ids, ['c'], 'front')).toBeNull();
+
+    // Multi-selection preserves relative order when bringing to front or sending backward.
+    expect(reorderedIds(['a', 'b', 'c', 'd'], ['a', 'c'], 'front')).toEqual(['b', 'd', 'a', 'c']);
+    expect(reorderedIds(['a', 'b', 'c', 'd'], ['b', 'd'], 'backward')).toEqual(['b', 'a', 'd', 'c']);
+
+    const base = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+    expect(layerOrderShortcutOf({ ...base, ctrlKey: true, key: ']' })).toBe('forward');
+    expect(layerOrderShortcutOf({ ...base, ctrlKey: true, key: '[' })).toBe('backward');
+    expect(layerOrderShortcutOf({ ...base, ctrlKey: true, key: '}', shiftKey: true })).toBe('front');
+    expect(layerOrderShortcutOf({ ...base, ctrlKey: true, key: '{', shiftKey: true })).toBe('back');
+    expect(layerOrderShortcutOf({ ...base, key: ']', metaKey: true, shiftKey: true })).toBe('front');
+    expect(layerOrderShortcutOf({ ...base, key: ']' })).toBeNull();
   });
 });

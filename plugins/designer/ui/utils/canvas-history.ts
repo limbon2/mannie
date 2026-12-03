@@ -24,6 +24,7 @@ export type CanvasHistoryEntry =
   | { after: LayerRect; before: LayerRect; elementId: string; kind: 'geometry' }
   | { after: number; before: number; elementId: string; kind: 'hue' }
   | { after: number; before: number; elementId: string; kind: 'rotation' }
+  | { after: readonly string[]; before: readonly string[]; kind: 'order' }
   | { created: IndexedElement; kind: 'create' }
   | { deleted: IndexedElement; kind: 'delete' };
 

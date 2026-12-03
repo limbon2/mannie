@@ -24,3 +24,4 @@ Each change to the plugin adds one line under Unreleased, below its kind of chan
 - Resolves clicks and drags on overlapping elements to the topmost painted hit in agreement with the renderer and the Layers list while preserving handle priority and empty-click clearing.
 - Adds Delete, Backspace and a toolbar Delete action that erases selected elements with single-step undo to their original stacking position and keeps saved empty documents empty.
 - Adds Duplicate via toolbar button and Ctrl+D to create an independent selected copy at a visible offset with a new ID and single-step undo.
+- Adds Bring forward, Send backward, Bring to front and Send to back layer-order controls and Ctrl+]/[ / Ctrl+Shift+]/[ shortcuts that update rendering, hit testing and the Layers list with single-step undo.

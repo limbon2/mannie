@@ -15,9 +15,9 @@ use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use super::{
-    CreateViewportElement, DeleteViewportElements, DraftRectangle, PlaceViewport, SetViewportColor,
-    SetViewportDraftRectangle, SetViewportSelection, SetViewportView, ViewportError,
-    ViewportGeometry, ViewportRotation, ViewportTarget,
+    CreateViewportElement, DeleteViewportElements, DraftRectangle, PlaceViewport,
+    ReorderViewportElements, SetViewportColor, SetViewportDraftRectangle, SetViewportSelection,
+    SetViewportView, ViewportError, ViewportGeometry, ViewportRotation, ViewportTarget,
 };
 use crate::document::{
     CreatedElement, DocumentEdit, DocumentElement, DocumentFailure, DocumentSnapshot,
@@ -953,6 +953,94 @@ impl Viewports {
                 if clear_selection {
                     canvas.selected = None;
                 }
+                Ok(saved)
+            }
+            Err(failure) => {
+                drop(cache);
+                canvas.writable = false;
+                surface
+                    .draw(self.graphics.as_ref(), canvas.scene(None))
+                    .await?;
+                Err(document_error(failure, &canvas))
+            }
+        }
+    }
+
+    pub(super) async fn reorder_elements(
+        &self,
+        input: ReorderViewportElements,
+    ) -> Result<DocumentSnapshot, ViewportError> {
+        let surface = self.target(&input.project_id, &input.lease)?;
+        let mut canvas = surface.canvas.lock().await;
+        let mut cache = self.confirmed.lock().await;
+        self.check(&surface)?;
+
+        let document = surface
+            .confirmed_document(self.graphics.as_ref(), &mut canvas, input.revision)
+            .await?
+            .clone();
+
+        let same_len = input.order.len() == document.elements.len();
+        let mut reordered = Vec::with_capacity(input.order.len());
+        let mut valid_permutation = same_len;
+        if valid_permutation {
+            for id in &input.order {
+                if let Some(element) = document.element(id) {
+                    reordered.push(element.clone());
+                } else {
+                    valid_permutation = false;
+                    break;
+                }
+            }
+        }
+        if !valid_permutation {
+            canvas.preview = None;
+            canvas.draft_rectangle = None;
+            canvas.writable = false;
+            surface
+                .draw(self.graphics.as_ref(), canvas.scene(None))
+                .await?;
+            return Err(ViewportError::StaleRevision);
+        }
+
+        let unchanged = document
+            .elements
+            .iter()
+            .zip(&input.order)
+            .all(|(element, id)| element.id == *id);
+        if unchanged {
+            canvas.preview = None;
+            canvas.draft_rectangle = None;
+            return Ok(document);
+        }
+
+        let candidate = DocumentSnapshot {
+            revision: document.revision,
+            elements: reordered,
+        };
+        let scene = Canvas::scene_for(
+            Some(&candidate),
+            None,
+            None,
+            canvas.selected.as_deref(),
+            canvas.view,
+        );
+
+        surface.draw(self.graphics.as_ref(), scene).await?;
+        self.check(&surface)?;
+        canvas.preview = None;
+        canvas.draft_rectangle = None;
+
+        let result = self
+            .projects
+            .store()
+            .reorder_elements(&input.project_id, &document, &input.order)
+            .await;
+
+        match result {
+            Ok(saved) => {
+                cache.insert(input.project_id, saved.clone());
+                canvas.document = Some(saved.clone());
                 Ok(saved)
             }
             Err(failure) => {

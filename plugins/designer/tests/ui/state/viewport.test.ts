@@ -8,6 +8,7 @@ import type {
   DocumentElement,
   DocumentSnapshot,
   GraphicsEvent,
+  ReorderViewportElements,
   ViewportGeometry,
   ViewportRotation,
 } from '../../../ui/generated/bindings.js';
@@ -30,6 +31,7 @@ const core = vi.hoisted(() => ({
   followViewport: vi.fn(),
   placeViewport: vi.fn(),
   readViewportDocument: vi.fn(),
+  reorderViewportElements: vi.fn(),
   setViewportColor: vi.fn(),
   setViewportDraftRectangle: vi.fn(),
   setViewportGeometry: vi.fn(),
@@ -49,6 +51,7 @@ vi.mock('../../../ui/generated/bindings.js', () => ({
     deleteViewportElements: core.deleteViewportElements,
     placeViewport: core.placeViewport,
     readViewportDocument: core.readViewportDocument,
+    reorderViewportElements: core.reorderViewportElements,
     setViewportColor: core.setViewportColor,
     setViewportDraftRectangle: core.setViewportDraftRectangle,
     setViewportGeometry: core.setViewportGeometry,
@@ -171,6 +174,11 @@ beforeEach(() => {
   core.deleteViewportElements.mockImplementation((input: DeleteViewportElements) => {
     const targets = new Set(input.elementIds);
     elements = elements.filter((el) => !targets.has(el.id));
+    return Promise.resolve({ data: { elements: [...elements], revision: input.revision + 1 }, status: 'ok' });
+  });
+  core.reorderViewportElements.mockImplementation((input: ReorderViewportElements) => {
+    const byId = new Map(elements.map((el) => [el.id, el]));
+    elements = input.order.map((id) => byId.get(id)).filter((el): el is DocumentElement => el !== undefined);
     return Promise.resolve({ data: { elements: [...elements], revision: input.revision + 1 }, status: 'ok' });
   });
 });
@@ -1806,5 +1814,59 @@ describe('adding multiple rectangles', () => {
     session.undo();
     await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(1));
     expect(session.confirmed?.elements[0]?.id).toBe('rectangle');
+  });
+
+  it('reorders elements across stacking positions, updates overlap hit testing and undoes in one step', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
+    const widePlacement = { bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true };
+    session.place(widePlacement);
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenLastCalledWith(expect.objectContaining({ placement: widePlacement })),
+    );
+
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(3));
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-2'));
+
+    // Topmost element cannot move forward/front, can move backward/back.
+    expect(session.canReorder('forward')).toBe(false);
+    expect(session.canReorder('front')).toBe(false);
+    expect(session.canReorder('backward')).toBe(true);
+    expect(session.canReorder('back')).toBe(true);
+
+    // Send topmost to back -> ['created-2', 'rectangle', 'created-1'].
+    session.reorderSelected('back');
+    await vi.waitFor(() =>
+      expect(session.confirmed?.elements.map((el) => el.id)).toEqual(['created-2', 'rectangle', 'created-1']),
+    );
+
+    // Overlap click at triple-overlap (150, 150) now selects 'created-1' (the new topmost element)!
+    session.select({ bounds: wideRect, client: { x: 150, y: 150 }, kind: 'point' });
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-1'));
+
+    // Bring bottom element ('created-2') forward once -> ['rectangle', 'created-2', 'created-1'].
+    session.selectById('created-2');
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-2'));
+    session.reorderSelected('forward');
+    await vi.waitFor(() =>
+      expect(session.confirmed?.elements.map((el) => el.id)).toEqual(['rectangle', 'created-2', 'created-1']),
+    );
+
+    // One undo restores ['created-2', 'rectangle', 'created-1']; another restores original order.
+    session.undo();
+    await vi.waitFor(() =>
+      expect(session.confirmed?.elements.map((el) => el.id)).toEqual(['created-2', 'rectangle', 'created-1']),
+    );
+    session.undo();
+    await vi.waitFor(() =>
+      expect(session.confirmed?.elements.map((el) => el.id)).toEqual(['rectangle', 'created-1', 'created-2']),
+    );
+    session.redo();
+    await vi.waitFor(() =>
+      expect(session.confirmed?.elements.map((el) => el.id)).toEqual(['created-2', 'rectangle', 'created-1']),
+    );
   });
 });

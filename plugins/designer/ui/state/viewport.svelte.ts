@@ -40,6 +40,7 @@ import {
   sameGeometry,
 } from '../utils/canvas-geometry.js';
 import type { HistoryDirection, SnapshotElement } from '../utils/canvas-history.js';
+import { canReorder as canReorderIds, type LayerOrderAction, reorderedIds } from '../utils/canvas-layers.js';
 import {
   type DragState,
   type DragTransition,
@@ -170,12 +171,18 @@ interface DeleteEdit {
   field: 'delete';
 }
 
+interface OrderEdit {
+  field: 'order';
+  order: string[];
+}
+
 interface HistoryEdit {
   direction: HistoryDirection;
   field: 'history';
 }
 
-type Edit = AxisEdit | CreateEdit | DeleteEdit | HistoryEdit | HueEdit | PositionEdit | RectangleEdit | RotationEdit;
+type Edit =
+  AxisEdit | CreateEdit | DeleteEdit | HistoryEdit | HueEdit | OrderEdit | PositionEdit | RectangleEdit | RotationEdit;
 
 interface FailedEdit {
   edit: Edit;
@@ -437,6 +444,33 @@ export class ProjectViewport {
     this.#cancelHue();
     this.#fields.cancelDrafts();
     this.#commits.push({ elementId: target.id, field: 'delete' });
+    this.#update();
+  }
+
+  canReorder(action: LayerOrderAction): boolean {
+    const target = this.#activeEditElement();
+    if (!this.canSelect || this.dragActive || !target) {
+      return false;
+    }
+    const ids = this.elements.map((element) => element.id);
+    return canReorderIds(ids, [target.id], action);
+  }
+
+  reorderSelected(action: LayerOrderAction): void {
+    const target = this.#activeEditElement();
+    if (!this.canSelect || this.dragActive || !target) {
+      return;
+    }
+    const ids = this.elements.map((element) => element.id);
+    const nextOrder = reorderedIds(ids, [target.id], action);
+    if (nextOrder === null) {
+      return;
+    }
+    this.flushNudge();
+    this.cancelDrag();
+    this.#cancelHue();
+    this.#fields.cancelDrafts();
+    this.#commits.push({ field: 'order', order: nextOrder });
     this.#update();
   }
 
@@ -1690,6 +1724,7 @@ export class ProjectViewport {
       const targetValid =
         edit.field === 'create' ||
         edit.field === 'history' ||
+        edit.field === 'order' ||
         outcome.data.elements.some((element) => element.id === edit.elementId);
       if (targetValid) {
         this.#commits.push(edit);
@@ -1781,6 +1816,37 @@ export class ProjectViewport {
     this.#syncHueTarget(this.#hueTarget());
   }
 
+  async #commitOrder(target: ViewportTarget, document: DocumentSnapshot, edit: OrderEdit): Promise<void> {
+    const { revision } = document;
+    const before = document.elements.map((element) => element.id);
+    const outcome = await call(() =>
+      commands.reorderViewportElements({
+        ...target,
+        order: edit.order,
+        revision,
+      }),
+    );
+    if (this.#lease !== target.lease) {
+      return;
+    }
+    if (!outcome.ok) {
+      this.#documentFailed(outcome.failure, { edit, revision });
+      return;
+    }
+    this.confirmed = outcome.data;
+    this.#presentedDraft = null;
+    const after = outcome.data.elements.map((element) => element.id);
+    if (outcome.data.revision !== revision) {
+      projectHistory.push(this.projectId, {
+        after,
+        before,
+        kind: 'order',
+      });
+    }
+    this.#syncActiveTarget(this.#activeEditElement());
+    this.#syncHueTarget(this.#hueTarget());
+  }
+
   async #commitHistory(target: ViewportTarget, document: DocumentSnapshot, edit: HistoryEdit): Promise<void> {
     const { revision } = document;
     const entry =
@@ -1866,6 +1932,33 @@ export class ProjectViewport {
       return;
     }
 
+    if (entry.kind === 'order') {
+      const order = [...(edit.direction === 'undo' ? entry.before : entry.after)];
+      const outcome = await call(() =>
+        commands.reorderViewportElements({
+          ...target,
+          order,
+          revision,
+        }),
+      );
+      if (this.#lease !== target.lease) {
+        return;
+      }
+      if (!outcome.ok) {
+        this.#documentFailed(outcome.failure, { edit, revision });
+        return;
+      }
+      if (edit.direction === 'undo') {
+        projectHistory.commitUndo(this.projectId);
+      } else {
+        projectHistory.commitRedo(this.projectId);
+      }
+      this.confirmed = outcome.data;
+      this.#syncActiveTarget(this.#activeEditElement());
+      this.#syncHueTarget(this.#hueTarget());
+      return;
+    }
+
     const element = document.elements.find((candidate) => candidate.id === entry.elementId);
     if (!element) {
       return;
@@ -1923,6 +2016,10 @@ export class ProjectViewport {
     }
     if (edit.field === 'delete') {
       await this.#commitDelete(target, document, edit);
+      return;
+    }
+    if (edit.field === 'order') {
+      await this.#commitOrder(target, document, edit);
       return;
     }
     if (edit.field === 'history') {

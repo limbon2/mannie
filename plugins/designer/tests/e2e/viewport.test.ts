@@ -2229,6 +2229,79 @@ describe('Designer native viewport', () => {
     await browser.keys([Key.Ctrl, 'd']);
     await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 2);
     expect(storedElements(MULTI_PROJECT)[1]).toMatchObject({ height: 160, width: 240, x: baseX + 24, y: baseY + 24 });
+
+    // Row 20: Layer order changes painted pixels, overlap hit testing and Layers list together,
+    // undoes in one step and survives reload.
+    const topDupId = String(storedElements(MULTI_PROJECT)[1]?.id);
+    // Color the top duplicate green (hue 120 via slider -> or move hue by 1 step to NEAR_RED vs RED? Let's use 120 steps? No, set hue with End=360? Wait: use slider Home/End or ArrowRight — better: let's set hue to 120 via End then wait, End is 360 (RED again!). Use PageUp -> step is 10, 12 PageUps = 120 GREEN!).
+    const GREEN = [0, 255, 0];
+    await browser.execute((selector) => document.querySelector<HTMLElement>(selector)?.focus(), SLIDER);
+    for (let step = 0; step < 12; step += 1) {
+      await browser.keys(Key.PageUp);
+    }
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT)[1]?.hue === 120);
+
+    // Overlap center of baseRow (baseX..baseX+240, baseY..baseY+160) and topDup (baseX+24..baseX+264, baseY+24..baseY+184)
+    // is at (baseX + 80, baseY + 80): currently GREEN (topDupId is on top).
+    await withFramebufferCenter(baseX + 80, baseY + 80, async () => {
+      await browser.waitUntil(
+        async () => {
+          const [surface] = await graphicsSurfaces();
+          return sameColor(surface?.center, GREEN);
+        },
+        { timeoutMsg: 'top duplicate did not paint green over the base rectangle' },
+      );
+    });
+
+    // Send topDupId to back via sidebar layer-order button -> RED (baseId) is now painted on top!
+    await $('[data-designer-layer-order="back"]').click();
+    await browser.waitUntil(
+      () =>
+        storedElements(MULTI_PROJECT)
+          .map((row) => row.id)
+          .join(',') === `${topDupId},${baseId}`,
+    );
+    await withFramebufferCenter(baseX + 80, baseY + 80, async () => {
+      await browser.waitUntil(
+        async () => {
+          const [surface] = await graphicsSurfaces();
+          return sameColor(surface?.center, RED);
+        },
+        { timeoutMsg: 'base red rectangle did not paint on top after sending green to back' },
+      );
+    });
+
+    // Overlap click now selects baseId, and Layers list puts baseId first.
+    await clickCanvas(baseX + 80, baseY + 80);
+    await expect($(`[data-designer-layer="${baseId}"]`)).toHaveAttribute('data-designer-layer-selected', '');
+    const reorderedLayers = await browser.execute(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('[data-designer-layer]'), (el) => el.dataset.designerLayer),
+    );
+    expect(reorderedLayers).toEqual([baseId, topDupId]);
+
+    // One undo restores green (topDupId) on top, and Ctrl+[ sends it back again so reload verifies persistence!
+    await undoButton.click();
+    await browser.waitUntil(
+      () =>
+        storedElements(MULTI_PROJECT)
+          .map((row) => row.id)
+          .join(',') === `${baseId},${topDupId}`,
+    );
+    await $(`[data-designer-layer="${topDupId}"]`).click();
+    await browser.keys([Key.Ctrl, '[']);
+    await browser.waitUntil(
+      () =>
+        storedElements(MULTI_PROJECT)
+          .map((row) => row.id)
+          .join(',') === `${topDupId},${baseId}`,
+    );
+
+    await browser.refresh();
+    await waitForApp();
+    await $(ENTRY).click();
+    await clickWithText('[data-designer-projects] button', MULTI_PROJECT);
+    await $(SLIDER).waitForEnabled();
+    expect(storedElements(MULTI_PROJECT).map((row) => row.id)).toEqual([topDupId, baseId]);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

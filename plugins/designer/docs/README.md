@@ -52,6 +52,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Overlap selection](overlap-selection.md) resolves clicks and drags across overlapping elements from topmost to bottommost in agreement with the renderer and the Layers list.
 - [Delete](delete.md) erases the selected element via Delete, Backspace or the toolbar with single-step undo back to its original stacking position and usable empty documents.
 - [Duplicate](duplicate.md) creates an independent selected copy of the selected element with a visible offset, new ID and single-step undo via toolbar button or Ctrl+D.
+- [Layer order](layer-order.md) moves elements forward, backward, to the front or to the back in stacking order, updating rendering, hit testing and the Layers list together with single-step undo.
 
 ## Design
 

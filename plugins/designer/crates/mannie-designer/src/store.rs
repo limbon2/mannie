@@ -86,6 +86,8 @@ const SET_GEOMETRY: &str = "UPDATE designer_elements SET x = ?3, y = ?4, width =
     WHERE project_id = ?1 AND id = ?2";
 const SET_ROTATION: &str =
     "UPDATE designer_elements SET rotation = ?3 WHERE project_id = ?1 AND id = ?2";
+const SET_STACKING_POSITION: &str =
+    "UPDATE designer_elements SET stacking_position = ?3 WHERE project_id = ?1 AND id = ?2";
 
 pub(crate) const MODULE: StoreModule = StoreModule::new(
     PREFIX,
@@ -102,6 +104,7 @@ pub(crate) const MODULE: StoreModule = StoreModule::new(
         SET_HUE,
         SET_GEOMETRY,
         SET_ROTATION,
+        SET_STACKING_POSITION,
     ],
 );
 
@@ -455,6 +458,64 @@ impl DesignerStore {
                     .collect();
                 Ok(DocumentSnapshot { revision, elements })
             }
+            Err(StoreError::Expectation { .. }) => Err(DocumentFailure::StaleRevision),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(crate) async fn reorder_elements(
+        &self,
+        project_id: &str,
+        confirmed: &DocumentSnapshot,
+        order: &[String],
+    ) -> Result<DocumentSnapshot, DocumentFailure> {
+        if order.len() != confirmed.elements.len() {
+            return Err(DocumentFailure::StaleRevision);
+        }
+
+        let mut reordered = Vec::with_capacity(order.len());
+        let mut seen = HashSet::with_capacity(order.len());
+        for id in order {
+            if !seen.insert(id.as_str()) {
+                return Err(DocumentFailure::StaleRevision);
+            }
+
+            let element = confirmed
+                .element(id)
+                .ok_or(DocumentFailure::StaleRevision)?;
+            reordered.push(element.clone());
+        }
+
+        let unchanged = confirmed
+            .elements
+            .iter()
+            .zip(order)
+            .all(|(element, id)| element.id == *id);
+        if unchanged {
+            return Ok(confirmed.clone());
+        }
+
+        let revision = confirmed
+            .revision
+            .checked_add(1)
+            .ok_or(DocumentFailure::StorageFailed)?;
+
+        let mut batch = revision_batch(project_id, confirmed.revision);
+        for (index, id) in order.iter().enumerate() {
+            let position =
+                u32::try_from(index).map_err(|_out_of_range| DocumentFailure::StorageFailed)?;
+            let update = Statement::new(SET_STACKING_POSITION)
+                .bind(project_id)
+                .bind(id.as_str())
+                .bind(position);
+            batch = batch.push(update, Expect::Changes(1));
+        }
+
+        match self.api.write(batch, Durability::Full).await {
+            Ok(_) => Ok(DocumentSnapshot {
+                revision,
+                elements: reordered,
+            }),
             Err(StoreError::Expectation { .. }) => Err(DocumentFailure::StaleRevision),
             Err(error) => Err(error.into()),
         }
