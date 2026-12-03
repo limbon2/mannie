@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::document::{
-    CreatedElement, CreatedElements, DocumentEdit, DocumentSnapshot, RectangleGeometry, valid_fill,
-    valid_rotation,
+    CreatedElement, CreatedElements, DocumentEdit, DocumentSnapshot, ElementTransform,
+    RectangleGeometry, valid_fill, valid_rotation,
 };
 use crate::plugin::Projects;
 
@@ -219,6 +219,57 @@ impl Validate for ViewportRotation {
 
         Ok(())
     }
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetViewportTransforms {
+    project_id: String,
+    lease: String,
+    revision: u32,
+    transforms: Vec<ElementTransform>,
+}
+
+impl Validate for SetViewportTransforms {
+    fn validate(&self) -> Result<(), InputRefusal> {
+        validate_target(&self.project_id, &self.lease)?;
+        validate_transform_list(&self.transforms, true)
+    }
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommitViewportTransforms {
+    project_id: String,
+    lease: String,
+    revision: u32,
+    transforms: Vec<ElementTransform>,
+}
+
+impl Validate for CommitViewportTransforms {
+    fn validate(&self) -> Result<(), InputRefusal> {
+        validate_target(&self.project_id, &self.lease)?;
+        validate_transform_list(&self.transforms, false)
+    }
+}
+
+fn validate_transform_list(
+    transforms: &[ElementTransform],
+    allow_empty: bool,
+) -> Result<(), InputRefusal> {
+    let invalid_count = (!allow_empty && transforms.is_empty()) || transforms.len() > MAX_SHAPES;
+    if invalid_count {
+        return Err(InputRefusal::new("transforms"));
+    }
+
+    let mut seen = HashSet::with_capacity(transforms.len());
+    for transform in transforms {
+        if !transform.valid() || !seen.insert(transform.element_id.as_str()) {
+            return Err(InputRefusal::new("transforms"));
+        }
+    }
+
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, Type)]
@@ -686,6 +737,27 @@ impl CommandSpec for CommitViewportRotationCommand {
     type Error = ViewportError;
 }
 
+struct SetViewportTransformsCommand;
+
+impl CommandSpec for SetViewportTransformsCommand {
+    const NAME: &'static str = "set_viewport_transforms";
+    const DOCS: &'static str = "Previews geometry and rotation edits for multiple elements against the confirmed revision.";
+    type Input = SetViewportTransforms;
+    type Output = ();
+    type Error = ViewportError;
+}
+
+struct CommitViewportTransformsCommand;
+
+impl CommandSpec for CommitViewportTransformsCommand {
+    const NAME: &'static str = "commit_viewport_transforms";
+    const DOCS: &'static str =
+        "Saves geometry and rotation edits for multiple elements in one atomic transaction.";
+    type Input = CommitViewportTransforms;
+    type Output = DocumentSnapshot;
+    type Error = ViewportError;
+}
+
 struct SetViewportViewCommand;
 
 impl CommandSpec for SetViewportViewCommand {
@@ -772,6 +844,8 @@ pub(crate) fn interface(base: Interface) -> Interface {
         .command::<CommitViewportGeometryCommand>()
         .command::<SetViewportRotationCommand>()
         .command::<CommitViewportRotationCommand>()
+        .command::<SetViewportTransformsCommand>()
+        .command::<CommitViewportTransformsCommand>()
         .command::<SetViewportViewCommand>()
         .command::<CreateViewportElementCommand>()
         .command::<CreateViewportElementsCommand>()
@@ -786,6 +860,8 @@ fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handler
     let saving_geometry = Arc::clone(viewports);
     let previewing_rotation = Arc::clone(viewports);
     let saving_rotation = Arc::clone(viewports);
+    let previewing_transforms = Arc::clone(viewports);
+    let saving_transforms = Arc::clone(viewports);
     let saving_color = Arc::clone(viewports);
     let creating = Arc::clone(viewports);
     let creating_many = Arc::clone(viewports);
@@ -845,6 +921,14 @@ fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handler
                 )
                 .await
         }
+    })
+    .command::<SetViewportTransformsCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&previewing_transforms);
+        async move { viewports.preview_transforms(input).await }
+    })
+    .command::<CommitViewportTransformsCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&saving_transforms);
+        async move { viewports.commit_transforms(input).await }
     })
     .command::<CreateViewportElementCommand, _, _>(move |input| {
         let viewports = Arc::clone(&creating);

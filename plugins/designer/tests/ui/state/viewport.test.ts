@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   CommitViewportColor,
+  CommitViewportTransforms,
   CreateViewportElement,
   CreateViewportElements,
   DeleteViewportElements,
@@ -27,6 +28,7 @@ const core = vi.hoisted(() => ({
   commitViewportColor: vi.fn(),
   commitViewportGeometry: vi.fn(),
   commitViewportRotation: vi.fn(),
+  commitViewportTransforms: vi.fn(),
   createViewportElement: vi.fn(),
   createViewportElements: vi.fn(),
   deleteViewportElements: vi.fn(),
@@ -40,6 +42,7 @@ const core = vi.hoisted(() => ({
   setViewportMarquee: vi.fn(),
   setViewportRotation: vi.fn(),
   setViewportSelection: vi.fn(),
+  setViewportTransforms: vi.fn(),
   setViewportView: vi.fn(),
   unsubscribe: vi.fn(),
 }));
@@ -50,6 +53,7 @@ vi.mock('../../../ui/generated/bindings.js', () => ({
     commitViewportColor: core.commitViewportColor,
     commitViewportGeometry: core.commitViewportGeometry,
     commitViewportRotation: core.commitViewportRotation,
+    commitViewportTransforms: core.commitViewportTransforms,
     createViewportElement: core.createViewportElement,
     createViewportElements: core.createViewportElements,
     deleteViewportElements: core.deleteViewportElements,
@@ -62,6 +66,7 @@ vi.mock('../../../ui/generated/bindings.js', () => ({
     setViewportMarquee: core.setViewportMarquee,
     setViewportRotation: core.setViewportRotation,
     setViewportSelection: core.setViewportSelection,
+    setViewportTransforms: core.setViewportTransforms,
     setViewportView: core.setViewportView,
   },
 }));
@@ -140,6 +145,7 @@ beforeEach(() => {
   core.setViewportMarquee.mockResolvedValue(ok);
   core.setViewportRotation.mockResolvedValue(ok);
   core.setViewportSelection.mockResolvedValue(ok);
+  core.setViewportTransforms.mockResolvedValue(ok);
   core.setViewportView.mockResolvedValue(ok);
   core.placeViewport.mockResolvedValue(ok);
   core.readViewportDocument.mockResolvedValue(readResult());
@@ -156,6 +162,16 @@ beforeEach(() => {
   });
   core.commitViewportRotation.mockImplementation((input: ViewportRotation) => {
     elements = elements.map((el) => (el.id === input.elementId ? { ...el, rotation: input.rotation } : el));
+    return Promise.resolve({ data: { elements: [...elements], revision: input.revision + 1 }, status: 'ok' });
+  });
+  core.commitViewportTransforms.mockImplementation((input: CommitViewportTransforms) => {
+    const byId = new Map(input.transforms.map((item) => [item.elementId, item]));
+    elements = elements.map((el) => {
+      const next = byId.get(el.id);
+      return next
+        ? { ...el, height: next.height, rotation: next.rotation, width: next.width, x: next.x, y: next.y }
+        : el;
+    });
     return Promise.resolve({ data: { elements: [...elements], revision: input.revision + 1 }, status: 'ok' });
   });
   core.createViewportElement.mockImplementation((input: CreateViewportElement) => {
@@ -2123,5 +2139,90 @@ describe('adding multiple rectangles', () => {
     session.cancelDrag(4);
 
     expect(session.confirmed?.revision).toBe(revBeforeMarquee);
+  });
+
+  it('moves three selected elements together via drag, nudge and X/Y fields, undoes in one step and cancels on lost lease', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 500, width: 700, x: 0, y: 0 };
+    const widePlacement = { bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true };
+    session.place(widePlacement);
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenLastCalledWith(expect.objectContaining({ placement: widePlacement })),
+    );
+
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(3));
+
+    // Select all three elements.
+    session.selectById('rectangle');
+    session.selectById('created-1', { toggle: true });
+    session.selectById('created-2', { toggle: true });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle', 'created-1', 'created-2']));
+    expect(session.canEditField('x')).toBe(true);
+    expect(session.canEditField('y')).toBe(true);
+    expect(session.canEditField('width')).toBe(false);
+    expect(session.canEditField('height')).toBe(false);
+    expect(session.geometryText('x')).toBe('64');
+    expect(session.geometryText('y')).toBe('64');
+
+    // Dragging any already-selected member moves all three together in one atomic commit.
+    const revBeforeDrag = session.confirmed?.revision ?? 0;
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 100, y: 100 }, pointerId: 1 })).toBe(true);
+    session.moveDrag(1, { x: 140, y: 120 });
+    expect(session.dragging).toBe(true);
+    expect(session.geometryText('x')).toBe('104');
+    expect(session.geometryText('y')).toBe('84');
+    await vi.waitFor(() => expect(core.setViewportTransforms).toHaveBeenCalled());
+    session.endDrag(1, { x: 140, y: 120 });
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeDrag + 1));
+    expect(session.confirmed?.elements.map((el) => [el.x, el.y])).toEqual([
+      [104, 84],
+      [128, 108],
+      [152, 132],
+    ]);
+    expect(session.selectedIds).toEqual(['rectangle', 'created-1', 'created-2']);
+
+    // One undo restores all three elements to their exact starting coordinates.
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeDrag + 2));
+    expect(session.confirmed?.elements.map((el) => [el.x, el.y])).toEqual([
+      [64, 64],
+      [88, 88],
+      [112, 112],
+    ]);
+
+    // Nudging with Arrow keys moves all three together and coalesces into one commit.
+    session.nudge('right', true);
+    session.nudge('down', false);
+    session.flushNudge();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeDrag + 3));
+    expect(session.confirmed?.elements.map((el) => [el.x, el.y])).toEqual([
+      [74, 65],
+      [98, 89],
+      [122, 113],
+    ]);
+
+    // Editing the aggregate X field shifts all three by the exact delta.
+    session.changeGeometry('x', '100');
+    session.commitGeometry('x');
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(revBeforeDrag + 4));
+    expect(session.confirmed?.elements.map((el) => el.x)).toEqual([100, 124, 148]);
+
+    // Clicking an already-selected member without dragging past 3px does not suppress click.
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 110, y: 80 }, pointerId: 2 })).toBe(true);
+    session.endDrag(2, { x: 111, y: 80 });
+    expect(session.consumeSuppressedClick()).toBe(false);
+
+    // Losing the viewport lease mid-drag cancels the entire gesture with zero commits.
+    const commitsBeforeLeaseLoss = core.commitViewportTransforms.mock.calls.length;
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 110, y: 80 }, pointerId: 3 })).toBe(true);
+    session.moveDrag(3, { x: 150, y: 100 });
+    expect(session.dragging).toBe(true);
+    core.deliver[0]?.([{ item: { error: { code: 'stale_lease' }, kind: 'failed' }, kind: 'item' }]);
+    expect(session.dragActive).toBe(false);
+    expect(session.dragging).toBe(false);
+    expect(core.commitViewportTransforms).toHaveBeenCalledTimes(commitsBeforeLeaseLoss);
   });
 });

@@ -120,7 +120,8 @@
   <Field.Group class="grid max-w-md grid-cols-5 gap-2">
     {#each fields as field (field)}
       {const invalid = $derived(viewport.geometryInvalid(field))}
-      <Field.Field class="min-w-0 gap-1" data-disabled={!viewport.canEditGeometry} data-invalid={invalid}>
+      {const disabled = $derived(!viewport.canEditField(field))}
+      <Field.Field class="min-w-0 gap-1" data-disabled={disabled} data-invalid={invalid}>
         <Field.Label for={`${id}-${field}`}>{labels[field]()}</Field.Label>
         <Input
           id={`${id}-${field}`}
@@ -129,7 +130,7 @@
           aria-invalid={invalid}
           autocomplete="off"
           data-designer-geometry={field}
-          disabled={!viewport.canEditGeometry}
+          {disabled}
           inputmode="decimal"
           type="text"
           value={viewport.geometryText(field)}

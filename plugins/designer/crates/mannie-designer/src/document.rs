@@ -102,6 +102,58 @@ impl DocumentEdit {
     }
 }
 
+/// Geometry and rotation update for one element in a multi-element batch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ElementTransform {
+    pub(crate) element_id: String,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+    pub(crate) rotation: f64,
+}
+
+impl ElementTransform {
+    pub(crate) fn geometry(&self) -> RectangleGeometry {
+        RectangleGeometry {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    pub(crate) fn normalized_rotation(&self) -> f64 {
+        if self.rotation == 0.0 {
+            0.0
+        } else {
+            self.rotation
+        }
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        let valid_id = Uuid::try_parse(&self.element_id).is_ok();
+        let valid_geometry = self.geometry().valid();
+        let valid_angle = valid_rotation(self.rotation);
+        valid_id && valid_geometry && valid_angle
+    }
+
+    pub(crate) fn matches(&self, element: &DocumentElement) -> bool {
+        let same_geometry = element.geometry() == self.geometry();
+        let same_rotation = element.rotation.to_bits() == self.normalized_rotation().to_bits();
+        same_geometry && same_rotation
+    }
+
+    pub(crate) fn apply(&self, element: &mut DocumentElement) {
+        element.x = self.x;
+        element.y = self.y;
+        element.width = self.width;
+        element.height = self.height;
+        element.rotation = self.normalized_rotation();
+    }
+}
+
 /// Geometry, rotation and sRGB hex fill that the plugin confirmed for one element.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

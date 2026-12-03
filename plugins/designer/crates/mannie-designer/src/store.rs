@@ -10,7 +10,7 @@ use mannie_plugin_sdk::services::store::{
 };
 
 use crate::document::{
-    DocumentEdit, DocumentElement, DocumentFailure, DocumentSnapshot, hue_to_fill,
+    DocumentEdit, DocumentElement, DocumentFailure, DocumentSnapshot, ElementTransform, hue_to_fill,
 };
 
 /// The prefix of the plugin's tables, which names its module of the store.
@@ -94,6 +94,9 @@ const SET_GEOMETRY: &str = "UPDATE designer_elements SET x = ?3, y = ?4, width =
     WHERE project_id = ?1 AND id = ?2";
 const SET_ROTATION: &str =
     "UPDATE designer_elements SET rotation = ?3 WHERE project_id = ?1 AND id = ?2";
+const SET_TRANSFORM: &str = "UPDATE designer_elements
+    SET x = ?3, y = ?4, width = ?5, height = ?6, rotation = ?7
+    WHERE project_id = ?1 AND id = ?2";
 const SET_STACKING_POSITION: &str =
     "UPDATE designer_elements SET stacking_position = ?3 WHERE project_id = ?1 AND id = ?2";
 
@@ -112,6 +115,7 @@ pub(crate) const MODULE: StoreModule = StoreModule::new(
         SET_FILL,
         SET_GEOMETRY,
         SET_ROTATION,
+        SET_TRANSFORM,
         SET_STACKING_POSITION,
     ],
 );
@@ -356,6 +360,74 @@ impl DesignerStore {
                 next.revision = revision;
                 if let Some(element) = next.element_mut(element_id) {
                     edit.apply(element);
+                }
+
+                Ok(next)
+            }
+            Err(StoreError::Expectation { .. }) => Err(DocumentFailure::StaleRevision),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Updates geometry and rotation for one or more elements in one atomic transaction.
+    pub(crate) async fn edit_transforms(
+        &self,
+        project_id: &str,
+        confirmed: &DocumentSnapshot,
+        transforms: &[ElementTransform],
+    ) -> Result<DocumentSnapshot, DocumentFailure> {
+        if transforms.is_empty() {
+            return Err(DocumentFailure::StaleRevision);
+        }
+
+        let mut seen = HashSet::with_capacity(transforms.len());
+        let mut all_unchanged = true;
+        for transform in transforms {
+            if !transform.valid() {
+                return Err(DocumentFailure::StorageFailed);
+            }
+            if !seen.insert(transform.element_id.as_str()) {
+                return Err(DocumentFailure::StaleRevision);
+            }
+
+            let current = confirmed
+                .element(&transform.element_id)
+                .ok_or(DocumentFailure::StaleRevision)?;
+            if !transform.matches(current) {
+                all_unchanged = false;
+            }
+        }
+
+        if all_unchanged {
+            return Ok(confirmed.clone());
+        }
+
+        let revision = confirmed
+            .revision
+            .checked_add(1)
+            .ok_or(DocumentFailure::StorageFailed)?;
+
+        let mut batch = revision_batch(project_id, confirmed.revision);
+        for transform in transforms {
+            let update = Statement::new(SET_TRANSFORM)
+                .bind(project_id)
+                .bind(transform.element_id.as_str())
+                .bind(transform.x)
+                .bind(transform.y)
+                .bind(transform.width)
+                .bind(transform.height)
+                .bind(transform.normalized_rotation());
+            batch = batch.push(update, Expect::Changes(1));
+        }
+
+        match self.api.write(batch, Durability::Full).await {
+            Ok(_) => {
+                let mut next = confirmed.clone();
+                next.revision = revision;
+                for transform in transforms {
+                    if let Some(element) = next.element_mut(&transform.element_id) {
+                        transform.apply(element);
+                    }
                 }
 
                 Ok(next)

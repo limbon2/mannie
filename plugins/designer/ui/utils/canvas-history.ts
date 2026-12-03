@@ -20,9 +20,19 @@ export interface IndexedElement {
   index: number;
 }
 
+export interface SnapshotTransform {
+  elementId: string;
+  height: number;
+  rotation: number;
+  width: number;
+  x: number;
+  y: number;
+}
+
 export type CanvasHistoryEntry =
   | { after: LayerRect; before: LayerRect; elementId: string; kind: 'geometry' }
   | { after: number; before: number; elementId: string; kind: 'rotation' }
+  | { after: readonly SnapshotTransform[]; before: readonly SnapshotTransform[]; kind: 'transforms' }
   | { after: readonly string[]; before: readonly string[]; kind: 'order' }
   | { after: string; before: string; elementId: string; kind: 'fill' }
   | { created: readonly IndexedElement[]; kind: 'create' }

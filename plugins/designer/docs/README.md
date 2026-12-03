@@ -56,6 +56,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Fill control](fill-control.md) replaces the hue slider with a validated sRGB hex color picker, text input and swatches so every element keeps its own color.
 - [Multiple selection](multiple-selection.md) adds Shift-click multi-selection across the canvas and Layers list, native per-member and aggregate outlines, count announcements and atomic multi-element delete, duplicate and layer order.
 - [Marquee](marquee.md) adds empty-canvas marquee drag selection with a native translucent overlay, rotated partial-overlap hit testing, Shift additive selection and Escape restore.
+- [Move a selection](move-selection.md) moves all selected elements together via pointer drag, arrow nudging or aggregate X/Y fields with rigid-body boundary clamping and single-step undo.
 
 ## Design
 

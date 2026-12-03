@@ -15,14 +15,15 @@ use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use super::{
-    CreateViewportElement, CreateViewportElements, DeleteViewportElements, DraftRectangle,
-    MarqueeRect, PlaceViewport, ReorderViewportElements, SetViewportColor,
-    SetViewportDraftRectangle, SetViewportMarquee, SetViewportSelection, SetViewportView,
-    ViewportError, ViewportGeometry, ViewportRotation, ViewportTarget,
+    CommitViewportTransforms, CreateViewportElement, CreateViewportElements,
+    DeleteViewportElements, DraftRectangle, MarqueeRect, PlaceViewport, ReorderViewportElements,
+    SetViewportColor, SetViewportDraftRectangle, SetViewportMarquee, SetViewportSelection,
+    SetViewportTransforms, SetViewportView, ViewportError, ViewportGeometry, ViewportRotation,
+    ViewportTarget,
 };
 use crate::document::{
     CreatedElement, CreatedElements, DocumentEdit, DocumentElement, DocumentFailure,
-    DocumentSnapshot, RectangleGeometry, parse_fill_rgb,
+    DocumentSnapshot, ElementTransform, RectangleGeometry, parse_fill_rgb,
 };
 use crate::plugin::{DESIGNER, Projects};
 
@@ -212,15 +213,18 @@ fn push_multi_selection_overlays(
 }
 
 #[derive(Debug, Clone)]
-struct ElementPreview {
-    element_id: String,
-    edit: DocumentEdit,
+enum ScenePreview {
+    Single {
+        element_id: String,
+        edit: DocumentEdit,
+    },
+    Transforms(HashMap<String, ElementTransform>),
 }
 
 struct Canvas {
     document: Option<DocumentSnapshot>,
     writable: bool,
-    preview: Option<ElementPreview>,
+    preview: Option<ScenePreview>,
     draft_rectangle: Option<DraftRectangle>,
     marquee: Option<MarqueeRect>,
     selected: Vec<String>,
@@ -244,7 +248,7 @@ impl Default for Canvas {
 }
 
 impl Canvas {
-    fn scene(&self, preview: Option<&ElementPreview>) -> GraphicsScene {
+    fn scene(&self, preview: Option<&ScenePreview>) -> GraphicsScene {
         Self::scene_for(
             self.document.as_ref(),
             preview,
@@ -257,7 +261,7 @@ impl Canvas {
 
     fn scene_with_selection(
         &self,
-        preview: Option<&ElementPreview>,
+        preview: Option<&ScenePreview>,
         selected: &[String],
     ) -> GraphicsScene {
         Self::scene_for(
@@ -272,7 +276,7 @@ impl Canvas {
 
     fn scene_for(
         document: Option<&DocumentSnapshot>,
-        preview: Option<&ElementPreview>,
+        preview: Option<&ScenePreview>,
         draft_rectangle: Option<&DraftRectangle>,
         marquee: Option<MarqueeRect>,
         selected: &[String],
@@ -288,20 +292,29 @@ impl Canvas {
         let mut selected_targets: Vec<(RectangleGeometry, f64)> = Vec::new();
 
         for element in &document.elements {
-            let matching_edit = preview
-                .filter(|active| active.element_id == element.id)
-                .map(|active| &active.edit);
-            let (geometry, fill, rotation) = match matching_edit {
-                Some(DocumentEdit::Geometry(geometry)) => {
-                    (*geometry, element.fill.as_str(), element.rotation)
+            let (geometry, fill, rotation) = match preview {
+                Some(ScenePreview::Single { element_id, edit }) if element_id == &element.id => {
+                    match edit {
+                        DocumentEdit::Geometry(geometry) => {
+                            (*geometry, element.fill.as_str(), element.rotation)
+                        }
+                        DocumentEdit::Fill(fill) => {
+                            (element.geometry(), fill.as_str(), element.rotation)
+                        }
+                        DocumentEdit::Rotation(rotation) => {
+                            (element.geometry(), element.fill.as_str(), *rotation)
+                        }
+                    }
                 }
-                Some(DocumentEdit::Fill(fill)) => {
-                    (element.geometry(), fill.as_str(), element.rotation)
-                }
-                Some(DocumentEdit::Rotation(rotation)) => {
-                    (element.geometry(), element.fill.as_str(), *rotation)
-                }
-                None => (element.geometry(), element.fill.as_str(), element.rotation),
+                Some(ScenePreview::Transforms(map)) => match map.get(&element.id) {
+                    Some(transform) => (
+                        transform.geometry(),
+                        element.fill.as_str(),
+                        transform.normalized_rotation(),
+                    ),
+                    None => (element.geometry(), element.fill.as_str(), element.rotation),
+                },
+                _ => (element.geometry(), element.fill.as_str(), element.rotation),
             };
             let rectangle = GraphicsRectangle::new(
                 geometry.x,
@@ -428,7 +441,7 @@ impl Surface {
         &self,
         graphics: &dyn GraphicsApi,
         canvas: &mut Canvas,
-        preview: ElementPreview,
+        preview: ScenePreview,
     ) -> Result<(), ViewportError> {
         self.draw(graphics, canvas.scene(Some(&preview))).await?;
         canvas.preview = Some(preview);
@@ -675,7 +688,7 @@ impl Viewports {
             .preview(
                 self.graphics.as_ref(),
                 &mut canvas,
-                ElementPreview {
+                ScenePreview::Single {
                     element_id: input.element_id,
                     edit: DocumentEdit::Fill(input.fill),
                 },
@@ -700,7 +713,7 @@ impl Viewports {
             .preview(
                 graphics,
                 &mut canvas,
-                ElementPreview {
+                ScenePreview::Single {
                     element_id: input.element_id.clone(),
                     edit: DocumentEdit::Geometry(input.geometry()),
                 },
@@ -725,11 +738,55 @@ impl Viewports {
             .preview(
                 graphics,
                 &mut canvas,
-                ElementPreview {
+                ScenePreview::Single {
                     element_id: input.element_id,
                     edit: DocumentEdit::Rotation(input.rotation),
                 },
             )
+            .await
+    }
+
+    pub(super) async fn preview_transforms(
+        &self,
+        input: SetViewportTransforms,
+    ) -> Result<(), ViewportError> {
+        let surface = self.target(&input.project_id, &input.lease)?;
+        let mut canvas = surface.canvas.lock().await;
+        self.check(&surface)?;
+
+        let graphics = self.graphics.as_ref();
+        let document = surface
+            .confirmed_document(graphics, &mut canvas, input.revision)
+            .await?
+            .clone();
+
+        if input.transforms.is_empty() {
+            if canvas.preview.is_some() {
+                surface.draw(graphics, canvas.scene(None)).await?;
+                self.check(&surface)?;
+                canvas.preview = None;
+            }
+            return Ok(());
+        }
+
+        let all_exist = input
+            .transforms
+            .iter()
+            .all(|transform| document.element(&transform.element_id).is_some());
+        if !all_exist {
+            canvas.preview = None;
+            canvas.writable = false;
+            surface.draw(graphics, canvas.scene(None)).await?;
+            return Err(ViewportError::StaleRevision);
+        }
+
+        let map: HashMap<String, ElementTransform> = input
+            .transforms
+            .into_iter()
+            .map(|transform| (transform.element_id.clone(), transform))
+            .collect();
+        surface
+            .preview(graphics, &mut canvas, ScenePreview::Transforms(map))
             .await
     }
 
@@ -756,10 +813,11 @@ impl Viewports {
             _ => None,
         };
         let preview = match &canvas.preview {
-            Some(ElementPreview {
+            Some(ScenePreview::Single {
                 element_id,
                 edit: DocumentEdit::Geometry(_) | DocumentEdit::Rotation(_),
             }) if single_next != Some(element_id.as_str()) => None,
+            Some(ScenePreview::Transforms(_)) => None,
             preview => preview.clone(),
         };
         let scene = canvas.scene_with_selection(preview.as_ref(), &input.element_ids);
@@ -899,7 +957,7 @@ impl Viewports {
             .await?
             .clone();
 
-        let preview = ElementPreview {
+        let preview = ScenePreview::Single {
             element_id: element_id.to_owned(),
             edit: edit.clone(),
         };
@@ -940,6 +998,83 @@ impl Viewports {
                 cache.insert(project_id, document.clone());
                 canvas.document = Some(document.clone());
                 Ok(document)
+            }
+            Err(failure) => {
+                drop(cache);
+                canvas.writable = false;
+                surface
+                    .draw(self.graphics.as_ref(), canvas.scene(None))
+                    .await?;
+                Err(document_error(failure, &canvas))
+            }
+        }
+    }
+
+    pub(super) async fn commit_transforms(
+        &self,
+        input: CommitViewportTransforms,
+    ) -> Result<DocumentSnapshot, ViewportError> {
+        let surface = self.target(&input.project_id, &input.lease)?;
+        let mut canvas = surface.canvas.lock().await;
+        let mut cache = self.confirmed.lock().await;
+        self.check(&surface)?;
+
+        let document = surface
+            .confirmed_document(self.graphics.as_ref(), &mut canvas, input.revision)
+            .await?
+            .clone();
+
+        let all_exist = input
+            .transforms
+            .iter()
+            .all(|transform| document.element(&transform.element_id).is_some());
+        if !all_exist {
+            canvas.preview = None;
+            canvas.writable = false;
+            surface
+                .draw(self.graphics.as_ref(), canvas.scene(None))
+                .await?;
+            return Err(ViewportError::StaleRevision);
+        }
+
+        let map: HashMap<String, ElementTransform> = input
+            .transforms
+            .iter()
+            .cloned()
+            .map(|transform| (transform.element_id.clone(), transform))
+            .collect();
+        let preview = ScenePreview::Transforms(map);
+
+        // Verify the active lease and scene validity before touching SQLite.
+        surface
+            .draw(self.graphics.as_ref(), canvas.scene(Some(&preview)))
+            .await?;
+        self.check(&surface)?;
+
+        canvas.preview = None;
+        canvas.draft_rectangle = None;
+        canvas.marquee = None;
+
+        let all_unchanged = input.transforms.iter().all(|transform| {
+            document
+                .element(&transform.element_id)
+                .is_some_and(|element| transform.matches(element))
+        });
+        if all_unchanged {
+            return Ok(document);
+        }
+
+        let result = self
+            .projects
+            .store()
+            .edit_transforms(&input.project_id, &document, &input.transforms)
+            .await;
+
+        match result {
+            Ok(saved) => {
+                cache.insert(input.project_id, saved.clone());
+                canvas.document = Some(saved.clone());
+                Ok(saved)
             }
             Err(failure) => {
                 drop(cache);

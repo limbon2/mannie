@@ -2479,6 +2479,45 @@ describe('Designer native viewport', () => {
       `2 rectangles selected. Bounds X ${String(baseX)}, Y ${String(baseY)}, width 264, height 184.`,
     );
     expect(Number(storedElements(MULTI_PROJECT)[0]?.revision)).toBe(revBeforeClear);
+
+    // Row 24 (Move a selection): drag both selected elements together, verify relative spacing and one undo.
+    const dragStart = await multiCanvasPoint(baseX + 60, baseY + 60);
+    const dragEnd = await multiCanvasPoint(baseX + 90, baseY + 80);
+    try {
+      await browser.performActions([
+        {
+          actions: [
+            { duration: 0, type: 'pointerMove', x: dragStart.x, y: dragStart.y },
+            { button: 0, type: 'pointerDown' },
+            { duration: 0, type: 'pointerMove', x: dragEnd.x, y: dragEnd.y },
+            { button: 0, type: 'pointerUp' },
+          ],
+          id: 'designer-multi-move',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 1);
+    const movedRows = storedElements(MULTI_PROJECT);
+    const movedBase = movedRows.find((row) => row.id === baseId);
+    const movedTop = movedRows.find((row) => row.id === topDupId);
+    expect(movedBase?.x).toBe(baseX + 30);
+    expect(movedBase?.y).toBe(baseY + 20);
+    expect(movedTop?.x).toBe(baseX + 54);
+    expect(movedTop?.y).toBe(baseY + 44);
+    await checkSelectionAnnouncement(
+      `2 rectangles selected. Bounds X ${String(baseX + 30)}, Y ${String(baseY + 20)}, width 264, height 184.`,
+    );
+
+    // One undo restores both elements together.
+    await undoButton.click();
+    await browser.waitUntil(() => Number(storedElements(MULTI_PROJECT)[0]?.revision) === revBeforeClear + 2);
+    const undoneRows = storedElements(MULTI_PROJECT);
+    expect(undoneRows.find((row) => row.id === baseId)?.x).toBe(baseX);
+    expect(undoneRows.find((row) => row.id === topDupId)?.x).toBe(baseX + 24);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

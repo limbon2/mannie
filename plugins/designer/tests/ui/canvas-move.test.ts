@@ -2,11 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import { DOCUMENT_LIMIT } from '../../ui/utils/canvas-geometry.js';
 import {
+  clampSelectionDelta,
   IDLE_DRAG,
+  IDLE_GROUP_DRAG,
+  IDLE_GROUP_NUDGE,
   IDLE_NUDGE,
   movedRectangle,
+  movedSelection,
   nudgeDirectionOf,
   reduceDrag,
+  reduceGroupDrag,
+  reduceGroupNudge,
   reduceNudge,
 } from '../../ui/utils/canvas-move.js';
 
@@ -284,5 +290,70 @@ describe('keyboard nudge reducer', () => {
     const flushed = reduceNudge(roundTrip.state, { kind: 'flush' });
     expect(flushed.state).toEqual(IDLE_NUDGE);
     expect(flushed.effect).toEqual({ kind: 'restore' });
+  });
+});
+
+describe('multi-selection rigid-body move and group reducers', () => {
+  const three = [
+    { elementId: 'a', height: 60, rotation: 0, width: 100, x: 50, y: 40 },
+    { elementId: 'b', height: 80, rotation: 15, width: 120, x: 200, y: 120 },
+    { elementId: 'c', height: 100, rotation: 0, width: 140, x: 32_500, y: 300 },
+  ] as const;
+
+  it('keeps exact relative spacing across three elements when any member hits document bounds', () => {
+    // Member c has x + width = 32_640, so the maximum legal rightward delta for the whole group is 128.
+    const delta = clampSelectionDelta(three, 500, -100);
+    expect(delta).toEqual({ x: 128, y: -100 });
+
+    const shifted = movedSelection(three, 500, -100);
+    expect(shifted.map((item) => item.x)).toEqual([178, 328, 32_628]);
+    expect(shifted.map((item) => item.y)).toEqual([-60, 20, 200]);
+    expect(shifted[1]?.x - shifted[0]?.x).toBe(150);
+    expect(shifted[2]?.x - shifted[1]?.x).toBe(32_300);
+    expect(shifted[1]?.rotation).toBe(15);
+
+    // Pushing past -DOCUMENT_LIMIT stops at member a's left edge (-32768).
+    const shiftedLeft = movedSelection(three, -40_000, 0);
+    expect(shiftedLeft[0]?.x).toBe(-DOCUMENT_LIMIT);
+    expect(shiftedLeft[1]?.x - shiftedLeft[0]?.x).toBe(150);
+    expect(shiftedLeft[2]?.x - shiftedLeft[1]?.x).toBe(32_300);
+  });
+
+  it('drags and nudges a group past threshold, commits once and restores on cancel', () => {
+    const down = reduceGroupDrag(IDLE_GROUP_DRAG, {
+      client: { x: 100, y: 100 },
+      items: three,
+      kind: 'down',
+      pointerId: 1,
+    });
+    expect(down.state.kind).toBe('pending');
+    // Sub-threshold click leaves suppressClick false so click narrows selection.
+    const clicked = reduceGroupDrag(down.state, { client: { x: 101, y: 101 }, kind: 'up', pointerId: 1 });
+    expect(clicked.suppressClick).toBe(false);
+    expect(clicked.effect).toEqual({ kind: 'none' });
+
+    // Dragging past 3px moves all three and commits once with suppressClick true.
+    const moved = reduceGroupDrag(down.state, { client: { x: 130, y: 120 }, kind: 'move', pointerId: 1 });
+    expect(moved.state.kind).toBe('dragging');
+    expect(moved.effect.kind).toBe('preview');
+    const cancelled = reduceGroupDrag(moved.state, { kind: 'cancel' });
+    expect(cancelled.effect).toEqual({ kind: 'restore' });
+    expect(cancelled.suppressClick).toBe(true);
+
+    const committed = reduceGroupDrag(moved.state, { client: { x: 140, y: 125 }, kind: 'up', pointerId: 1 });
+    expect(committed.suppressClick).toBe(true);
+    expect(committed.effect).toEqual({
+      kind: 'commit',
+      transforms: movedSelection(three, 40, 25),
+    });
+
+    // Coalesced group nudge applies 1 and 10 unit steps across all members in one flush.
+    let nudge = reduceGroupNudge(IDLE_GROUP_NUDGE, { direction: 'right', items: three, kind: 'step', shift: true });
+    nudge = reduceGroupNudge(nudge.state, { direction: 'down', items: three, kind: 'step', shift: false });
+    const flushed = reduceGroupNudge(nudge.state, { kind: 'flush' });
+    expect(flushed.effect).toEqual({
+      kind: 'commit',
+      transforms: movedSelection(three, 10, 1),
+    });
   });
 });

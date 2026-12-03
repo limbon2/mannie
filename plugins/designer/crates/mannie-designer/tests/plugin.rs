@@ -50,6 +50,8 @@ fn the_interface_lists_the_commands_and_channels() {
             "commit_viewport_geometry",
             "set_viewport_rotation",
             "commit_viewport_rotation",
+            "set_viewport_transforms",
+            "commit_viewport_transforms",
             "set_viewport_view",
             "create_viewport_element",
             "create_viewport_elements",

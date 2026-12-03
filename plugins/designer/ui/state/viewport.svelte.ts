@@ -40,7 +40,7 @@ import {
   geometryOf,
   sameGeometry,
 } from '../utils/canvas-geometry.js';
-import type { HistoryDirection, SnapshotElement } from '../utils/canvas-history.js';
+import type { HistoryDirection, SnapshotElement, SnapshotTransform } from '../utils/canvas-history.js';
 import { canReorder as canReorderIds, type LayerOrderAction, reorderedIds } from '../utils/canvas-layers.js';
 import {
   IDLE_MARQUEE,
@@ -52,13 +52,22 @@ import {
 import {
   type DragState,
   type DragTransition,
+  type GroupDragState,
+  type GroupDragTransition,
+  type GroupNudgeState,
   IDLE_DRAG,
+  IDLE_GROUP_DRAG,
+  IDLE_GROUP_NUDGE,
   IDLE_NUDGE,
   movedRectangle,
+  movedSelection,
   type NudgeDirection,
   type NudgeState,
   reduceDrag,
+  reduceGroupDrag,
+  reduceGroupNudge,
   reduceNudge,
+  sameTransforms,
 } from '../utils/canvas-move.js';
 import {
   handleCursor,
@@ -198,13 +207,27 @@ interface OrderEdit {
   order: string[];
 }
 
+interface TransformsEdit {
+  field: 'transforms';
+  transforms: readonly SnapshotTransform[];
+}
+
 interface HistoryEdit {
   direction: HistoryDirection;
   field: 'history';
 }
 
 type Edit =
-  AxisEdit | CreateEdit | DeleteEdit | FillEdit | HistoryEdit | OrderEdit | PositionEdit | RectangleEdit | RotationEdit;
+  | AxisEdit
+  | CreateEdit
+  | DeleteEdit
+  | FillEdit
+  | HistoryEdit
+  | OrderEdit
+  | PositionEdit
+  | RectangleEdit
+  | RotationEdit
+  | TransformsEdit;
 
 interface FailedEdit {
   edit: Edit;
@@ -231,6 +254,18 @@ function snapshotElementOf(element: DocumentElement): SnapshotElement | null {
     ...geometry,
     fill: element.fill,
     id: element.id,
+    rotation: normalizeRotation(element.rotation ?? 0),
+  };
+}
+
+function snapshotTransformOf(element: DocumentElement): SnapshotTransform | null {
+  const geometry = geometryOf(element);
+  if (!geometry) {
+    return null;
+  }
+  return {
+    ...geometry,
+    elementId: element.id,
     rotation: normalizeRotation(element.rotation ?? 0),
   };
 }
@@ -317,19 +352,23 @@ export class ProjectViewport {
   #presentedView: View | null = null;
   #presentedDraft: LayerRect | null = null;
   #presentedMarquee: LayerRect | null = null;
+  #presentedTransforms: readonly SnapshotTransform[] | null = null;
   #gesturePreview = $state.raw<LayerRect | null>(null);
   #draftPreview = $state.raw<LayerRect | null>(null);
   #marqueePreview = $state.raw<LayerRect | null>(null);
+  #transformsPreview = $state.raw<readonly SnapshotTransform[] | null>(null);
   #rotationPreview = $state<number | null>(null);
   #hoverHandle = $state<ResizeHandle | null>(null);
   #hoverRotate = $state(false);
   #drag: DragState = IDLE_DRAG;
+  #groupDrag: GroupDragState = IDLE_GROUP_DRAG;
   #draw: DrawState = IDLE_DRAW;
   #marquee: MarqueeState = IDLE_MARQUEE;
   #resize: ResizeState = IDLE_RESIZE;
   #rotate: RotateState = IDLE_ROTATE;
   #pan: PanState = IDLE_PAN;
   #nudge: NudgeState = IDLE_NUDGE;
+  #groupNudge: GroupNudgeState = IDLE_GROUP_NUDGE;
   #nudgePending = $state(false);
   #suppressClick = false;
   #heldNudgeKeys: NudgeDirection[] = [];
@@ -419,6 +458,22 @@ export class ProjectViewport {
     this.#syncActiveTarget(this.#activeEditElement());
   }
 
+  #selectedTransforms(): SnapshotTransform[] {
+    return this.#activeEditElements()
+      .map((element) => snapshotTransformOf(element))
+      .filter((entry): entry is SnapshotTransform => entry !== null);
+  }
+
+  #latestSelectedTransforms(): SnapshotTransform[] {
+    for (let index = this.#commits.length - 1; index >= 0; index -= 1) {
+      const pending = this.#commits[index];
+      if (pending.field === 'transforms') {
+        return [...pending.transforms];
+      }
+    }
+    return this.#selectedTransforms();
+  }
+
   #syncActiveTarget(element: DocumentElement | null): void {
     this.#presentedElementId = element?.id ?? null;
     this.#presentedGeometry = element ? geometryOf(element) : null;
@@ -426,7 +481,14 @@ export class ProjectViewport {
     this.#acceptedFill = element?.fill ?? null;
     this.#fillDraft = null;
     this.#fillPreview = null;
-    this.#fields.reset(this.#presentedGeometry, this.#presentedRotation ?? 0);
+    if (element !== null) {
+      this.#fields.reset(this.#presentedGeometry, this.#presentedRotation ?? 0);
+    } else if (this.#wantedSelection.length > 1) {
+      const aggregate = selectionBounds(this.#activeEditElements());
+      this.#fields.reset(aggregate, 0);
+    } else {
+      this.#fields.reset(null, 0);
+    }
   }
 
   fillText(): string {
@@ -555,9 +617,22 @@ export class ProjectViewport {
     return this.canSelect && selected && hasElement;
   }
 
+  get canEditMultiSelection(): boolean {
+    const multiple = this.selectedIds.length > 1;
+    const synced = sameSelection(this.#wantedSelection, this.selectedIds);
+    return this.canSelect && multiple && synced;
+  }
+
+  canEditField(field: GeometryField): boolean {
+    if (this.canEditGeometry) {
+      return true;
+    }
+    const positionField = field === 'x' || field === 'y';
+    return this.canEditMultiSelection && positionField;
+  }
+
   get canNudge(): boolean {
-    const singleWanted = this.#wantedSingleId();
-    const hasSelection = singleWanted !== null && this.elementById(singleWanted) !== null;
+    const hasSelection = this.#activeEditElements().length > 0;
     return this.canSelect && hasSelection && !this.dragActive;
   }
 
@@ -818,6 +893,20 @@ export class ProjectViewport {
   }
 
   #effectiveElement(element: DocumentElement): DocumentElement {
+    const group = this.#transformsPreview ?? this.#presentedTransforms;
+    if (group !== null) {
+      const override = group.find((item) => item.elementId === element.id);
+      if (override !== undefined) {
+        return {
+          ...element,
+          height: override.height,
+          rotation: override.rotation,
+          width: override.width,
+          x: override.x,
+          y: override.y,
+        };
+      }
+    }
     if (element.id !== this.#presentedElementId) {
       return element;
     }
@@ -852,8 +941,15 @@ export class ProjectViewport {
   }
 
   geometryText(field: GeometryField): string {
-    if (this.selectedId === null) {
+    if (this.selectedIds.length === 0) {
       return '';
+    }
+    if (this.selectedIds.length > 1) {
+      if (this.#transformsPreview !== null) {
+        const bounds = selectionBounds(this.#transformsPreview);
+        return bounds ? formatGeometryValue(bounds[field]) : '';
+      }
+      return this.#fields.text(field);
     }
     if (this.#gesturePreview !== null) {
       return formatGeometryValue(this.#gesturePreview[field]);
@@ -872,8 +968,8 @@ export class ProjectViewport {
   }
 
   geometryInvalid(field: GeometryField): boolean {
-    const selected = this.selectedId !== null;
-    return selected && this.#fields.invalid(field);
+    const hasSelection = this.selectedIds.length > 0;
+    return hasSelection && this.#fields.invalid(field);
   }
 
   rotationInvalid(): boolean {
@@ -882,13 +978,25 @@ export class ProjectViewport {
   }
 
   changeGeometry(field: GeometryField, text: string): void {
-    if (!this.canEditGeometry) {
+    if (!this.canEditField(field)) {
       return;
     }
     this.flushNudge();
     this.cancelDrag();
     this.#cancelFill();
     this.#fields.change(field, text);
+    if (this.canEditMultiSelection) {
+      const preview = this.#fields.preview;
+      const accepted = this.#fields.accepted;
+      const hasPreview = preview !== null && accepted !== null;
+      if (hasPreview) {
+        const dx = preview.x - accepted.x;
+        const dy = preview.y - accepted.y;
+        this.#transformsPreview = movedSelection(this.#selectedTransforms(), dx, dy);
+      } else {
+        this.#transformsPreview = null;
+      }
+    }
     this.#update();
   }
 
@@ -904,8 +1012,27 @@ export class ProjectViewport {
   }
 
   commitGeometry(field: GeometryField): void {
+    if (!this.canEditField(field)) {
+      return;
+    }
+    if (this.canEditMultiSelection) {
+      const beforeBounds = this.#fields.accepted;
+      const edit = this.#fields.commit(field);
+      this.#transformsPreview = null;
+      if (edit && beforeBounds) {
+        const dx = edit.field === 'x' ? edit.value - beforeBounds.x : 0;
+        const dy = edit.field === 'y' ? edit.value - beforeBounds.y : 0;
+        const items = this.#latestSelectedTransforms();
+        const next = movedSelection(items, dx, dy);
+        if (!sameTransforms(next, items)) {
+          this.#commits.push({ field: 'transforms', transforms: next });
+        }
+      }
+      this.#update();
+      return;
+    }
     const element = this.selectedElement;
-    if (!this.canEditGeometry || !element) {
+    if (!element) {
       return;
     }
     const edit = this.#fields.commit(field);
@@ -929,6 +1056,9 @@ export class ProjectViewport {
 
   cancelGeometry(field: GeometryField): void {
     this.#fields.cancel(field);
+    if (this.selectedIds.length > 1) {
+      this.#transformsPreview = null;
+    }
     this.#update();
   }
 
@@ -1105,6 +1235,26 @@ export class ProjectViewport {
     if (input.shift) {
       return false;
     }
+    const hitInMulti = this.#wantedSelection.length > 1 && this.#wantedSelection.includes(hit.id);
+    if (hitInMulti) {
+      const items = this.#selectedTransforms();
+      if (items.length < 2) {
+        return false;
+      }
+      this.#cancelFill();
+      const transition = reduceGroupDrag(IDLE_GROUP_DRAG, {
+        client: input.client,
+        items,
+        kind: 'down',
+        pointerId: input.pointerId,
+        view,
+      });
+
+      this.#groupDrag = transition.state;
+      this.#syncGestureFlags();
+      this.#update();
+      return true;
+    }
     const rect = geometryOf(hit);
     if (!rect) {
       return false;
@@ -1217,6 +1367,21 @@ export class ProjectViewport {
       }
       if (transition.effect.kind === 'preview') {
         this.#gesturePreview = transition.effect.rect;
+        this.#update();
+      }
+      return;
+    }
+    if (this.#groupDrag.kind !== 'idle') {
+      const wasPending = this.#groupDrag.kind === 'pending';
+      const transition = reduceGroupDrag(this.#groupDrag, { client, kind: 'move', pointerId });
+
+      this.#groupDrag = transition.state;
+      this.#syncGestureFlags();
+      if (wasPending && this.dragging) {
+        this.#fields.cancelDrafts();
+      }
+      if (transition.effect.kind === 'preview') {
+        this.#transformsPreview = transition.effect.transforms;
         this.#update();
       }
       return;
@@ -1345,6 +1510,11 @@ export class ProjectViewport {
       this.#applyResizeEnd(transition);
       return;
     }
+    if (this.#groupDrag.kind !== 'idle') {
+      const transition = reduceGroupDrag(this.#groupDrag, { client, kind: 'up', pointerId });
+      this.#applyGroupDragEnd(transition);
+      return;
+    }
     if (this.#drag.kind === 'idle') {
       return;
     }
@@ -1399,6 +1569,15 @@ export class ProjectViewport {
       this.#applyResizeEnd(transition);
       return true;
     }
+    if (this.#groupDrag.kind !== 'idle') {
+      const wrongPointer = pointerId !== undefined && this.#groupDrag.pointerId !== pointerId;
+      if (wrongPointer) {
+        return false;
+      }
+      const transition = reduceGroupDrag(this.#groupDrag, { kind: 'cancel', pointerId });
+      this.#applyGroupDragEnd(transition);
+      return true;
+    }
     if (this.#drag.kind === 'idle') {
       return false;
     }
@@ -1412,7 +1591,7 @@ export class ProjectViewport {
   }
 
   #syncGestureFlags(): void {
-    const dragging = this.#drag.kind !== 'idle';
+    const dragging = this.#drag.kind !== 'idle' || this.#groupDrag.kind !== 'idle';
     const drawing = this.#draw.kind !== 'idle';
     const marqueeing = this.#marquee.kind !== 'idle';
     const resizing = this.#resize.kind !== 'idle';
@@ -1421,12 +1600,31 @@ export class ProjectViewport {
 
     this.activeHandle = this.#resize.kind === 'idle' ? null : this.#resize.handle;
     this.dragActive = dragging || drawing || marqueeing || resizing || rotating || panning;
-    this.dragging = this.#drag.kind === 'dragging';
+    this.dragging = this.#drag.kind === 'dragging' || this.#groupDrag.kind === 'dragging';
     this.drawing = this.#draw.kind === 'drawing';
     this.marqueeing = this.#marquee.kind === 'marqueeing';
     this.resizing = this.#resize.kind === 'resizing';
     this.rotating = this.#rotate.kind === 'rotating';
     this.panning = panning;
+  }
+
+  #applyGroupDragEnd(transition: GroupDragTransition): void {
+    this.#groupDrag = transition.state;
+    this.#syncGestureFlags();
+    if (transition.suppressClick) {
+      this.#suppressClick = true;
+    }
+    if (transition.effect.kind === 'commit') {
+      const { transforms } = transition.effect;
+
+      this.#transformsPreview = null;
+      this.#fields.accept(selectionBounds(transforms));
+      this.#commits.push({ field: 'transforms', transforms });
+      this.#update();
+    } else if (transition.effect.kind === 'restore') {
+      this.#transformsPreview = null;
+      this.#update();
+    }
   }
 
   #applyMarqueeEnd(transition: MarqueeTransition, baseSelection: readonly string[]): void {
@@ -1561,7 +1759,7 @@ export class ProjectViewport {
   nudge(direction: NudgeDirection, shift = false): void {
     this.#stepNudge(direction, shift);
     const noneHeld = this.#heldNudgeKeys.length === 0;
-    const active = this.#nudge.kind === 'nudging';
+    const active = this.#nudge.kind === 'nudging' || this.#groupNudge.kind === 'nudging';
     if (noneHeld && active) {
       this.#scheduleNudgeFlush(NUDGE_COMMIT_DELAY_MS);
     }
@@ -1575,7 +1773,8 @@ export class ProjectViewport {
       this.#heldNudgeKeys.push(direction);
     }
     this.#stepNudge(direction, shift);
-    if (this.#nudge.kind === 'nudging') {
+    const active = this.#nudge.kind === 'nudging' || this.#groupNudge.kind === 'nudging';
+    if (active) {
       this.#scheduleNudgeFlush(NUDGE_HOLD_FALLBACK_MS);
     }
   }
@@ -1583,15 +1782,41 @@ export class ProjectViewport {
   nudgeKeyUp(direction: NudgeDirection): void {
     this.#heldNudgeKeys = this.#heldNudgeKeys.filter((held) => held !== direction);
     const noneHeld = this.#heldNudgeKeys.length === 0;
-    const active = this.#nudge.kind === 'nudging';
+    const active = this.#nudge.kind === 'nudging' || this.#groupNudge.kind === 'nudging';
     if (noneHeld && active) {
       this.#scheduleNudgeFlush(NUDGE_COMMIT_DELAY_MS);
     }
   }
 
   #stepNudge(direction: NudgeDirection, shift: boolean): void {
+    if (!this.canNudge) {
+      return;
+    }
+    const targets = this.#activeEditElements();
+    if (targets.length > 1) {
+      const items = this.#selectedTransforms();
+      if (items.length < 2) {
+        return;
+      }
+      this.#cancelFill();
+      this.#fields.cancelDrafts();
+      const transition = reduceGroupNudge(this.#groupNudge, {
+        direction,
+        items,
+        kind: 'step',
+        shift,
+      });
+
+      this.#groupNudge = transition.state;
+      this.#nudgePending = this.#groupNudge.kind === 'nudging';
+      if (transition.effect.kind === 'preview') {
+        this.#transformsPreview = transition.effect.transforms;
+        this.#update();
+      }
+      return;
+    }
     const element = this.#activeEditElement();
-    if (!this.canNudge || !element) {
+    if (!element) {
       return;
     }
     const base =
@@ -1619,6 +1844,24 @@ export class ProjectViewport {
   flushNudge(): void {
     this.#clearNudgeTimer();
     this.#heldNudgeKeys = [];
+    if (this.#groupNudge.kind !== 'idle') {
+      const transition = reduceGroupNudge(this.#groupNudge, { kind: 'flush' });
+
+      this.#groupNudge = transition.state;
+      this.#nudgePending = this.#nudge.kind === 'nudging';
+      if (transition.effect.kind === 'commit') {
+        const { transforms } = transition.effect;
+
+        this.#transformsPreview = null;
+        this.#fields.accept(selectionBounds(transforms));
+        this.#commits.push({ field: 'transforms', transforms });
+        this.#update();
+      } else if (transition.effect.kind === 'restore') {
+        this.#transformsPreview = null;
+        this.#update();
+      }
+      return;
+    }
     if (this.#nudge.kind === 'idle') {
       return;
     }
@@ -1661,12 +1904,14 @@ export class ProjectViewport {
     this.#clearNudgeTimer();
     this.#heldNudgeKeys = [];
     this.#drag = IDLE_DRAG;
+    this.#groupDrag = IDLE_GROUP_DRAG;
     this.#draw = IDLE_DRAW;
     this.#marquee = IDLE_MARQUEE;
     this.#resize = IDLE_RESIZE;
     this.#rotate = IDLE_ROTATE;
     this.#pan = IDLE_PAN;
     this.#nudge = IDLE_NUDGE;
+    this.#groupNudge = IDLE_GROUP_NUDGE;
     this.#nudgePending = false;
     this.activeHandle = null;
     this.#hoverHandle = null;
@@ -1682,6 +1927,7 @@ export class ProjectViewport {
     this.#gesturePreview = null;
     this.#draftPreview = null;
     this.#marqueePreview = null;
+    this.#transformsPreview = null;
     this.#rotationPreview = null;
     this.#suppressClick = false;
   }
@@ -1758,6 +2004,7 @@ export class ProjectViewport {
   cancelPreview(): void {
     this.#cancelFill();
     this.#fields.cancelDrafts();
+    this.#transformsPreview = null;
     this.cancelDrag();
     this.flushNudge();
     this.#update();
@@ -1775,6 +2022,7 @@ export class ProjectViewport {
     if (!placement.visible || resized) {
       this.#cancelFill(placement.visible);
       this.#fields.cancelDrafts(placement.visible);
+      this.#transformsPreview = null;
       this.cancelDrag();
       this.flushNudge();
     }
@@ -1836,6 +2084,7 @@ export class ProjectViewport {
     this.#presentedView = null;
     this.#presentedDraft = null;
     this.#presentedMarquee = null;
+    this.#presentedTransforms = null;
     this.tool = 'select';
     this.#clearMove();
     this.#fields.reset(null, 0);
@@ -1969,6 +2218,7 @@ export class ProjectViewport {
     this.#presentedView = this.#presentedView ?? IDENTITY_VIEW;
     this.#presentedDraft = null;
     this.#presentedMarquee = null;
+    this.#presentedTransforms = null;
     this.#presentedFill = null;
     this.#syncActiveTarget(this.#activeEditElement());
 
@@ -1996,6 +2246,8 @@ export class ProjectViewport {
         return true;
       case 'delete':
         return edit.elementIds.every((id) => elements.some((element) => element.id === id));
+      case 'transforms':
+        return edit.transforms.every((item) => elements.some((element) => element.id === item.elementId));
       case 'fill':
       case 'height':
       case 'position':
@@ -2152,6 +2404,7 @@ export class ProjectViewport {
     this.confirmed = outcome.data;
     this.#presentedDraft = null;
     this.#presentedMarquee = null;
+    this.#presentedTransforms = null;
     this.#presentedFill = null;
     const after = outcome.data.elements.map((element) => element.id);
     if (outcome.data.revision !== revision) {
@@ -2162,6 +2415,57 @@ export class ProjectViewport {
       });
     }
     this.#syncActiveTarget(this.#activeEditElement());
+  }
+
+  async #commitTransforms(target: ViewportTarget, document: DocumentSnapshot, edit: TransformsEdit): Promise<void> {
+    const { revision } = document;
+    const before = edit.transforms
+      .map((item) => {
+        const element = document.elements.find((candidate) => candidate.id === item.elementId);
+        return element ? snapshotTransformOf(element) : null;
+      })
+      .filter((entry): entry is SnapshotTransform => entry !== null);
+    const missingTarget = before.length !== edit.transforms.length;
+    if (missingTarget || sameTransforms(before, edit.transforms)) {
+      return;
+    }
+    const outcome = await call(() =>
+      commands.commitViewportTransforms({
+        ...target,
+        revision,
+        transforms: [...edit.transforms],
+      }),
+    );
+    if (this.#lease !== target.lease) {
+      return;
+    }
+    if (!outcome.ok) {
+      this.#documentFailed(outcome.failure, { edit, revision });
+      return;
+    }
+    this.confirmed = outcome.data;
+    this.#presentedDraft = null;
+    this.#presentedMarquee = null;
+    this.#presentedTransforms = null;
+    this.#presentedFill = null;
+    const after = edit.transforms
+      .map((item) => {
+        const element = outcome.data.elements.find((candidate) => candidate.id === item.elementId);
+        return element ? snapshotTransformOf(element) : null;
+      })
+      .filter((entry): entry is SnapshotTransform => entry !== null);
+    const allSaved = after.length === before.length;
+    if (allSaved && !sameTransforms(before, after)) {
+      projectHistory.push(this.projectId, {
+        after,
+        before,
+        kind: 'transforms',
+      });
+    }
+    const hasPendingTransforms = this.#commits.some((pending) => pending.field === 'transforms');
+    if (!hasPendingTransforms) {
+      this.#syncActiveTarget(this.#activeEditElement());
+    }
   }
 
   async #commitHistory(target: ViewportTarget, document: DocumentSnapshot, edit: HistoryEdit): Promise<void> {
@@ -2300,6 +2604,35 @@ export class ProjectViewport {
         projectHistory.commitRedo(this.projectId);
       }
       this.confirmed = outcome.data;
+      this.#presentedTransforms = null;
+      this.#presentedFill = null;
+      this.#syncActiveTarget(this.#activeEditElement());
+      return;
+    }
+
+    if (entry.kind === 'transforms') {
+      const transforms = [...(edit.direction === 'undo' ? entry.before : entry.after)];
+      const outcome = await call(() =>
+        commands.commitViewportTransforms({
+          ...target,
+          revision,
+          transforms,
+        }),
+      );
+      if (this.#lease !== target.lease) {
+        return;
+      }
+      if (!outcome.ok) {
+        this.#documentFailed(outcome.failure, { edit, revision });
+        return;
+      }
+      if (edit.direction === 'undo') {
+        projectHistory.commitUndo(this.projectId);
+      } else {
+        projectHistory.commitRedo(this.projectId);
+      }
+      this.confirmed = outcome.data;
+      this.#presentedTransforms = null;
       this.#presentedFill = null;
       this.#syncActiveTarget(this.#activeEditElement());
       return;
@@ -2364,6 +2697,10 @@ export class ProjectViewport {
     }
     if (edit.field === 'order') {
       await this.#commitOrder(target, document, edit);
+      return;
+    }
+    if (edit.field === 'transforms') {
+      await this.#commitTransforms(target, document, edit);
       return;
     }
     if (edit.field === 'history') {
@@ -2580,9 +2917,16 @@ export class ProjectViewport {
       const needDraft = writable && !sameNullableRect(draft, this.#presentedDraft);
       const marquee = writable ? this.#marqueePreview : null;
       const needMarquee = writable && !sameNullableRect(marquee, this.#presentedMarquee);
+      const transforms = writable ? this.#transformsPreview : null;
+      const samePresentedTransforms =
+        transforms === null
+          ? this.#presentedTransforms === null
+          : this.#presentedTransforms !== null && sameTransforms(transforms, this.#presentedTransforms);
+      const needTransforms = writable && !samePresentedTransforms;
       const selection = this.#wantedSelection;
       const needSelection = this.canSelect && !sameSelection(selection, this.selectedIds);
-      const previewsSettled = !needFill && !needGeometry && !needRotation && !needView && !needDraft && !needMarquee;
+      const previewsSettled =
+        !needFill && !needGeometry && !needRotation && !needView && !needDraft && !needMarquee && !needTransforms;
       const place = placement && needPlacement && (!placement.visible || previewsSettled);
       let update: () => ReturnType<typeof commands.placeViewport>;
       if (place) {
@@ -2608,6 +2952,13 @@ export class ProjectViewport {
           commands.setViewportColor({ ...target, elementId: pendingFill.elementId, fill: pendingFill.fill });
       } else if (needSelection) {
         update = () => commands.setViewportSelection({ ...target, elementIds: [...selection] });
+      } else if (needTransforms) {
+        update = () =>
+          commands.setViewportTransforms({
+            ...target,
+            revision: document.revision,
+            transforms: transforms === null ? [] : [...transforms],
+          });
       } else if (needGeometry) {
         update = () => commands.setViewportGeometry({ ...activeScope, ...geometry });
       } else if (needRotation) {
@@ -2640,6 +2991,7 @@ export class ProjectViewport {
           this.#presentedRotation = savedRotation;
           this.#presentedDraft = null;
           this.#presentedMarquee = null;
+          this.#presentedTransforms = null;
           this.#presentedFill = null;
         }
       } else if (needView) {
@@ -2656,10 +3008,16 @@ export class ProjectViewport {
         this.#presentedRotation = savedRotation;
       } else if (needSelection) {
         this.selectedIds = [...selection];
+        this.#presentedTransforms = null;
         if (selection.length !== 1) {
           this.#presentedGeometry = saved;
           this.#presentedRotation = savedRotation;
         }
+      } else if (needTransforms) {
+        this.#presentedTransforms = transforms;
+        this.#presentedGeometry = saved;
+        this.#presentedRotation = savedRotation;
+        this.#presentedFill = null;
       } else if (needGeometry) {
         this.#presentedGeometry = geometry;
         this.#presentedRotation = savedRotation;

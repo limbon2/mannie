@@ -892,3 +892,106 @@ async fn set_viewport_marquee_draws_clears_and_validates_without_changing_docume
         .unwrap();
     assert_eq!(after["revision"], initial["revision"]);
 }
+
+#[tokio::test]
+async fn batch_transforms_preview_commit_atomically_and_refuse_invalid_bounds() {
+    use mannie_plugin_sdk::services::graphics::GraphicsShape;
+
+    let graphics = RecordingGraphics::default();
+    let hosted = HostedPlugin::new(mannie_plugin(), graphics.options()).await;
+    hosted.turn_on().await;
+
+    let (_viewport, scope, _) = open_viewport(&hosted, &graphics).await;
+    let target = json!({"projectId": scope.project, "lease": "lease-1"});
+    let initial = hosted
+        .invoke("read_viewport_document", target)
+        .await
+        .unwrap();
+    let first_id = initial["elements"][0]["id"].as_str().unwrap().to_owned();
+    let item = |x: f64, y: f64, w: f64, h: f64, rot: f64, fill: &str| json!({ "elementId": null, "x": x, "y": y, "width": w, "height": h, "rotation": rot, "fill": fill, "stackingPosition": null });
+    let created = hosted
+        .invoke(
+            "create_viewport_elements",
+            json!({
+                "projectId": scope.project, "lease": "lease-1", "revision": 1,
+                "elements": [item(160.0, 100.0, 100.0, 80.0, 15.0, "#00ff00"), item(300.0, 140.0, 90.0, 70.0, 0.0, "#0000ff")]
+            }),
+        )
+        .await
+        .unwrap();
+    let second_id = created["elementIds"][0].as_str().unwrap().to_owned();
+    let third_id = created["elementIds"][1].as_str().unwrap().to_owned();
+    hosted
+        .invoke(
+            "set_viewport_selection",
+            json!({"projectId": scope.project, "lease": "lease-1", "elementIds": [first_id, second_id, third_id]}),
+        )
+        .await
+        .unwrap();
+    graphics.calls();
+
+    let tr = |id: &str, x: f64, y: f64, w: f64, h: f64, rot: f64| json!({ "elementId": id, "x": x, "y": y, "width": w, "height": h, "rotation": rot });
+    // Out-of-bounds transform in any member is rejected before reaching the graphics host.
+    let invalid = hosted
+        .invoke(
+            "commit_viewport_transforms",
+            json!({
+                "projectId": scope.project, "lease": "lease-1", "revision": 2,
+                "transforms": [tr(&first_id, 32700.0, 64.0, 240.0, 160.0, 0.0), tr(&second_id, 160.0, 100.0, 100.0, 80.0, 15.0)]
+            }),
+        )
+        .await;
+    invalid.unwrap_err();
+    assert_eq!(graphics.calls(), Vec::new());
+
+    // Live preview shifts all three shapes and the aggregate outline in one draw call.
+    let moved = json!([
+        tr(&first_id, 104.0, 84.0, 240.0, 160.0, 0.0),
+        tr(&second_id, 200.0, 120.0, 100.0, 80.0, 15.0),
+        tr(&third_id, 340.0, 160.0, 90.0, 70.0, 0.0)
+    ]);
+    hosted
+        .invoke(
+            "set_viewport_transforms",
+            json!({ "projectId": scope.project, "lease": "lease-1", "revision": 2, "transforms": moved }),
+        )
+        .await
+        .unwrap();
+    let previewed = drawn_scene(&graphics);
+    let [
+        GraphicsShape::Rectangle(r1),
+        GraphicsShape::Rectangle(r2),
+        GraphicsShape::Rectangle(r3),
+    ] = previewed.shapes.as_slice()
+    else {
+        panic!("expected three shapes");
+    };
+    assert_eq!(
+        [r1.x, r1.y, r2.x, r2.y, r3.x, r3.y],
+        [104.0, 84.0, 200.0, 120.0, 340.0, 160.0]
+    );
+
+    // Clearing the preview with an empty transform list redraws the confirmed coordinates.
+    hosted
+        .invoke(
+            "set_viewport_transforms",
+            json!({ "projectId": scope.project, "lease": "lease-1", "revision": 2, "transforms": [] }),
+        )
+        .await
+        .unwrap();
+    let GraphicsShape::Rectangle(restored_first) = drawn_scene(&graphics).shapes[0];
+    assert_eq!([restored_first.x, restored_first.y], [64.0, 64.0]);
+
+    // Committing updates all three elements in one revision bump.
+    let saved = hosted
+        .invoke(
+            "commit_viewport_transforms",
+            json!({ "projectId": scope.project, "lease": "lease-1", "revision": 2, "transforms": moved }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["revision"], 3);
+    assert_eq!(saved["elements"][0]["x"], 104.0);
+    assert_eq!(saved["elements"][1]["x"], 200.0);
+    assert_eq!(saved["elements"][2]["x"], 340.0);
+}
