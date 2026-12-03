@@ -43,6 +43,13 @@ import {
 import type { HistoryDirection, SnapshotElement } from '../utils/canvas-history.js';
 import { canReorder as canReorderIds, type LayerOrderAction, reorderedIds } from '../utils/canvas-layers.js';
 import {
+  IDLE_MARQUEE,
+  marqueeSelectedIds,
+  type MarqueeState,
+  type MarqueeTransition,
+  reduceMarquee,
+} from '../utils/canvas-marquee.js';
+import {
   type DragState,
   type DragTransition,
   IDLE_DRAG,
@@ -73,6 +80,7 @@ import {
   type RotateTransition,
 } from '../utils/canvas-rotate.js';
 import {
+  containsPoint,
   hasGeometry,
   hitTopElement,
   IDENTITY_VIEW,
@@ -283,6 +291,7 @@ export class ProjectViewport {
   dragActive = $state(false);
   dragging = $state(false);
   drawing = $state(false);
+  marqueeing = $state(false);
   resizing = $state(false);
   rotating = $state(false);
   panning = $state(false);
@@ -307,13 +316,16 @@ export class ProjectViewport {
   #presentedRotation: number | null = null;
   #presentedView: View | null = null;
   #presentedDraft: LayerRect | null = null;
+  #presentedMarquee: LayerRect | null = null;
   #gesturePreview = $state.raw<LayerRect | null>(null);
   #draftPreview = $state.raw<LayerRect | null>(null);
+  #marqueePreview = $state.raw<LayerRect | null>(null);
   #rotationPreview = $state<number | null>(null);
   #hoverHandle = $state<ResizeHandle | null>(null);
   #hoverRotate = $state(false);
   #drag: DragState = IDLE_DRAG;
   #draw: DrawState = IDLE_DRAW;
+  #marquee: MarqueeState = IDLE_MARQUEE;
   #resize: ResizeState = IDLE_RESIZE;
   #rotate: RotateState = IDLE_ROTATE;
   #pan: PanState = IDLE_PAN;
@@ -392,6 +404,19 @@ export class ProjectViewport {
 
   #pruneSelectionIds(ids: readonly string[]): string[] {
     return ids.filter((id) => this.elementById(id) !== null);
+  }
+
+  #applySelectionIds(nextIds: readonly string[]): void {
+    const pruned = this.#pruneSelectionIds(nextIds);
+    if (sameSelection(pruned, this.#wantedSelection)) {
+      return;
+    }
+    this.#wantedSelection = pruned;
+    this.#hoverHandle = null;
+    this.#hoverRotate = false;
+    this.#cancelFill();
+    this.#fields.cancelDrafts();
+    this.#syncActiveTarget(this.#activeEditElement());
   }
 
   #syncActiveTarget(element: DocumentElement | null): void {
@@ -1056,12 +1081,28 @@ export class ProjectViewport {
       }
     }
 
-    if (input.shift) {
-      return false;
-    }
     const effectiveElements = this.elements.map((element) => this.#effectiveElement(element));
     const hit = hitTopElement(input.client, input.bounds, effectiveElements, this.#placement.clip, view);
     if (!hit) {
+      const clip = this.#placement.clip;
+      if (!hasGeometry(clip) || !containsPoint(clip, input.client)) {
+        return false;
+      }
+      const transition = reduceMarquee(IDLE_MARQUEE, {
+        baseSelection: this.#wantedSelection,
+        bounds: input.bounds,
+        client: input.client,
+        kind: 'down',
+        pointerId: input.pointerId,
+        shift: input.shift,
+        view,
+      });
+
+      this.#marquee = transition.state;
+      this.#syncGestureFlags();
+      return this.#marquee.kind !== 'idle';
+    }
+    if (input.shift) {
       return false;
     }
     const rect = geometryOf(hit);
@@ -1111,6 +1152,30 @@ export class ProjectViewport {
       this.#syncGestureFlags();
       if (transition.effect.kind === 'preview') {
         this.#draftPreview = transition.effect.rect;
+        this.#update();
+      }
+      return;
+    }
+    if (this.#marquee.kind !== 'idle') {
+      const wasPending = this.#marquee.kind === 'pending';
+      const transition = reduceMarquee(this.#marquee, {
+        client,
+        kind: 'move',
+        pointerId,
+        shift: modifiers?.shift,
+      });
+
+      this.#marquee = transition.state;
+      this.#syncGestureFlags();
+      if (wasPending && this.marqueeing) {
+        this.#cancelFill();
+        this.#fields.cancelDrafts();
+      }
+      if (transition.effect.kind === 'preview') {
+        this.#marqueePreview = transition.effect.overlayRect;
+        const base = this.#marquee.kind === 'marqueeing' ? this.#marquee.baseSelection : [];
+        const nextIds = marqueeSelectedIds(transition.effect.hitRect, this.elements, base, transition.effect.shift);
+        this.#applySelectionIds(nextIds);
         this.#update();
       }
       return;
@@ -1187,6 +1252,22 @@ export class ProjectViewport {
       }
       return;
     }
+    if (this.#marquee.kind !== 'idle') {
+      const transition = reduceMarquee(this.#marquee, {
+        kind: 'modifiers',
+        shift: modifiers.shift,
+      });
+
+      this.#marquee = transition.state;
+      if (transition.effect.kind === 'preview') {
+        this.#marqueePreview = transition.effect.overlayRect;
+        const base = this.#marquee.kind === 'marqueeing' ? this.#marquee.baseSelection : [];
+        const nextIds = marqueeSelectedIds(transition.effect.hitRect, this.elements, base, transition.effect.shift);
+        this.#applySelectionIds(nextIds);
+        this.#update();
+      }
+      return;
+    }
     if (this.#rotate.kind !== 'idle') {
       const transition = reduceRotate(this.#rotate, {
         kind: 'modifiers',
@@ -1230,6 +1311,17 @@ export class ProjectViewport {
         shift: modifiers?.shift,
       });
       this.#applyDrawEnd(transition);
+      return;
+    }
+    if (this.#marquee.kind !== 'idle') {
+      const base = this.#marquee.baseSelection;
+      const transition = reduceMarquee(this.#marquee, {
+        client,
+        kind: 'up',
+        pointerId,
+        shift: modifiers?.shift,
+      });
+      this.#applyMarqueeEnd(transition, base);
       return;
     }
     if (this.#rotate.kind !== 'idle') {
@@ -1279,6 +1371,16 @@ export class ProjectViewport {
       this.#applyDrawEnd(transition);
       return true;
     }
+    if (this.#marquee.kind !== 'idle') {
+      const wrongPointer = pointerId !== undefined && this.#marquee.pointerId !== pointerId;
+      if (wrongPointer) {
+        return false;
+      }
+      const base = this.#marquee.baseSelection;
+      const transition = reduceMarquee(this.#marquee, { kind: 'cancel', pointerId });
+      this.#applyMarqueeEnd(transition, base);
+      return true;
+    }
     if (this.#rotate.kind !== 'idle') {
       const wrongPointer = pointerId !== undefined && this.#rotate.pointerId !== pointerId;
       if (wrongPointer) {
@@ -1312,17 +1414,42 @@ export class ProjectViewport {
   #syncGestureFlags(): void {
     const dragging = this.#drag.kind !== 'idle';
     const drawing = this.#draw.kind !== 'idle';
+    const marqueeing = this.#marquee.kind !== 'idle';
     const resizing = this.#resize.kind !== 'idle';
     const rotating = this.#rotate.kind !== 'idle';
     const panning = this.#pan.kind !== 'idle';
 
     this.activeHandle = this.#resize.kind === 'idle' ? null : this.#resize.handle;
-    this.dragActive = dragging || drawing || resizing || rotating || panning;
+    this.dragActive = dragging || drawing || marqueeing || resizing || rotating || panning;
     this.dragging = this.#drag.kind === 'dragging';
     this.drawing = this.#draw.kind === 'drawing';
+    this.marqueeing = this.#marquee.kind === 'marqueeing';
     this.resizing = this.#resize.kind === 'resizing';
     this.rotating = this.#rotate.kind === 'rotating';
     this.panning = panning;
+  }
+
+  #applyMarqueeEnd(transition: MarqueeTransition, baseSelection: readonly string[]): void {
+    this.#marquee = transition.state;
+    this.#syncGestureFlags();
+    if (transition.suppressClick) {
+      this.#suppressClick = true;
+    }
+    if (transition.effect.kind === 'commit') {
+      this.#marqueePreview = null;
+      const nextIds = marqueeSelectedIds(
+        transition.effect.hitRect,
+        this.elements,
+        baseSelection,
+        transition.effect.shift,
+      );
+      this.#applySelectionIds(nextIds);
+      this.#update();
+    } else if (transition.effect.kind === 'cancel') {
+      this.#marqueePreview = null;
+      this.#applySelectionIds(transition.effect.baseSelection);
+      this.#update();
+    }
   }
 
   #applyDrawEnd(transition: DrawTransition): void {
@@ -1535,6 +1662,7 @@ export class ProjectViewport {
     this.#heldNudgeKeys = [];
     this.#drag = IDLE_DRAG;
     this.#draw = IDLE_DRAW;
+    this.#marquee = IDLE_MARQUEE;
     this.#resize = IDLE_RESIZE;
     this.#rotate = IDLE_ROTATE;
     this.#pan = IDLE_PAN;
@@ -1546,12 +1674,14 @@ export class ProjectViewport {
     this.dragActive = false;
     this.dragging = false;
     this.drawing = false;
+    this.marqueeing = false;
     this.resizing = false;
     this.rotating = false;
     this.panning = false;
     this.spacePanReady = false;
     this.#gesturePreview = null;
     this.#draftPreview = null;
+    this.#marqueePreview = null;
     this.#rotationPreview = null;
     this.#suppressClick = false;
   }
@@ -1705,6 +1835,7 @@ export class ProjectViewport {
     this.#presentedRotation = null;
     this.#presentedView = null;
     this.#presentedDraft = null;
+    this.#presentedMarquee = null;
     this.tool = 'select';
     this.#clearMove();
     this.#fields.reset(null, 0);
@@ -1837,6 +1968,7 @@ export class ProjectViewport {
     this.#wantedSelection = this.#pruneSelectionIds(this.#wantedSelection);
     this.#presentedView = this.#presentedView ?? IDENTITY_VIEW;
     this.#presentedDraft = null;
+    this.#presentedMarquee = null;
     this.#presentedFill = null;
     this.#syncActiveTarget(this.#activeEditElement());
 
@@ -1938,6 +2070,7 @@ export class ProjectViewport {
 
     this.confirmed = saved;
     this.#presentedDraft = null;
+    this.#presentedMarquee = null;
     this.#presentedFill = null;
     const records = newIds
       .map((id) => {
@@ -1988,6 +2121,7 @@ export class ProjectViewport {
     }
     this.confirmed = outcome.data;
     this.#presentedDraft = null;
+    this.#presentedMarquee = null;
     this.#presentedFill = null;
     projectHistory.push(this.projectId, {
       deleted: records,
@@ -2017,6 +2151,7 @@ export class ProjectViewport {
     }
     this.confirmed = outcome.data;
     this.#presentedDraft = null;
+    this.#presentedMarquee = null;
     this.#presentedFill = null;
     const after = outcome.data.elements.map((element) => element.id);
     if (outcome.data.revision !== revision) {
@@ -2443,9 +2578,11 @@ export class ProjectViewport {
       const needView = writable && this.#presentedView !== null && !sameView(view, this.#presentedView);
       const draft = writable ? this.#draftPreview : null;
       const needDraft = writable && !sameNullableRect(draft, this.#presentedDraft);
+      const marquee = writable ? this.#marqueePreview : null;
+      const needMarquee = writable && !sameNullableRect(marquee, this.#presentedMarquee);
       const selection = this.#wantedSelection;
       const needSelection = this.canSelect && !sameSelection(selection, this.selectedIds);
-      const previewsSettled = !needFill && !needGeometry && !needRotation && !needView && !needDraft;
+      const previewsSettled = !needFill && !needGeometry && !needRotation && !needView && !needDraft && !needMarquee;
       const place = placement && needPlacement && (!placement.visible || previewsSettled);
       let update: () => ReturnType<typeof commands.placeViewport>;
       if (place) {
@@ -2464,6 +2601,8 @@ export class ProjectViewport {
             ...target,
             draft: draft === null ? null : { ...draft, fill: DEFAULT_RECT_FILL },
           });
+      } else if (needMarquee) {
+        update = () => commands.setViewportMarquee({ ...target, marquee });
       } else if (needFill) {
         update = () =>
           commands.setViewportColor({ ...target, elementId: pendingFill.elementId, fill: pendingFill.fill });
@@ -2500,12 +2639,15 @@ export class ProjectViewport {
           this.#presentedGeometry = saved;
           this.#presentedRotation = savedRotation;
           this.#presentedDraft = null;
+          this.#presentedMarquee = null;
           this.#presentedFill = null;
         }
       } else if (needView) {
         this.#presentedView = view;
       } else if (needDraft) {
         this.#presentedDraft = draft;
+      } else if (needMarquee) {
+        this.#presentedMarquee = marquee;
       } else if (needFill) {
         const original = this.elementById(pendingFill.elementId);
         const restored = original !== null && original.fill === pendingFill.fill;

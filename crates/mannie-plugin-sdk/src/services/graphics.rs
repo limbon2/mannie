@@ -376,6 +376,59 @@ impl GraphicsLine {
     }
 }
 
+/// A translucent filled and two-device-pixel-stroked rectangle in document coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct GraphicsMarquee {
+    /// Left edge in document units.
+    pub x: f64,
+    /// Top edge in document units.
+    pub y: f64,
+    /// Positive width in document units.
+    pub width: f64,
+    /// Positive height in document units.
+    pub height: f64,
+    /// Interior tint color.
+    pub fill: GraphicsColor,
+    /// Interior tint alpha (`0..=255`).
+    pub fill_alpha: u8,
+    /// Border stroke color.
+    pub stroke: GraphicsColor,
+}
+
+impl GraphicsMarquee {
+    /// A marquee rectangle with the supplied document bounds, translucent fill and stroke.
+    pub const fn new(
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        fill: GraphicsColor,
+        fill_alpha: u8,
+        stroke: GraphicsColor,
+    ) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+            fill,
+            fill_alpha,
+            stroke,
+        }
+    }
+
+    fn valid(self) -> bool {
+        let bounds = -DOCUMENT_LIMIT..=DOCUMENT_LIMIT;
+        let positive_size = self.width > 0.0 && self.height > 0.0;
+        let edges_fit = [self.x, self.y, self.x + self.width, self.y + self.height]
+            .into_iter()
+            .all(|edge| bounds.contains(&edge));
+        positive_size && edges_fit
+    }
+}
+
 /// A filled primitive, painted in list order over the background.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -394,6 +447,8 @@ pub enum GraphicsOverlay {
     Handle(GraphicsHandle),
     /// Paints a two-device-pixel segment between two anchored points.
     Line(GraphicsLine),
+    /// Paints a translucent filled rectangle with a two-device-pixel border stroke.
+    Marquee(GraphicsMarquee),
 }
 
 /// The complete drawing state for one frame.
@@ -445,6 +500,7 @@ impl GraphicsScene {
             GraphicsOverlay::RectangleOutline(rect) => rect.valid(),
             GraphicsOverlay::Handle(handle) => handle.valid(),
             GraphicsOverlay::Line(line) => line.valid(),
+            GraphicsOverlay::Marquee(marquee) => marquee.valid(),
         });
 
         if !(shapes_valid && overlays_valid) {
@@ -833,6 +889,37 @@ mod tests {
             )
             .valid()
         );
+
+        let blue = GraphicsColor::new(59, 130, 246);
+        let marquee = GraphicsMarquee::new(10.0, 20.0, 120.0, 80.0, blue, 48, blue);
+        assert!(marquee.valid());
+        assert!(
+            GraphicsScene::new(
+                white,
+                GraphicsTransform::IDENTITY,
+                vec![],
+                vec![GraphicsOverlay::Marquee(marquee)],
+            )
+            .valid()
+        );
+        for invalid in [
+            GraphicsMarquee::new(10.0, 20.0, 0.0, 80.0, blue, 48, blue),
+            GraphicsMarquee::new(10.0, 20.0, 120.0, -5.0, blue, 48, blue),
+            GraphicsMarquee::new(-DOCUMENT_LIMIT - 1.0, 0.0, 10.0, 10.0, blue, 48, blue),
+            GraphicsMarquee::new(DOCUMENT_LIMIT - 5.0, 0.0, 10.0, 10.0, blue, 48, blue),
+            GraphicsMarquee::new(f64::NAN, 0.0, 10.0, 10.0, blue, 48, blue),
+            GraphicsMarquee::new(0.0, 0.0, f64::INFINITY, 10.0, blue, 48, blue),
+        ] {
+            assert!(
+                !GraphicsScene::new(
+                    white,
+                    GraphicsTransform::IDENTITY,
+                    vec![],
+                    vec![GraphicsOverlay::Marquee(invalid)],
+                )
+                .valid()
+            );
+        }
     }
 
     #[test]

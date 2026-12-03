@@ -826,3 +826,69 @@ async fn multi_selection_draws_aggregate_box_and_batch_create_restores_exact_pos
         vec![first_id.as_str(), second_id.as_str(), third_id.as_str()]
     );
 }
+
+#[tokio::test]
+async fn set_viewport_marquee_draws_clears_and_validates_without_changing_document() {
+    let graphics = RecordingGraphics::default();
+    let hosted = HostedPlugin::new(mannie_plugin(), graphics.options()).await;
+    hosted.turn_on().await;
+
+    let (_viewport, scope, _) = open_viewport(&hosted, &graphics).await;
+    let target = json!({"projectId": scope.project, "lease": "lease-1"});
+    let initial = hosted
+        .invoke("read_viewport_document", target.clone())
+        .await
+        .unwrap();
+    graphics.calls();
+
+    // Invalid marquee dimensions are refused at validation before reaching the graphics host.
+    let invalid = hosted
+        .invoke(
+            "set_viewport_marquee",
+            json!({
+                "projectId": scope.project, "lease": "lease-1",
+                "marquee": { "x": 10.0, "y": 20.0, "width": 0.0, "height": 50.0 }
+            }),
+        )
+        .await;
+    invalid.unwrap_err();
+    assert_eq!(graphics.calls(), Vec::new());
+
+    hosted
+        .invoke(
+            "set_viewport_marquee",
+            json!({
+                "projectId": scope.project, "lease": "lease-1",
+                "marquee": { "x": 12.0, "y": 18.0, "width": 220.0, "height": 140.0 }
+            }),
+        )
+        .await
+        .unwrap();
+    let with_marquee = drawn_scene(&graphics);
+    let Some(mannie_plugin_sdk::services::graphics::GraphicsOverlay::Marquee(rect)) =
+        with_marquee.overlays.last()
+    else {
+        panic!("expected marquee overlay, got {:?}", with_marquee.overlays);
+    };
+    assert_eq!(
+        [rect.x, rect.y, rect.width, rect.height],
+        [12.0, 18.0, 220.0, 140.0]
+    );
+
+    // Clearing the marquee removes the overlay and leaves the document unchanged.
+    hosted
+        .invoke(
+            "set_viewport_marquee",
+            json!({ "projectId": scope.project, "lease": "lease-1", "marquee": null }),
+        )
+        .await
+        .unwrap();
+    let cleared = drawn_scene(&graphics);
+    assert_eq!(cleared.overlays, Vec::new());
+
+    let after = hosted
+        .invoke("read_viewport_document", target)
+        .await
+        .unwrap();
+    assert_eq!(after["revision"], initial["revision"]);
+}

@@ -37,6 +37,7 @@ const core = vi.hoisted(() => ({
   setViewportColor: vi.fn(),
   setViewportDraftRectangle: vi.fn(),
   setViewportGeometry: vi.fn(),
+  setViewportMarquee: vi.fn(),
   setViewportRotation: vi.fn(),
   setViewportSelection: vi.fn(),
   setViewportView: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock('../../../ui/generated/bindings.js', () => ({
     setViewportColor: core.setViewportColor,
     setViewportDraftRectangle: core.setViewportDraftRectangle,
     setViewportGeometry: core.setViewportGeometry,
+    setViewportMarquee: core.setViewportMarquee,
     setViewportRotation: core.setViewportRotation,
     setViewportSelection: core.setViewportSelection,
     setViewportView: core.setViewportView,
@@ -135,6 +137,7 @@ beforeEach(() => {
   core.setViewportColor.mockResolvedValue(ok);
   core.setViewportDraftRectangle.mockResolvedValue(ok);
   core.setViewportGeometry.mockResolvedValue(ok);
+  core.setViewportMarquee.mockResolvedValue(ok);
   core.setViewportRotation.mockResolvedValue(ok);
   core.setViewportSelection.mockResolvedValue(ok);
   core.setViewportView.mockResolvedValue(ok);
@@ -375,8 +378,12 @@ describe('moving the rectangle by pointer drag and arrow keys', () => {
   it('ignores 2 CSS pixel drags, selects on drag start, coalesces previews and commits once on release', async () => {
     const session = await readyFullViewport();
 
-    // Pressing on the background does not begin a drag.
-    expect(session.beginDrag({ bounds: fullCanvas, client: { x: 15, y: 25 }, pointerId: 1 })).toBe(false);
+    // Pressing and releasing on empty background without dragging starts neither a move nor a marquee.
+    expect(session.beginDrag({ bounds: fullCanvas, client: { x: 15, y: 25 }, pointerId: 1 })).toBe(true);
+    session.endDrag(1, { x: 15, y: 25 });
+    expect(session.dragging).toBe(false);
+    expect(session.marqueeing).toBe(false);
+    expect(core.setViewportMarquee).not.toHaveBeenCalled();
 
     // Pressing inside the unselected rectangle selects it; moving 2 CSS pixels moves nothing.
     expect(session.beginDrag({ bounds: fullCanvas, client: { x: 100, y: 100 }, pointerId: 1 })).toBe(true);
@@ -2041,5 +2048,80 @@ describe('adding multiple rectangles', () => {
     session.select({ kind: 'clear' });
     await vi.waitFor(() => expect(session.selectedIds).toEqual([]));
     expect(session.confirmed?.revision).toBe(revBeforeClear);
+  });
+
+  it('draws a marquee from empty canvas, updates selection live, supports Shift additive and Escape restore', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
+    const widePlacement = { bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true };
+    session.place(widePlacement);
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenLastCalledWith(expect.objectContaining({ placement: widePlacement })),
+    );
+
+    // Add a second rectangle at (88, 88) and move it far right to (360, 88) so both are clearly separated.
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    session.changeGeometry('x', '360');
+    session.commitGeometry('x');
+    await vi.waitFor(() => expect(session.confirmed?.elements[1]?.x).toBe(360));
+    const revBeforeMarquee = session.confirmed?.revision ?? 0;
+
+    // 1. Clicking empty canvas without crossing 3px does not open marquee and lets click clear selection.
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 10, y: 10 }, pointerId: 1 })).toBe(true);
+    session.moveDrag(1, { x: 11, y: 10 });
+    expect(session.marqueeing).toBe(false);
+    session.endDrag(1, { x: 11, y: 10 });
+    expect(session.consumeSuppressedClick()).toBe(false);
+    expect(core.setViewportMarquee).not.toHaveBeenCalled();
+
+    // 2. Dragging a marquee from (10, 10) to (400, 120) selects both rectangles live and clears overlay on release.
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 10, y: 10 }, pointerId: 2 })).toBe(true);
+    session.moveDrag(2, { x: 400, y: 120 });
+    expect(session.marqueeing).toBe(true);
+    await vi.waitFor(() =>
+      expect(core.setViewportMarquee).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          marquee: { height: 110, width: 390, x: 10, y: 10 },
+        }),
+      ),
+    );
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle', 'created-1']));
+    session.endDrag(2, { x: 400, y: 120 });
+    expect(session.marqueeing).toBe(false);
+    expect(session.consumeSuppressedClick()).toBe(true);
+    await vi.waitFor(() =>
+      expect(core.setViewportMarquee).toHaveBeenLastCalledWith(expect.objectContaining({ marquee: null })),
+    );
+    expect(session.selectedIds).toEqual(['rectangle', 'created-1']);
+
+    // 3. Starting with only 'rectangle' selected, dragging marquee over 'created-1' with Shift adds it,
+    // and Escape cancels the marquee and restores ['rectangle'].
+    session.selectById('rectangle');
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle']));
+
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 340, y: 40 }, pointerId: 3, shift: true })).toBe(true);
+    session.moveDrag(3, { x: 420, y: 140 }, { alt: false, shift: true });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle', 'created-1']));
+
+    // Toggling Shift off mid-drag drops 'rectangle' live; Escape restores ['rectangle'] and clears marquee.
+    session.updateResizeModifiers({ alt: false, shift: false });
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['created-1']));
+    expect(session.cancelDrag()).toBe(true);
+    await vi.waitFor(() => expect(session.selectedIds).toEqual(['rectangle']));
+    await vi.waitFor(() =>
+      expect(core.setViewportMarquee).toHaveBeenLastCalledWith(expect.objectContaining({ marquee: null })),
+    );
+
+    // 4. Dragging directly on an element still moves it rather than opening a marquee.
+    core.setViewportMarquee.mockClear();
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 100, y: 100 }, pointerId: 4 })).toBe(true);
+    session.moveDrag(4, { x: 120, y: 100 });
+    expect(session.dragging).toBe(true);
+    expect(session.marqueeing).toBe(false);
+    expect(core.setViewportMarquee).not.toHaveBeenCalled();
+    session.cancelDrag(4);
+
+    expect(session.confirmed?.revision).toBe(revBeforeMarquee);
   });
 });

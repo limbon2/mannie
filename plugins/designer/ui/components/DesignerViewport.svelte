@@ -155,7 +155,8 @@
       }
       return;
     }
-    const adjusting = viewport.activeHandle !== null || viewport.cursor === 'grabbing' || viewport.drawing;
+    const adjusting =
+      viewport.activeHandle !== null || viewport.cursor === 'grabbing' || viewport.drawing || viewport.marqueeing;
     const isGestureModifier = event.key === 'Shift' || event.key === 'Alt';
     if (adjusting && isGestureModifier) {
       if (event.key === 'Alt') {
@@ -233,7 +234,8 @@
       }
       return;
     }
-    const adjusting = viewport.activeHandle !== null || viewport.cursor === 'grabbing' || viewport.drawing;
+    const adjusting =
+      viewport.activeHandle !== null || viewport.cursor === 'grabbing' || viewport.drawing || viewport.marqueeing;
     const isGestureModifier = event.key === 'Shift' || event.key === 'Alt';
     if (adjusting && isGestureModifier) {
       if (event.key === 'Alt') {
@@ -637,6 +639,7 @@
         data-designer-dragging={viewport.dragging ? '' : undefined}
         data-designer-drawing={viewport.drawing ? '' : undefined}
         data-designer-handle={viewport.activeHandle ?? undefined}
+        data-designer-marqueeing={viewport.marqueeing ? '' : undefined}
         data-designer-panning={viewport.panning ? '' : undefined}
         data-designer-resizing={viewport.resizing ? '' : undefined}
         data-designer-rotating={viewport.rotating ? '' : undefined}

@@ -27,3 +27,4 @@ Each change to the plugin adds one line under Unreleased, below its kind of chan
 - Adds Bring forward, Send backward, Bring to front and Send to back layer-order controls and Ctrl+]/[ / Ctrl+Shift+]/[ shortcuts that update rendering, hit testing and the Layers list with single-step undo.
 - Replaces the hue slider and its catalog text with a per-element sRGB hex Fill control (color picker, validated hex input and swatches) persisted via Migration 4.
 - Adds Shift-click multiple selection across the canvas and Layers list with native per-member and aggregate bounding-box outlines, count announcements and atomic multi-element delete, duplicate and layer order.
+- Adds empty-canvas marquee drag selection with a native translucent overlay, rotated partial-overlap intersection, Shift additive selection and Escape restore.

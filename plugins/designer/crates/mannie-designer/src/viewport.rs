@@ -461,6 +461,47 @@ impl Validate for SetViewportDraftRectangle {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MarqueeRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl MarqueeRect {
+    fn valid(self) -> bool {
+        let bounds = -DOCUMENT_LIMIT..=DOCUMENT_LIMIT;
+        let positive_size = self.width > 0.0 && self.height > 0.0;
+        let edges_fit = [self.x, self.y, self.x + self.width, self.y + self.height]
+            .into_iter()
+            .all(|edge| bounds.contains(&edge));
+        positive_size && edges_fit
+    }
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetViewportMarquee {
+    project_id: String,
+    lease: String,
+    marquee: Option<MarqueeRect>,
+}
+
+impl Validate for SetViewportMarquee {
+    fn validate(&self) -> Result<(), InputRefusal> {
+        validate_target(&self.project_id, &self.lease)?;
+        if let Some(marquee) = self.marquee
+            && !marquee.valid()
+        {
+            return Err(InputRefusal::new("marquee"));
+        }
+
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SetViewportView {
@@ -698,6 +739,17 @@ impl CommandSpec for SetViewportDraftRectangleCommand {
     type Error = ViewportError;
 }
 
+struct SetViewportMarqueeCommand;
+
+impl CommandSpec for SetViewportMarqueeCommand {
+    const NAME: &'static str = "set_viewport_marquee";
+    const DOCS: &'static str =
+        "Previews or clears a live selection marquee overlay on the viewport.";
+    type Input = SetViewportMarquee;
+    type Output = ();
+    type Error = ViewportError;
+}
+
 struct ReorderViewportElementsCommand;
 
 impl CommandSpec for ReorderViewportElementsCommand {
@@ -725,6 +777,7 @@ pub(crate) fn interface(base: Interface) -> Interface {
         .command::<CreateViewportElementsCommand>()
         .command::<DeleteViewportElementsCommand>()
         .command::<SetViewportDraftRectangleCommand>()
+        .command::<SetViewportMarqueeCommand>()
         .command::<ReorderViewportElementsCommand>()
 }
 
@@ -738,6 +791,7 @@ fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handler
     let creating_many = Arc::clone(viewports);
     let deleting = Arc::clone(viewports);
     let drafting = Arc::clone(viewports);
+    let marqueeing = Arc::clone(viewports);
     let reordering = Arc::clone(viewports);
 
     base.command::<CommitViewportColorCommand, _, _>(move |input| {
@@ -807,6 +861,10 @@ fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handler
     .command::<SetViewportDraftRectangleCommand, _, _>(move |input| {
         let viewports = Arc::clone(&drafting);
         async move { viewports.set_draft_rectangle(input).await }
+    })
+    .command::<SetViewportMarqueeCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&marqueeing);
+        async move { viewports.set_marquee(input).await }
     })
     .command::<ReorderViewportElementsCommand, _, _>(move |input| {
         let viewports = Arc::clone(&reordering);

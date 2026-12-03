@@ -2372,6 +2372,113 @@ describe('Designer native viewport', () => {
     await browser.keys(Key.Escape);
     await checkSelectionAnnouncement('Nothing selected.');
     expect(Number(storedElements(MULTI_PROJECT)[0]?.revision)).toBe(revBeforeClear);
+
+    // Row 23 (Marquee): drag from empty canvas across both elements to select both without writing.
+    async function multiCanvasPoint(localX: number, localY: number): Promise<{ x: number; y: number }> {
+      return browser.execute(
+        (selector, offsetX, offsetY) => {
+          const rect = document.querySelector(selector)?.getBoundingClientRect();
+          if (!rect) {
+            throw new Error('canvas missing');
+          }
+          return { x: Math.round(rect.x + offsetX), y: Math.round(rect.y + offsetY) };
+        },
+        PLACEHOLDER,
+        localX,
+        localY,
+      );
+    }
+
+    const marqueeStart = await multiCanvasPoint(10, 10);
+    const marqueeEnd = await multiCanvasPoint(baseX + 40, baseY + 40);
+    try {
+      await browser.performActions([
+        {
+          actions: [
+            { duration: 0, type: 'pointerMove', x: marqueeStart.x, y: marqueeStart.y },
+            { button: 0, type: 'pointerDown' },
+            { duration: 0, type: 'pointerMove', x: marqueeEnd.x, y: marqueeEnd.y },
+          ],
+          id: 'designer-marquee',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+      await expect($(CANVAS)).toHaveAttribute('data-designer-marqueeing', '');
+      await checkSelectionAnnouncement(
+        `2 rectangles selected. Bounds X ${String(baseX)}, Y ${String(baseY)}, width 264, height 184.`,
+      );
+      await browser.performActions([
+        {
+          actions: [{ button: 0, type: 'pointerUp' }],
+          id: 'designer-marquee',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(async () => (await $(CANVAS).getAttribute('data-designer-marqueeing')) === null);
+    await checkSelectionAnnouncement(
+      `2 rectangles selected. Bounds X ${String(baseX)}, Y ${String(baseY)}, width 264, height 184.`,
+    );
+
+    // Escape during a marquee restores the starting single selection without writing.
+    await clickCanvas(baseX + 8, baseY + 8);
+    await checkSelectionAnnouncement(
+      `Rectangle selected. X ${String(baseX)}, Y ${String(baseY)}, width 240, height 160.`,
+    );
+    const escapeEnd = await multiCanvasPoint(baseX + 260, baseY + 180);
+    try {
+      await browser.performActions([
+        {
+          actions: [
+            { duration: 0, type: 'pointerMove', x: marqueeStart.x, y: marqueeStart.y },
+            { button: 0, type: 'pointerDown' },
+            { duration: 0, type: 'pointerMove', x: escapeEnd.x, y: escapeEnd.y },
+          ],
+          id: 'designer-marquee-esc',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+      await expect($(CANVAS)).toHaveAttribute('data-designer-marqueeing', '');
+      await browser.keys(Key.Escape);
+      await browser.waitUntil(async () => (await $(CANVAS).getAttribute('data-designer-marqueeing')) === null);
+    } finally {
+      await browser.releaseActions();
+    }
+    await checkSelectionAnnouncement(
+      `Rectangle selected. X ${String(baseX)}, Y ${String(baseY)}, width 240, height 160.`,
+    );
+
+    // Shift-marquee adds the touched top rectangle to the existing base selection.
+    const topRightStart = await multiCanvasPoint(baseX + 280, baseY + 200);
+    const topRightEnd = await multiCanvasPoint(baseX + 250, baseY + 170);
+    try {
+      await browser.performActions([
+        { actions: [{ type: 'keyDown', value: Key.Shift }], id: 'designer-marquee-shift-key', type: 'key' },
+        {
+          actions: [
+            { duration: 0, type: 'pause' },
+            { duration: 0, type: 'pointerMove', x: topRightStart.x, y: topRightStart.y },
+            { button: 0, type: 'pointerDown' },
+            { duration: 0, type: 'pointerMove', x: topRightEnd.x, y: topRightEnd.y },
+            { button: 0, type: 'pointerUp' },
+          ],
+          id: 'designer-marquee-shift-ptr',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await checkSelectionAnnouncement(
+      `2 rectangles selected. Bounds X ${String(baseX)}, Y ${String(baseY)}, width 264, height 184.`,
+    );
+    expect(Number(storedElements(MULTI_PROJECT)[0]?.revision)).toBe(revBeforeClear);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

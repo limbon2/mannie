@@ -9,7 +9,7 @@ use glutin::display::{Display, DisplayApiPreference, GlDisplay as _};
 use glutin::prelude::{GlSurface as _, NotCurrentGlContext as _, PossiblyCurrentGlContext as _};
 use glutin::surface::{Surface as GlSurface, SurfaceAttributesBuilder, WindowSurface};
 use mannie_plugin_sdk::services::graphics::{
-    GraphicsColor, GraphicsError, GraphicsOverlay, GraphicsScene, GraphicsShape,
+    GraphicsColor, GraphicsError, GraphicsOverlay, GraphicsRectangle, GraphicsScene, GraphicsShape,
     OUTLINE_DEVICE_PIXELS,
 };
 use raw_window_handle::{Win32WindowHandle, WindowsDisplayHandle};
@@ -80,8 +80,8 @@ impl Renderer {
         Ok(Self {
             target,
             skia,
-            surface,
             context,
+            surface,
             samples,
             stencil,
             #[cfg(feature = "validation")]
@@ -205,6 +205,29 @@ fn paint_scene(canvas: &Canvas, area: &DrawingArea, scene: &GraphicsScene) {
                     draw_rotated_rect(canvas, rect, handle.rotation, &mut stroke_paint);
                 }
             }
+            GraphicsOverlay::Marquee(marquee) => {
+                let rect = area.rectangle(
+                    GraphicsRectangle::new(
+                        marquee.x,
+                        marquee.y,
+                        marquee.width,
+                        marquee.height,
+                        marquee.stroke,
+                    ),
+                    scene.view,
+                );
+                fill_paint.set_anti_alias(false).set_color(Color::from_argb(
+                    marquee.fill_alpha,
+                    marquee.fill.red,
+                    marquee.fill.green,
+                    marquee.fill.blue,
+                ));
+                canvas.draw_rect(rect, &fill_paint);
+                stroke_paint
+                    .set_anti_alias(false)
+                    .set_color(color(marquee.stroke));
+                canvas.draw_rect(rect, &stroke_paint);
+            }
         }
     }
 }
@@ -255,8 +278,8 @@ impl Drop for Renderer {
 #[cfg(test)]
 mod tests {
     use mannie_plugin_sdk::services::graphics::{
-        GraphicsHandle, GraphicsLine, GraphicsPlacement, GraphicsRect, GraphicsRectangle,
-        GraphicsTransform,
+        GraphicsHandle, GraphicsLine, GraphicsMarquee, GraphicsPlacement, GraphicsRect,
+        GraphicsRectangle, GraphicsTransform,
     };
     use windows::Win32::Foundation::RECT;
 
@@ -449,5 +472,47 @@ mod tests {
         // Stem line at x = 150, y = 120 and circular rotation handle center at x = 164, y = 120.
         assert_eq!(pixels.get_color((150, 120)), color(white));
         assert_eq!(pixels.get_color((164, 120)), color(white));
+    }
+
+    #[test]
+    fn marquee_overlay_blends_interior_and_strokes_border_over_shapes() {
+        let background = GraphicsColor::new(20, 20, 20);
+        let marquee_color = GraphicsColor::new(59, 130, 246);
+        let bounds = GraphicsRect::new(0.0, 0.0, 256.0, 256.0);
+        let client = RECT {
+            left: 0,
+            top: 0,
+            right: 256,
+            bottom: 256,
+        };
+        let placement = GraphicsPlacement::new(bounds, bounds, 1.0, true);
+        let area = DrawingArea::from_placement(&placement, client).unwrap();
+        let mut target = skia_safe::surfaces::raster_n32_premul((area.width, area.height)).unwrap();
+        let scene = GraphicsScene::new(
+            background,
+            GraphicsTransform::IDENTITY,
+            vec![],
+            vec![GraphicsOverlay::Marquee(GraphicsMarquee::new(
+                40.0,
+                50.0,
+                100.0,
+                80.0,
+                marquee_color,
+                64,
+                marquee_color,
+            ))],
+        );
+
+        paint_scene(target.canvas(), &area, &scene);
+
+        let pixels = target.peek_pixels().unwrap();
+        // Outside marquee stays exact background.
+        assert_eq!(pixels.get_color((10, 10)), color(background));
+        // Border pixel is solid marquee stroke color.
+        assert_eq!(pixels.get_color((40, 80)), color(marquee_color));
+        // Interior pixel is tinted above background but strictly below solid stroke.
+        let interior = pixels.get_color((90, 90));
+        assert!(interior.b() > background.blue);
+        assert!(interior.b() < marquee_color.blue);
     }
 }

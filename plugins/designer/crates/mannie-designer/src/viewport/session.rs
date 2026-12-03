@@ -8,17 +8,17 @@ use futures_util::{StreamExt as _, stream};
 use mannie_plugin_sdk::ipc::PluginStream;
 use mannie_plugin_sdk::services::graphics::{
     DOCUMENT_LIMIT, GraphicsApi, GraphicsColor, GraphicsEvent, GraphicsHandle, GraphicsLine,
-    GraphicsOverlay, GraphicsPlacement, GraphicsRectangle, GraphicsScene, GraphicsShape,
-    GraphicsTransform, GraphicsView, MAX_OVERLAYS, MAX_SHAPES,
+    GraphicsMarquee, GraphicsOverlay, GraphicsPlacement, GraphicsRectangle, GraphicsScene,
+    GraphicsShape, GraphicsTransform, GraphicsView, MAX_OVERLAYS, MAX_SHAPES,
 };
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use super::{
     CreateViewportElement, CreateViewportElements, DeleteViewportElements, DraftRectangle,
-    PlaceViewport, ReorderViewportElements, SetViewportColor, SetViewportDraftRectangle,
-    SetViewportSelection, SetViewportView, ViewportError, ViewportGeometry, ViewportRotation,
-    ViewportTarget,
+    MarqueeRect, PlaceViewport, ReorderViewportElements, SetViewportColor,
+    SetViewportDraftRectangle, SetViewportMarquee, SetViewportSelection, SetViewportView,
+    ViewportError, ViewportGeometry, ViewportRotation, ViewportTarget,
 };
 use crate::document::{
     CreatedElement, CreatedElements, DocumentEdit, DocumentElement, DocumentFailure,
@@ -33,6 +33,9 @@ const HANDLE_STROKE: GraphicsColor = GraphicsColor::new(24, 24, 27);
 const HANDLE_SIZE_CSS_PIXELS: f64 = 8.0;
 const ROTATION_HANDLE_SIZE_CSS_PIXELS: f64 = 10.0;
 const ROTATION_HANDLE_OFFSET_CSS_PIXELS: f64 = 24.0;
+const MARQUEE_FILL: GraphicsColor = GraphicsColor::new(59, 130, 246);
+const MARQUEE_FILL_ALPHA: u8 = 48;
+const MARQUEE_STROKE: GraphicsColor = GraphicsColor::new(59, 130, 246);
 
 fn rotate_point(x: f64, y: f64, center_x: f64, center_y: f64, degrees: f64) -> (f64, f64) {
     if degrees == 0.0 {
@@ -179,9 +182,14 @@ fn aggregate_bounds(targets: &[(RectangleGeometry, f64)]) -> Option<RectangleGeo
 fn push_multi_selection_overlays(
     overlays: &mut Vec<GraphicsOverlay>,
     targets: &[(RectangleGeometry, f64)],
+    reserved_after: usize,
 ) {
-    // Reserve one overlay slot for the enclosing aggregate bounding box.
-    let member_limit = MAX_OVERLAYS.saturating_sub(overlays.len().saturating_add(1));
+    // Reserve one overlay slot for the enclosing aggregate bounding box plus any trailing overlays.
+    let reserved = overlays
+        .len()
+        .saturating_add(1)
+        .saturating_add(reserved_after);
+    let member_limit = MAX_OVERLAYS.saturating_sub(reserved);
     for (geometry, rotation) in targets.iter().take(member_limit) {
         let outline = GraphicsRectangle::new(
             geometry.x,
@@ -195,7 +203,7 @@ fn push_multi_selection_overlays(
     }
 
     if let Some(bounds) = aggregate_bounds(targets)
-        && overlays.len() < MAX_OVERLAYS
+        && overlays.len().saturating_add(reserved_after) < MAX_OVERLAYS
     {
         let aggregate =
             GraphicsRectangle::new(bounds.x, bounds.y, bounds.width, bounds.height, OUTLINE);
@@ -214,6 +222,7 @@ struct Canvas {
     writable: bool,
     preview: Option<ElementPreview>,
     draft_rectangle: Option<DraftRectangle>,
+    marquee: Option<MarqueeRect>,
     selected: Vec<String>,
     view: GraphicsTransform,
     placement: Option<GraphicsPlacement>,
@@ -226,6 +235,7 @@ impl Default for Canvas {
             writable: false,
             preview: None,
             draft_rectangle: None,
+            marquee: None,
             selected: Vec::new(),
             view: GraphicsTransform::IDENTITY,
             placement: None,
@@ -239,6 +249,7 @@ impl Canvas {
             self.document.as_ref(),
             preview,
             self.draft_rectangle.as_ref(),
+            self.marquee,
             &self.selected,
             self.view,
         )
@@ -253,6 +264,7 @@ impl Canvas {
             self.document.as_ref(),
             preview,
             self.draft_rectangle.as_ref(),
+            self.marquee,
             selected,
             self.view,
         )
@@ -262,6 +274,7 @@ impl Canvas {
         document: Option<&DocumentSnapshot>,
         preview: Option<&ElementPreview>,
         draft_rectangle: Option<&DraftRectangle>,
+        marquee: Option<MarqueeRect>,
         selected: &[String],
         view: GraphicsTransform,
     ) -> GraphicsScene {
@@ -323,14 +336,35 @@ impl Canvas {
                 .push(GraphicsOverlay::RectangleOutline(draft_outline));
         }
 
+        let reserved_after = usize::from(marquee.is_some());
         match selected_targets.as_slice() {
             [(geometry, rotation)] => {
                 push_single_selection_overlays(&mut scene.overlays, *geometry, *rotation);
             }
             [_, _, ..] => {
-                push_multi_selection_overlays(&mut scene.overlays, &selected_targets);
+                push_multi_selection_overlays(
+                    &mut scene.overlays,
+                    &selected_targets,
+                    reserved_after,
+                );
             }
             [] => {}
+        }
+
+        if let Some(marquee) = marquee
+            && scene.overlays.len() < MAX_OVERLAYS
+        {
+            scene
+                .overlays
+                .push(GraphicsOverlay::Marquee(GraphicsMarquee::new(
+                    marquee.x,
+                    marquee.y,
+                    marquee.width,
+                    marquee.height,
+                    MARQUEE_FILL,
+                    MARQUEE_FILL_ALPHA,
+                    MARQUEE_STROKE,
+                )));
         }
 
         scene
@@ -573,6 +607,7 @@ impl Viewports {
         self.check(&surface)?;
         canvas.preview = None;
         canvas.draft_rectangle = None;
+        canvas.marquee = None;
         canvas.writable = result.is_ok();
 
         let valid_document = canvas.document.clone();
@@ -611,7 +646,8 @@ impl Viewports {
         if !placement.visible {
             let cleared_preview = canvas.preview.take().is_some();
             let cleared_draft = canvas.draft_rectangle.take().is_some();
-            if cleared_preview || cleared_draft {
+            let cleared_marquee = canvas.marquee.take().is_some();
+            if cleared_preview || cleared_draft || cleared_marquee {
                 // Replace the hidden surface's draft before its next presentation.
                 surface
                     .draw(self.graphics.as_ref(), canvas.scene(None))
@@ -756,6 +792,7 @@ impl Viewports {
             canvas.document.as_ref(),
             canvas.preview.as_ref(),
             canvas.draft_rectangle.as_ref(),
+            canvas.marquee,
             &canvas.selected,
             transform,
         );
@@ -796,12 +833,51 @@ impl Viewports {
             canvas.document.as_ref(),
             canvas.preview.as_ref(),
             input.draft.as_ref(),
+            canvas.marquee,
             &canvas.selected,
             canvas.view,
         );
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
         canvas.draft_rectangle = input.draft;
+        Ok(())
+    }
+
+    pub(super) async fn set_marquee(&self, input: SetViewportMarquee) -> Result<(), ViewportError> {
+        let surface = self.target(&input.project_id, &input.lease)?;
+        let mut canvas = surface.canvas.lock().await;
+        self.check(&surface)?;
+
+        if !canvas.writable {
+            return Err(ViewportError::StaleRevision);
+        }
+
+        let same_marquee = match (canvas.marquee, input.marquee) {
+            (None, None) => true,
+            (Some(left), Some(right)) => {
+                let same_pos =
+                    left.x.to_bits() == right.x.to_bits() && left.y.to_bits() == right.y.to_bits();
+                let same_size = left.width.to_bits() == right.width.to_bits()
+                    && left.height.to_bits() == right.height.to_bits();
+                same_pos && same_size
+            }
+            _ => false,
+        };
+        if same_marquee {
+            return Ok(());
+        }
+
+        let scene = Canvas::scene_for(
+            canvas.document.as_ref(),
+            canvas.preview.as_ref(),
+            canvas.draft_rectangle.as_ref(),
+            input.marquee,
+            &canvas.selected,
+            canvas.view,
+        );
+        surface.draw(self.graphics.as_ref(), scene).await?;
+        self.check(&surface)?;
+        canvas.marquee = input.marquee;
         Ok(())
     }
 
@@ -837,6 +913,7 @@ impl Viewports {
 
         canvas.preview = None;
         canvas.draft_rectangle = None;
+        canvas.marquee = None;
         let current = document
             .element(element_id)
             .ok_or(ViewportError::StaleRevision)?;
@@ -925,12 +1002,20 @@ impl Viewports {
             revision: document.revision,
             elements: candidate_elements,
         };
-        let scene = Canvas::scene_for(Some(&candidate), None, None, &canvas.selected, canvas.view);
+        let scene = Canvas::scene_for(
+            Some(&candidate),
+            None,
+            None,
+            None,
+            &canvas.selected,
+            canvas.view,
+        );
 
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
         canvas.preview = None;
         canvas.draft_rectangle = None;
+        canvas.marquee = None;
 
         let result = self
             .projects
@@ -1035,12 +1120,20 @@ impl Viewports {
             revision: document.revision,
             elements: candidate_elements,
         };
-        let scene = Canvas::scene_for(Some(&candidate), None, None, &canvas.selected, canvas.view);
+        let scene = Canvas::scene_for(
+            Some(&candidate),
+            None,
+            None,
+            None,
+            &canvas.selected,
+            canvas.view,
+        );
 
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
         canvas.preview = None;
         canvas.draft_rectangle = None;
+        canvas.marquee = None;
 
         let result = self
             .projects
@@ -1112,12 +1205,20 @@ impl Viewports {
             .filter(|id| !targets.contains(id.as_str()))
             .cloned()
             .collect();
-        let scene = Canvas::scene_for(Some(&candidate), None, None, &next_selected, canvas.view);
+        let scene = Canvas::scene_for(
+            Some(&candidate),
+            None,
+            None,
+            None,
+            &next_selected,
+            canvas.view,
+        );
 
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
         canvas.preview = None;
         canvas.draft_rectangle = None;
+        canvas.marquee = None;
 
         let result = self
             .projects
@@ -1173,6 +1274,7 @@ impl Viewports {
         if !valid_permutation {
             canvas.preview = None;
             canvas.draft_rectangle = None;
+            canvas.marquee = None;
             canvas.writable = false;
             surface
                 .draw(self.graphics.as_ref(), canvas.scene(None))
@@ -1188,6 +1290,7 @@ impl Viewports {
         if unchanged {
             canvas.preview = None;
             canvas.draft_rectangle = None;
+            canvas.marquee = None;
             return Ok(document);
         }
 
@@ -1195,12 +1298,20 @@ impl Viewports {
             revision: document.revision,
             elements: reordered,
         };
-        let scene = Canvas::scene_for(Some(&candidate), None, None, &canvas.selected, canvas.view);
+        let scene = Canvas::scene_for(
+            Some(&candidate),
+            None,
+            None,
+            None,
+            &canvas.selected,
+            canvas.view,
+        );
 
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
         canvas.preview = None;
         canvas.draft_rectangle = None;
+        canvas.marquee = None;
 
         let result = self
             .projects
@@ -1244,7 +1355,8 @@ mod tests {
     };
 
     use super::{
-        Canvas, HANDLE_FILL, HANDLE_SIZE_CSS_PIXELS, HANDLE_STROKE, OUTLINE,
+        Canvas, HANDLE_FILL, HANDLE_SIZE_CSS_PIXELS, HANDLE_STROKE, MARQUEE_FILL,
+        MARQUEE_FILL_ALPHA, MARQUEE_STROKE, MarqueeRect, OUTLINE,
         ROTATION_HANDLE_OFFSET_CSS_PIXELS, ROTATION_HANDLE_SIZE_CSS_PIXELS, ViewportError,
         validated_scene,
     };
@@ -1470,5 +1582,50 @@ mod tests {
         assert!((aggregate.width - 210.0).abs() < 1e-6);
         assert!((aggregate.height - 150.0).abs() < 1e-6);
         assert_eq!(aggregate.rotation.to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn marquee_overlay_paints_above_selection_overlays() {
+        let first = DocumentElement {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 60.0,
+            ..DocumentElement::seed()
+        };
+        let second = DocumentElement {
+            x: 140.0,
+            y: 90.0,
+            width: 80.0,
+            height: 50.0,
+            ..DocumentElement::seed()
+        };
+        let selected = vec![first.id.clone(), second.id.clone()];
+        let canvas = Canvas {
+            document: Some(DocumentSnapshot {
+                revision: 2,
+                elements: vec![first, second],
+            }),
+            marquee: Some(MarqueeRect {
+                x: 0.0,
+                y: 0.0,
+                width: 240.0,
+                height: 160.0,
+            }),
+            ..Canvas::default()
+        };
+
+        let scene = validated_scene(canvas.scene_with_selection(None, &selected)).unwrap();
+        let Some(GraphicsOverlay::Marquee(marquee)) = scene.overlays.last() else {
+            panic!("expected marquee overlay last, got {:?}", scene.overlays);
+        };
+        assert_eq!(
+            [marquee.x, marquee.y, marquee.width, marquee.height],
+            [0.0, 0.0, 240.0, 160.0]
+        );
+        assert_eq!(marquee.fill, MARQUEE_FILL);
+        assert_eq!(marquee.fill_alpha, MARQUEE_FILL_ALPHA);
+        assert_eq!(marquee.stroke, MARQUEE_STROKE);
+        assert_eq!(scene.overlays.len(), 4);
     }
 }
