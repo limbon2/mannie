@@ -160,12 +160,17 @@ interface CreateEdit {
   spec: NewElementSpec;
 }
 
+interface DeleteEdit {
+  elementId: string;
+  field: 'delete';
+}
+
 interface HistoryEdit {
   direction: HistoryDirection;
   field: 'history';
 }
 
-type Edit = AxisEdit | CreateEdit | HistoryEdit | HueEdit | PositionEdit | RectangleEdit | RotationEdit;
+type Edit = AxisEdit | CreateEdit | DeleteEdit | HistoryEdit | HueEdit | PositionEdit | RectangleEdit | RotationEdit;
 
 interface FailedEdit {
   edit: Edit;
@@ -389,6 +394,24 @@ export class ProjectViewport {
   get canRedo(): boolean {
     const hasEntry = projectHistory.canRedo(this.projectId);
     return this.canEdit && !this.dragActive && !this.#nudgePending && hasEntry;
+  }
+
+  get canDelete(): boolean {
+    const hasTarget = this.#activeEditElement() !== null;
+    return this.canSelect && !this.dragActive && hasTarget;
+  }
+
+  deleteSelected(): void {
+    const target = this.#activeEditElement();
+    if (!this.canSelect || !target || this.dragActive) {
+      return;
+    }
+    this.flushNudge();
+    this.cancelDrag();
+    this.#cancelHue();
+    this.#fields.cancelDrafts();
+    this.#commits.push({ elementId: target.id, field: 'delete' });
+    this.#update();
   }
 
   setTool(tool: CanvasTool): void {
@@ -1692,6 +1715,46 @@ export class ProjectViewport {
     this.#syncHueTarget(created ?? null);
   }
 
+  async #commitDelete(target: ViewportTarget, document: DocumentSnapshot, edit: DeleteEdit): Promise<void> {
+    const { revision } = document;
+    const index = document.elements.findIndex((element) => element.id === edit.elementId);
+    if (index < 0) {
+      return;
+    }
+    const existing = document.elements[index];
+    const snapshot = snapshotElementOf(existing);
+    const outcome = await call(() =>
+      commands.deleteViewportElements({
+        ...target,
+        elementIds: [edit.elementId],
+        revision,
+      }),
+    );
+    if (this.#lease !== target.lease) {
+      return;
+    }
+    if (!outcome.ok) {
+      this.#documentFailed(outcome.failure, { edit, revision });
+      return;
+    }
+    this.confirmed = outcome.data;
+    this.#presentedDraft = null;
+    if (snapshot !== null) {
+      projectHistory.push(this.projectId, {
+        deleted: { element: snapshot, index },
+        kind: 'delete',
+      });
+    }
+    if (this.selectedId === edit.elementId) {
+      this.selectedId = null;
+    }
+    if (this.#wantedSelection === edit.elementId) {
+      this.#wantedSelection = null;
+    }
+    this.#syncActiveTarget(this.#activeEditElement());
+    this.#syncHueTarget(this.#hueTarget());
+  }
+
   async #commitHistory(target: ViewportTarget, document: DocumentSnapshot, edit: HistoryEdit): Promise<void> {
     const { revision } = document;
     const entry =
@@ -1700,16 +1763,21 @@ export class ProjectViewport {
       return;
     }
 
-    if (entry.kind === 'create') {
-      if (edit.direction === 'undo') {
-        const exists = document.elements.some((element) => element.id === entry.created.element.id);
+    const isCreateOrDelete = entry.kind === 'create' || entry.kind === 'delete';
+    if (isCreateOrDelete) {
+      const targetRecord = entry.kind === 'create' ? entry.created : entry.deleted;
+      const undoCreate = entry.kind === 'create' && edit.direction === 'undo';
+      const redoDelete = entry.kind === 'delete' && edit.direction === 'redo';
+      const shouldErase = undoCreate || redoDelete;
+      if (shouldErase) {
+        const exists = document.elements.some((element) => element.id === targetRecord.element.id);
         if (!exists) {
           return;
         }
         const outcome = await call(() =>
           commands.deleteViewportElements({
             ...target,
-            elementIds: [entry.created.element.id],
+            elementIds: [targetRecord.element.id],
             revision,
           }),
         );
@@ -1720,12 +1788,16 @@ export class ProjectViewport {
           this.#documentFailed(outcome.failure, { edit, revision });
           return;
         }
-        projectHistory.commitUndo(this.projectId);
+        if (edit.direction === 'undo') {
+          projectHistory.commitUndo(this.projectId);
+        } else {
+          projectHistory.commitRedo(this.projectId);
+        }
         this.confirmed = outcome.data;
-        if (this.selectedId === entry.created.element.id) {
+        if (this.selectedId === targetRecord.element.id) {
           this.selectedId = null;
         }
-        if (this.#wantedSelection === entry.created.element.id) {
+        if (this.#wantedSelection === targetRecord.element.id) {
           this.#wantedSelection = null;
         }
         this.#syncActiveTarget(this.#activeEditElement());
@@ -1733,7 +1805,7 @@ export class ProjectViewport {
         return;
       }
 
-      const { element, index } = entry.created;
+      const { element, index } = targetRecord;
       const outcome = await call(() =>
         commands.createViewportElement({
           ...target,
@@ -1755,7 +1827,11 @@ export class ProjectViewport {
         this.#documentFailed(outcome.failure, { edit, revision });
         return;
       }
-      projectHistory.commitRedo(this.projectId);
+      if (edit.direction === 'undo') {
+        projectHistory.commitUndo(this.projectId);
+      } else {
+        projectHistory.commitRedo(this.projectId);
+      }
       this.confirmed = outcome.data.document;
       const restored = this.elementById(outcome.data.elementId);
       this.#wantedSelection = outcome.data.elementId;
@@ -1817,6 +1893,10 @@ export class ProjectViewport {
   async #commit(target: ViewportTarget, document: DocumentSnapshot, edit: Edit): Promise<void> {
     if (edit.field === 'create') {
       await this.#commitCreate(target, document, edit);
+      return;
+    }
+    if (edit.field === 'delete') {
+      await this.#commitDelete(target, document, edit);
       return;
     }
     if (edit.field === 'history') {

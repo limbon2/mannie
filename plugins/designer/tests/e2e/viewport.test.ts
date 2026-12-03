@@ -2153,6 +2153,46 @@ describe('Designer native viewport', () => {
       () => document.querySelectorAll('[data-designer-layer-selected]').length,
     );
     expect(selectedLayerCount).toBe(0);
+
+    // Row 18: Delete removes the middle layer via Delete key, undo restores its exact stacking position,
+    // and deleting the last element leaves an empty document that reopens empty after reload.
+    const deleteButton = $('[data-designer-delete]');
+    await expect(deleteButton).toBeDisabled();
+    await $(`[data-designer-layer="${secondId}"]`).click();
+    await expect(deleteButton).toBeEnabled();
+    await browser.keys(Key.Delete);
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 2);
+    expect(storedElements(MULTI_PROJECT).map((row) => row.id)).toEqual([firstId, thirdDrawnId]);
+
+    // Undo restores secondId to index 1 (between firstId and thirdDrawnId).
+    await undoButton.click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 3);
+    expect(storedElements(MULTI_PROJECT).map((row) => row.id)).toEqual([firstId, secondId, thirdDrawnId]);
+
+    // Delete all three elements (via Backspace and toolbar Delete button) -> empty document stays empty across reload!
+    await $(`[data-designer-layer="${thirdDrawnId}"]`).click();
+    await browser.keys(Key.Backspace);
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 2);
+    await $(`[data-designer-layer="${secondId}"]`).click();
+    await deleteButton.click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 1);
+    await $(`[data-designer-layer="${firstId}"]`).click();
+    await deleteButton.click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 0);
+    await $('[data-designer-layers-empty]').waitForDisplayed();
+
+    // Focus moved cleanly to Add rectangle (not lost to body), and reloading keeps the project empty!
+    const activeDataAttr = await browser.execute(
+      () => document.activeElement?.matches('[data-designer-add-rectangle], [data-designer-canvas]') ?? false,
+    );
+    expect(activeDataAttr).toBe(true);
+
+    await browser.refresh();
+    await waitForApp();
+    await $(ENTRY).click();
+    await clickWithText('[data-designer-projects] button', MULTI_PROJECT);
+    await $('[data-designer-layers-empty]').waitForDisplayed();
+    expect(storedElements(MULTI_PROJECT)).toHaveLength(0);
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

@@ -7,6 +7,7 @@ import {
   DEFAULT_RECT_HEIGHT,
   DEFAULT_RECT_HUE,
   DEFAULT_RECT_WIDTH,
+  deleteShortcutOf,
   nextAddedElement,
 } from '../../ui/utils/canvas-elements.js';
 import { DOCUMENT_LIMIT } from '../../ui/utils/canvas-geometry.js';
@@ -103,5 +104,11 @@ describe('adding new rectangles', () => {
     expect(addRectangleShortcutOf({ ...base, key: 'r' })).toBe(false);
     expect(addRectangleShortcutOf({ ...base, ctrlKey: true, key: 'R', shiftKey: true })).toBe(false);
     expect(addRectangleShortcutOf({ ...base, altKey: true, key: 'R', shiftKey: true })).toBe(false);
+
+    expect(deleteShortcutOf({ ...base, key: 'Delete' })).toBe(true);
+    expect(deleteShortcutOf({ ...base, key: 'Backspace' })).toBe(true);
+    expect(deleteShortcutOf({ ...base, ctrlKey: true, key: 'Delete' })).toBe(false);
+    expect(deleteShortcutOf({ ...base, key: 'Delete', shiftKey: true })).toBe(false);
+    expect(deleteShortcutOf({ ...base, isComposing: true, key: 'Backspace' })).toBe(false);
   });
 });

@@ -6,6 +6,7 @@
 
   import { m } from '../generated/messages.js';
   import { activeCanvas } from '../state/active-canvas.svelte.js';
+  import { deleteShortcutOf } from '../utils/canvas-elements.js';
   import { adjacentLayerId, layerRows } from '../utils/canvas-layers.js';
 
   let listRef = $state<HTMLElement | null>(null);
@@ -44,6 +45,18 @@
     if (event.key === 'Escape') {
       event.preventDefault();
       viewport.selectById(null);
+      return;
+    }
+    if (deleteShortcutOf(event) && viewport.canDelete) {
+      event.preventDefault();
+      event.stopPropagation();
+      const deletingLast = rows.length <= 1;
+      viewport.deleteSelected();
+      if (deletingLast) {
+        document.querySelector<HTMLButtonElement>('[data-designer-add-rectangle]')?.focus();
+      } else {
+        document.querySelector<HTMLButtonElement>('[data-designer-canvas]')?.focus();
+      }
     }
   }
 </script>

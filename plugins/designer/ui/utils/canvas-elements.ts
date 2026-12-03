@@ -126,3 +126,10 @@ export function addRectangleShortcutOf(input: ShortcutKeyInput): boolean {
   const isShiftR = input.shiftKey && input.key.toLowerCase() === 'r';
   return !input.isComposing && noOtherModifiers && isShiftR;
 }
+
+/** Matches Delete or Backspace outside text inputs to remove the selected element. */
+export function deleteShortcutOf(input: ShortcutKeyInput): boolean {
+  const noModifiers = !input.ctrlKey && !input.metaKey && !input.altKey && !input.shiftKey;
+  const isDeleteKey = input.key === 'Delete' || input.key === 'Backspace';
+  return !input.isComposing && noModifiers && isDeleteKey;
+}

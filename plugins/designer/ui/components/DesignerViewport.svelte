@@ -9,6 +9,7 @@
   import Redo2Icon from '@mannie/plugin-sdk/icons/redo-2';
   import SquareIcon from '@mannie/plugin-sdk/icons/square';
   import SquarePlusIcon from '@mannie/plugin-sdk/icons/square-plus';
+  import TrashIcon from '@mannie/plugin-sdk/icons/trash';
   import Undo2Icon from '@mannie/plugin-sdk/icons/undo-2';
   import ZoomInIcon from '@mannie/plugin-sdk/icons/zoom-in';
   import ZoomOutIcon from '@mannie/plugin-sdk/icons/zoom-out';
@@ -19,7 +20,7 @@
   import { activeCanvas } from '../state/active-canvas.svelte.js';
   import { ProjectViewport } from '../state/viewport.svelte.js';
   import { toolShortcutOf } from '../utils/canvas-draw.js';
-  import { addRectangleShortcutOf } from '../utils/canvas-elements.js';
+  import { addRectangleShortcutOf, deleteShortcutOf } from '../utils/canvas-elements.js';
   import { formatGeometryValue } from '../utils/canvas-geometry.js';
   import { historyShortcutOf } from '../utils/canvas-history.js';
   import { nudgeDirectionOf } from '../utils/canvas-move.js';
@@ -44,6 +45,8 @@
   const labelId = $props.id();
 
   let canvasRef = $state<HTMLButtonElement | null>(null);
+  let addButtonRef = $state<HTMLButtonElement | null>(null);
+  let deleteButtonRef = $state<HTMLButtonElement | null>(null);
 
   let capturedPointerId: number | null = null;
   let spaceUsedForPan = false;
@@ -51,6 +54,9 @@
   const formattedHue = $derived(m.designer_hue_degrees({ value: formatCount(viewport.hue) }));
   const sceneReady = $derived(viewport.confirmed !== null && viewport.failure === null);
   const selectionText = $derived.by(() => {
+    if (!viewport.hasElements) {
+      return m.designer_canvas_empty();
+    }
     const element = viewport.selectedElement;
     if (!element || !hasGeometry(element)) {
       return m.designer_selection_empty();
@@ -113,6 +119,21 @@
 
   function hasOpenDialog(): boolean {
     return document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
+  }
+
+  function deleteSelectionAndKeepFocus(): void {
+    const deletingLast = viewport.elements.length <= 1;
+    const active = document.activeElement;
+    const focusedOnDelete = active === deleteButtonRef;
+    const isElement = active instanceof Element;
+    const focusedOnLayer = isElement && active.closest('[data-designer-layer]') !== null;
+    const shouldMoveFocus = focusedOnDelete || focusedOnLayer;
+    viewport.deleteSelected();
+    if (deletingLast && shouldMoveFocus) {
+      addButtonRef?.focus();
+    } else if (shouldMoveFocus) {
+      canvasRef?.focus();
+    }
   }
 
   function handleWindowKeyDown(event: KeyboardEvent): void {
@@ -185,6 +206,11 @@
     if (hasToolShortcut && outsideTextInput) {
       event.preventDefault();
       viewport.setTool(nextTool);
+      return;
+    }
+    if (deleteShortcutOf(event) && outsideTextInput && viewport.canDelete) {
+      event.preventDefault();
+      deleteSelectionAndKeepFocus();
     }
   }
 
@@ -467,10 +493,24 @@
         size="sm"
         title={m.designer_add_rectangle()}
         variant="outline"
+        bind:ref={addButtonRef}
         onclick={() => viewport.addRectangle()}
       >
         <SquarePlusIcon class="size-4" />
         <span>{m.designer_add_rectangle()}</span>
+      </Button>
+
+      <Button
+        aria-label={m.designer_delete()}
+        data-designer-delete=""
+        disabled={!viewport.canDelete}
+        size="sm"
+        title={m.designer_delete()}
+        variant="outline"
+        bind:ref={deleteButtonRef}
+        onclick={deleteSelectionAndKeepFocus}
+      >
+        <TrashIcon class="size-4" />
       </Button>
 
       <Button

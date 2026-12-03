@@ -1694,4 +1694,62 @@ describe('adding multiple rectangles', () => {
     session.select({ bounds: wideRect, client: { x: 10, y: 10 }, kind: 'point' });
     await vi.waitFor(() => expect(session.selectedId).toBeNull());
   });
+
+  it('deletes the selected element with undo back to original stacking position and leaves empty documents usable', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
+    const widePlacement = { bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true };
+    session.place(widePlacement);
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenLastCalledWith(expect.objectContaining({ placement: widePlacement })),
+    );
+
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    session.addRectangle();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(3));
+
+    // Delete the middle element ('created-1' at index 1).
+    session.selectById('created-1');
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-1'));
+    expect(session.canDelete).toBe(true);
+    session.deleteSelected();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    expect(session.confirmed?.elements.map((el) => el.id)).toEqual(['rectangle', 'created-2']);
+    expect(session.selectedId).toBeNull();
+    expect(session.canDelete).toBe(false);
+
+    // Undo restores 'created-1' at exact original stacking position 1 and selects it.
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(3));
+    expect(session.confirmed?.elements.map((el) => el.id)).toEqual(['rectangle', 'created-1', 'created-2']);
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-1'));
+    expect(core.createViewportElement).toHaveBeenLastCalledWith(
+      expect.objectContaining({ elementId: 'created-1', stackingPosition: 1 }),
+    );
+
+    // Redo removes it again.
+    session.redo();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+
+    // Deleting all remaining elements leaves a usable empty document.
+    session.selectById('created-2');
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-2'));
+    session.deleteSelected();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(1));
+
+    session.selectById('rectangle');
+    await vi.waitFor(() => expect(session.selectedId).toBe('rectangle'));
+    session.deleteSelected();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(0));
+    expect(session.hasElements).toBe(false);
+    expect(session.canSelect).toBe(true);
+    expect(session.canDelete).toBe(false);
+
+    // Fit restores identity view on empty canvas without writing to store.
+    session.zoomIn();
+    session.fitDrawing();
+    expect(session.view.zoom).toBe(1);
+    expect(session.view.origin).toEqual({ x: 0, y: 0 });
+  });
 });

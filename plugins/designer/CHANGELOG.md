@@ -22,3 +22,4 @@ Each change to the plugin adds one line under Unreleased, below its kind of chan
 - Adds Select (V) and Rectangle (R) tools to preview and draw a rectangle directly on the canvas, committing at the top of the stacking order and returning to Select.
 - Adds a scrollable Layers list in the Designer sidebar showing elements in paint order with two-way selection sync, keyboard navigation and loading, empty and error states.
 - Resolves clicks and drags on overlapping elements to the topmost painted hit in agreement with the renderer and the Layers list while preserving handle priority and empty-click clearing.
+- Adds Delete, Backspace and a toolbar Delete action that erases selected elements with single-step undo to their original stacking position and keeps saved empty documents empty.
