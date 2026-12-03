@@ -2016,6 +2016,85 @@ describe('Designer native viewport', () => {
         { timeoutMsg: 'added second rectangle did not render at its offset position after reload' },
       );
     });
+
+    // Row 15: Draw a rectangle with the Rectangle tool (R).
+    const selectTool = $('[data-designer-tool="select"]');
+    const rectTool = $('[data-designer-tool="rectangle"]');
+    await expect(selectTool).toHaveAttribute('aria-pressed', 'true');
+    await rectTool.click();
+    await expect(rectTool).toHaveAttribute('aria-pressed', 'true');
+
+    const drawOrigin = await browser.execute((selector) => {
+      const rect = document.querySelector(selector)?.getBoundingClientRect();
+      if (!rect) {
+        throw new Error('canvas missing');
+      }
+      return { x: Math.round(rect.x + 360), y: Math.round(rect.y + 40) };
+    }, PLACEHOLDER);
+
+    // Click without dragging creates no element.
+    try {
+      await browser.performActions([
+        {
+          actions: [
+            { duration: 0, type: 'pointerMove', x: drawOrigin.x, y: drawOrigin.y },
+            { button: 0, type: 'pointerDown' },
+            { button: 0, type: 'pointerUp' },
+          ],
+          id: 'designer-draw-click',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    expect(storedElements(MULTI_PROJECT)).toHaveLength(2);
+
+    // Dragging then pressing Escape creates no element.
+    try {
+      await browser.performActions([
+        {
+          actions: [
+            { duration: 0, type: 'pointerMove', x: drawOrigin.x, y: drawOrigin.y },
+            { button: 0, type: 'pointerDown' },
+            { duration: 0, type: 'pointerMove', x: drawOrigin.x + 100, y: drawOrigin.y + 80 },
+          ],
+          id: 'designer-draw-cancel',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+      await browser.keys(Key.Escape);
+    } finally {
+      await browser.releaseActions();
+    }
+    expect(storedElements(MULTI_PROJECT)).toHaveLength(2);
+
+    // Dragging and releasing creates one rectangle at the dragged bounds, selects it and returns to Select.
+    try {
+      await browser.performActions([
+        {
+          actions: [
+            { duration: 0, type: 'pointerMove', x: drawOrigin.x, y: drawOrigin.y },
+            { button: 0, type: 'pointerDown' },
+            { duration: 0, type: 'pointerMove', x: drawOrigin.x + 120, y: drawOrigin.y + 90 },
+            { button: 0, type: 'pointerUp' },
+          ],
+          id: 'designer-draw-commit',
+          parameters: { pointerType: 'mouse' },
+          type: 'pointer',
+        },
+      ]);
+    } finally {
+      await browser.releaseActions();
+    }
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 3);
+    const drawnRows = storedElements(MULTI_PROJECT);
+    expect(drawnRows[2]).toMatchObject({ height: 90, stackingPosition: 2, width: 120, x: 360, y: 40 });
+    await expect(selectTool).toHaveAttribute('aria-pressed', 'true');
+    await expect(xField).toHaveValue('360');
+    await expect(yField).toHaveValue('40');
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

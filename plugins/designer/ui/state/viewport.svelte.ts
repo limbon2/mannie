@@ -19,7 +19,14 @@ import {
   type ViewportError,
 } from '../generated/bindings.js';
 import { m } from '../generated/messages.js';
-import { type NewElementSpec, nextAddedElement } from '../utils/canvas-elements.js';
+import {
+  type CanvasTool,
+  type DrawState,
+  type DrawTransition,
+  IDLE_DRAW,
+  reduceDrawRectangle,
+} from '../utils/canvas-draw.js';
+import { DEFAULT_RECT_HUE, type NewElementSpec, nextAddedElement } from '../utils/canvas-elements.js';
 import {
   formatGeometryValue,
   type GeometryEdit,
@@ -222,6 +229,18 @@ function callFailure(failure: PluginCallFailure<ViewportError>): ViewportFailure
   return graphicsFailure(failure.error.code);
 }
 
+export type CanvasCursor = 'crosshair' | ResizeCursor;
+
+function sameNullableRect(left: LayerRect | null, right: LayerRect | null): boolean {
+  if (left === null) {
+    return right === null;
+  }
+  if (right === null) {
+    return false;
+  }
+  return sameGeometry(left, right);
+}
+
 /** The lifetime of a project's native surface is the lifetime of its status subscription. */
 export class ProjectViewport {
   hue = $state(0);
@@ -230,9 +249,11 @@ export class ProjectViewport {
   documentError = $state<string | null>(null);
   confirmed = $state.raw<DocumentSnapshot | null>(null);
   selectedId = $state<string | null>(null);
+  tool = $state<CanvasTool>('select');
   sliderGeneration = $state(0);
   dragActive = $state(false);
   dragging = $state(false);
+  drawing = $state(false);
   resizing = $state(false);
   rotating = $state(false);
   panning = $state(false);
@@ -253,11 +274,14 @@ export class ProjectViewport {
   #presentedGeometry: LayerRect | null = null;
   #presentedRotation: number | null = null;
   #presentedView: View | null = null;
+  #presentedDraft: LayerRect | null = null;
   #gesturePreview = $state.raw<LayerRect | null>(null);
+  #draftPreview = $state.raw<LayerRect | null>(null);
   #rotationPreview = $state<number | null>(null);
   #hoverHandle = $state<ResizeHandle | null>(null);
   #hoverRotate = $state(false);
   #drag: DragState = IDLE_DRAG;
+  #draw: DrawState = IDLE_DRAW;
   #resize: ResizeState = IDLE_RESIZE;
   #rotate: RotateState = IDLE_ROTATE;
   #pan: PanState = IDLE_PAN;
@@ -365,6 +389,19 @@ export class ProjectViewport {
   get canRedo(): boolean {
     const hasEntry = projectHistory.canRedo(this.projectId);
     return this.canEdit && !this.dragActive && !this.#nudgePending && hasEntry;
+  }
+
+  setTool(tool: CanvasTool): void {
+    if (this.tool === tool) {
+      return;
+    }
+    this.flushNudge();
+    this.cancelDrag();
+    this.tool = tool;
+    if (tool === 'rectangle') {
+      this.#hoverHandle = null;
+      this.#hoverRotate = false;
+    }
   }
 
   addRectangle(): void {
@@ -532,13 +569,17 @@ export class ProjectViewport {
     };
   }
 
-  get cursor(): ResizeCursor {
+  get cursor(): CanvasCursor {
     const rotatingHandle = this.#rotate.kind !== 'idle';
     if (this.panning || rotatingHandle) {
       return 'grabbing';
     }
     if (this.canSelect && this.spacePanReady) {
       return 'grab';
+    }
+    const isRectTool = this.tool === 'rectangle';
+    if (this.canSelect && isRectTool) {
+      return 'crosshair';
     }
     const rotation = this.#currentRotation();
     if (this.activeHandle !== null) {
@@ -711,6 +752,22 @@ export class ProjectViewport {
     }
     this.flushNudge();
     const view = this.view;
+    if (this.tool === 'rectangle') {
+      this.#cancelHue();
+      this.#fields.cancelDrafts();
+      const transition = reduceDrawRectangle(IDLE_DRAW, {
+        bounds: input.bounds,
+        client: input.client,
+        kind: 'down',
+        pointerId: input.pointerId,
+        shift: input.shift,
+        view,
+      });
+
+      this.#draw = transition.state;
+      this.#syncGestureFlags();
+      return this.#draw.kind !== 'idle';
+    }
     const selected = this.selectedElement;
     const isSelectedStable = selected !== null && this.#wantedSelection === selected.id;
     if (isSelectedStable) {
@@ -806,6 +863,22 @@ export class ProjectViewport {
       }
       return;
     }
+    if (this.#draw.kind !== 'idle') {
+      const transition = reduceDrawRectangle(this.#draw, {
+        client,
+        kind: 'move',
+        pointerId,
+        shift: modifiers?.shift,
+      });
+
+      this.#draw = transition.state;
+      this.#syncGestureFlags();
+      if (transition.effect.kind === 'preview') {
+        this.#draftPreview = transition.effect.rect;
+        this.#update();
+      }
+      return;
+    }
     if (this.#rotate.kind !== 'idle') {
       const wasPending = this.#rotate.kind === 'pending';
       const transition = reduceRotate(this.#rotate, {
@@ -865,6 +938,19 @@ export class ProjectViewport {
   }
 
   updateResizeModifiers(modifiers: ResizeModifiers): void {
+    if (this.#draw.kind !== 'idle') {
+      const transition = reduceDrawRectangle(this.#draw, {
+        kind: 'modifiers',
+        shift: modifiers.shift,
+      });
+
+      this.#draw = transition.state;
+      if (transition.effect.kind === 'preview') {
+        this.#draftPreview = transition.effect.rect;
+        this.#update();
+      }
+      return;
+    }
     if (this.#rotate.kind !== 'idle') {
       const transition = reduceRotate(this.#rotate, {
         kind: 'modifiers',
@@ -898,6 +984,16 @@ export class ProjectViewport {
     if (this.#pan.kind !== 'idle') {
       const transition = reducePan(this.#pan, { client, kind: 'up', pointerId });
       this.#applyPanEnd(transition);
+      return;
+    }
+    if (this.#draw.kind !== 'idle') {
+      const transition = reduceDrawRectangle(this.#draw, {
+        client,
+        kind: 'up',
+        pointerId,
+        shift: modifiers?.shift,
+      });
+      this.#applyDrawEnd(transition);
       return;
     }
     if (this.#rotate.kind !== 'idle') {
@@ -938,6 +1034,15 @@ export class ProjectViewport {
       this.#applyPanEnd(transition);
       return true;
     }
+    if (this.#draw.kind !== 'idle') {
+      const wrongPointer = pointerId !== undefined && this.#draw.pointerId !== pointerId;
+      if (wrongPointer) {
+        return false;
+      }
+      const transition = reduceDrawRectangle(this.#draw, { kind: 'cancel', pointerId });
+      this.#applyDrawEnd(transition);
+      return true;
+    }
     if (this.#rotate.kind !== 'idle') {
       const wrongPointer = pointerId !== undefined && this.#rotate.pointerId !== pointerId;
       if (wrongPointer) {
@@ -970,16 +1075,44 @@ export class ProjectViewport {
 
   #syncGestureFlags(): void {
     const dragging = this.#drag.kind !== 'idle';
+    const drawing = this.#draw.kind !== 'idle';
     const resizing = this.#resize.kind !== 'idle';
     const rotating = this.#rotate.kind !== 'idle';
     const panning = this.#pan.kind !== 'idle';
 
     this.activeHandle = this.#resize.kind === 'idle' ? null : this.#resize.handle;
-    this.dragActive = dragging || resizing || rotating || panning;
+    this.dragActive = dragging || drawing || resizing || rotating || panning;
     this.dragging = this.#drag.kind === 'dragging';
+    this.drawing = this.#draw.kind === 'drawing';
     this.resizing = this.#resize.kind === 'resizing';
     this.rotating = this.#rotate.kind === 'rotating';
     this.panning = panning;
+  }
+
+  #applyDrawEnd(transition: DrawTransition): void {
+    this.#draw = transition.state;
+    this.#syncGestureFlags();
+    if (transition.suppressClick) {
+      this.#suppressClick = true;
+    }
+    if (transition.effect.kind === 'commit') {
+      const { rect } = transition.effect;
+
+      this.#draftPreview = null;
+      this.tool = 'select';
+      this.#commits.push({
+        field: 'create',
+        spec: {
+          ...rect,
+          hue: DEFAULT_RECT_HUE,
+          rotation: 0,
+        },
+      });
+      this.#update();
+    } else if (transition.effect.kind === 'clear') {
+      this.#draftPreview = null;
+      this.#update();
+    }
   }
 
   #applyPanEnd(transition: PanTransition): void {
@@ -1163,6 +1296,7 @@ export class ProjectViewport {
     this.#clearNudgeTimer();
     this.#heldNudgeKeys = [];
     this.#drag = IDLE_DRAG;
+    this.#draw = IDLE_DRAW;
     this.#resize = IDLE_RESIZE;
     this.#rotate = IDLE_ROTATE;
     this.#pan = IDLE_PAN;
@@ -1173,11 +1307,13 @@ export class ProjectViewport {
     this.#hoverRotate = false;
     this.dragActive = false;
     this.dragging = false;
+    this.drawing = false;
     this.resizing = false;
     this.rotating = false;
     this.panning = false;
     this.spacePanReady = false;
     this.#gesturePreview = null;
+    this.#draftPreview = null;
     this.#rotationPreview = null;
     this.#suppressClick = false;
   }
@@ -1322,6 +1458,8 @@ export class ProjectViewport {
     this.#presentedGeometry = null;
     this.#presentedRotation = null;
     this.#presentedView = null;
+    this.#presentedDraft = null;
+    this.tool = 'select';
     this.#clearMove();
     this.#fields.reset(null, 0);
     this.#wantedSelection = null;
@@ -1466,6 +1604,7 @@ export class ProjectViewport {
       this.#wantedSelection = null;
     }
     this.#presentedView = this.#presentedView ?? IDENTITY_VIEW;
+    this.#presentedDraft = null;
     this.#syncHueTarget(this.#hueTarget());
     this.#syncActiveTarget(this.#activeEditElement());
 
@@ -1514,6 +1653,7 @@ export class ProjectViewport {
     const saved = outcome.data.document;
     const newId = outcome.data.elementId;
     this.confirmed = saved;
+    this.#presentedDraft = null;
     const index = saved.elements.findIndex((element) => element.id === newId);
     const created = index >= 0 ? saved.elements[index] : null;
     const snapshot = created ? snapshotElementOf(created) : null;
@@ -1834,9 +1974,11 @@ export class ProjectViewport {
         rotation !== this.#presentedRotation;
       const view = this.view;
       const needView = writable && this.#presentedView !== null && !sameView(view, this.#presentedView);
+      const draft = writable ? this.#draftPreview : null;
+      const needDraft = writable && !sameNullableRect(draft, this.#presentedDraft);
       const selection = this.#wantedSelection;
       const needSelection = this.canSelect && selection !== this.selectedId;
-      const previewsSettled = !needHue && !needGeometry && !needRotation && !needView;
+      const previewsSettled = !needHue && !needGeometry && !needRotation && !needView && !needDraft;
       const place = placement && needPlacement && (!placement.visible || previewsSettled);
       let update: () => ReturnType<typeof commands.placeViewport>;
       if (place) {
@@ -1848,6 +1990,12 @@ export class ProjectViewport {
             originX: view.origin.x,
             originY: view.origin.y,
             zoom: view.zoom,
+          });
+      } else if (needDraft) {
+        update = () =>
+          commands.setViewportDraftRectangle({
+            ...target,
+            draft: draft === null ? null : { ...draft, hue: DEFAULT_RECT_HUE },
           });
       } else if (needHue) {
         update = () => commands.setViewportColor({ ...target, elementId: hueTarget.id, hue });
@@ -1883,9 +2031,12 @@ export class ProjectViewport {
         if (!placement.visible) {
           this.#presentedGeometry = saved;
           this.#presentedRotation = savedRotation;
+          this.#presentedDraft = null;
         }
       } else if (needView) {
         this.#presentedView = view;
+      } else if (needDraft) {
+        this.#presentedDraft = draft;
       } else if (needHue) {
         this.#sentHue = hue;
         this.#presentedGeometry = saved;

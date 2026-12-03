@@ -52,7 +52,8 @@ fn the_interface_lists_the_commands_and_channels() {
             "commit_viewport_rotation",
             "set_viewport_view",
             "create_viewport_element",
-            "delete_viewport_elements"
+            "delete_viewport_elements",
+            "set_viewport_draft_rectangle"
         ]
     );
     assert_eq!(

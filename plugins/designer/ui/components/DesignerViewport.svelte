@@ -5,7 +5,9 @@
   import { Slider } from '@mannie/plugin-sdk/components/slider';
   import { formatCount } from '@mannie/plugin-sdk/format';
   import Maximize2Icon from '@mannie/plugin-sdk/icons/maximize-2';
+  import MousePointer2Icon from '@mannie/plugin-sdk/icons/mouse-pointer-2';
   import Redo2Icon from '@mannie/plugin-sdk/icons/redo-2';
+  import SquareIcon from '@mannie/plugin-sdk/icons/square';
   import SquarePlusIcon from '@mannie/plugin-sdk/icons/square-plus';
   import Undo2Icon from '@mannie/plugin-sdk/icons/undo-2';
   import ZoomInIcon from '@mannie/plugin-sdk/icons/zoom-in';
@@ -15,6 +17,7 @@
   import type { ProjectView } from '../generated/bindings.js';
   import { m } from '../generated/messages.js';
   import { ProjectViewport } from '../state/viewport.svelte.js';
+  import { toolShortcutOf } from '../utils/canvas-draw.js';
   import { addRectangleShortcutOf } from '../utils/canvas-elements.js';
   import { formatGeometryValue } from '../utils/canvas-geometry.js';
   import { historyShortcutOf } from '../utils/canvas-history.js';
@@ -113,7 +116,12 @@
 
   function handleWindowKeyDown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
+      const cancelledGesture = viewport.dragActive;
+      const nonSelectTool = viewport.tool !== 'select';
       viewport.cancelPreview();
+      if (!cancelledGesture && nonSelectTool) {
+        viewport.setTool('select');
+      }
       return;
     }
     const outsideTextInput = !isTextInputTarget(event.target) && !hasOpenDialog();
@@ -128,7 +136,7 @@
       }
       return;
     }
-    const adjusting = viewport.activeHandle !== null || viewport.cursor === 'grabbing';
+    const adjusting = viewport.activeHandle !== null || viewport.cursor === 'grabbing' || viewport.drawing;
     const isGestureModifier = event.key === 'Shift' || event.key === 'Alt';
     if (adjusting && isGestureModifier) {
       if (event.key === 'Alt') {
@@ -169,6 +177,13 @@
     if (addRectangleShortcutOf(event) && outsideTextInput) {
       event.preventDefault();
       viewport.addRectangle();
+      return;
+    }
+    const nextTool = toolShortcutOf(event);
+    const hasToolShortcut = nextTool !== null;
+    if (hasToolShortcut && outsideTextInput) {
+      event.preventDefault();
+      viewport.setTool(nextTool);
     }
   }
 
@@ -182,7 +197,7 @@
       }
       return;
     }
-    const adjusting = viewport.activeHandle !== null || viewport.cursor === 'grabbing';
+    const adjusting = viewport.activeHandle !== null || viewport.cursor === 'grabbing' || viewport.drawing;
     const isGestureModifier = event.key === 'Shift' || event.key === 'Alt';
     if (adjusting && isGestureModifier) {
       if (event.key === 'Alt') {
@@ -334,6 +349,12 @@
         releaseCapture(canvasRef, capturedPointerId);
         return;
       }
+      if (viewport.tool !== 'select') {
+        event.preventDefault();
+        event.stopPropagation();
+        viewport.setTool('select');
+        return;
+      }
       if (viewport.canSelect) {
         event.preventDefault();
         event.stopPropagation();
@@ -408,6 +429,32 @@
   <div class="flex shrink-0 items-center justify-between gap-2">
     <h2 class="min-w-0 truncate text-base font-medium" data-content="">{project.name}</h2>
     <div class="flex shrink-0 items-center gap-1" data-designer-toolbar="">
+      <Button
+        aria-label={m.designer_tool_select()}
+        aria-pressed={viewport.tool === 'select'}
+        data-designer-tool="select"
+        disabled={!viewport.canSelect}
+        size="sm"
+        title={m.designer_tool_select()}
+        variant={viewport.tool === 'select' ? 'secondary' : 'outline'}
+        onclick={() => viewport.setTool('select')}
+      >
+        <MousePointer2Icon class="size-4" />
+      </Button>
+
+      <Button
+        aria-label={m.designer_tool_rectangle()}
+        aria-pressed={viewport.tool === 'rectangle'}
+        data-designer-tool="rectangle"
+        disabled={!viewport.canSelect}
+        size="sm"
+        title={m.designer_tool_rectangle()}
+        variant={viewport.tool === 'rectangle' ? 'secondary' : 'outline'}
+        onclick={() => viewport.setTool('rectangle')}
+      >
+        <SquareIcon class="size-4" />
+      </Button>
+
       <Button
         aria-label={m.designer_add_rectangle()}
         data-designer-add-rectangle=""
@@ -544,6 +591,7 @@
         data-designer-canvas=""
         data-designer-cursor={viewport.cursor === 'default' ? undefined : viewport.cursor}
         data-designer-dragging={viewport.dragging ? '' : undefined}
+        data-designer-drawing={viewport.drawing ? '' : undefined}
         data-designer-handle={viewport.activeHandle ?? undefined}
         data-designer-panning={viewport.panning ? '' : undefined}
         data-designer-resizing={viewport.resizing ? '' : undefined}
@@ -623,6 +671,10 @@
 
   [data-designer-viewport] :global([data-designer-canvas][data-designer-cursor='grabbing']) {
     cursor: grabbing;
+  }
+
+  [data-designer-viewport] :global([data-designer-canvas][data-designer-cursor='crosshair']) {
+    cursor: crosshair;
   }
 
   [data-designer-hue-track] :global([data-slot='slider-track']) {

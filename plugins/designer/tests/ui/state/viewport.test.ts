@@ -31,6 +31,7 @@ const core = vi.hoisted(() => ({
   placeViewport: vi.fn(),
   readViewportDocument: vi.fn(),
   setViewportColor: vi.fn(),
+  setViewportDraftRectangle: vi.fn(),
   setViewportGeometry: vi.fn(),
   setViewportRotation: vi.fn(),
   setViewportSelection: vi.fn(),
@@ -49,6 +50,7 @@ vi.mock('../../../ui/generated/bindings.js', () => ({
     placeViewport: core.placeViewport,
     readViewportDocument: core.readViewportDocument,
     setViewportColor: core.setViewportColor,
+    setViewportDraftRectangle: core.setViewportDraftRectangle,
     setViewportGeometry: core.setViewportGeometry,
     setViewportRotation: core.setViewportRotation,
     setViewportSelection: core.setViewportSelection,
@@ -125,6 +127,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   core.followViewport.mockResolvedValue({ data: 2, status: 'ok' });
   core.setViewportColor.mockResolvedValue(ok);
+  core.setViewportDraftRectangle.mockResolvedValue(ok);
   core.setViewportGeometry.mockResolvedValue(ok);
   core.setViewportRotation.mockResolvedValue(ok);
   core.setViewportSelection.mockResolvedValue(ok);
@@ -1583,5 +1586,61 @@ describe('adding multiple rectangles', () => {
     session.addRectangle();
     await vi.waitFor(() => expect(session.documentError).not.toBeNull());
     expect(session.confirmed?.elements).toHaveLength(2);
+  });
+
+  it('draws a rectangle with the rectangle tool, ignores clicks and Escape, selects it and returns to Select', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
+    const widePlacement = { bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true };
+    session.place(widePlacement);
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenLastCalledWith(expect.objectContaining({ placement: widePlacement })),
+    );
+    await vi.waitFor(() => expect(session.canSelect).toBe(true));
+
+    session.setTool('rectangle');
+    expect(session.tool).toBe('rectangle');
+    expect(session.cursor).toBe('crosshair');
+
+    // Click without dragging creates nothing.
+    await vi.waitFor(() =>
+      expect(session.beginDrag({ bounds: wideRect, client: { x: 350, y: 100 }, pointerId: 1 })).toBe(true),
+    );
+    session.endDrag(1, { x: 351, y: 100 });
+    expect(session.confirmed?.elements).toHaveLength(1);
+    expect(core.createViewportElement).not.toHaveBeenCalled();
+
+    // Drag then cancel clears draft without creating an element.
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 350, y: 100 }, pointerId: 2 })).toBe(true);
+    session.moveDrag(2, { x: 450, y: 180 });
+    expect(session.drawing).toBe(true);
+    await vi.waitFor(() =>
+      expect(core.setViewportDraftRectangle).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          draft: { height: 80, hue: 0, width: 100, x: 350, y: 100 },
+        }),
+      ),
+    );
+    session.cancelDrag(2);
+    expect(session.drawing).toBe(false);
+    await vi.waitFor(() =>
+      expect(core.setViewportDraftRectangle).toHaveBeenLastCalledWith(expect.objectContaining({ draft: null })),
+    );
+    expect(session.confirmed?.elements).toHaveLength(1);
+
+    // Full drag commits one element on top, selects it and returns to the Select tool.
+    expect(session.beginDrag({ bounds: wideRect, client: { x: 350, y: 100 }, pointerId: 3 })).toBe(true);
+    session.moveDrag(3, { x: 470, y: 210 });
+    session.endDrag(3, { x: 470, y: 210 });
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    expect(session.tool).toBe('select');
+    expect(session.confirmed?.elements[1]).toMatchObject({
+      height: 110,
+      id: 'created-1',
+      width: 120,
+      x: 350,
+      y: 100,
+    });
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-1'));
   });
 });

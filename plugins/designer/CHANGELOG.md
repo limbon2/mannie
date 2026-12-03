@@ -19,3 +19,4 @@ Each change to the plugin adds one line under Unreleased, below its kind of chan
 - Pans the canvas view with Space-drag, middle-button drag and keyboard arrow shortcuts without changing stored element coordinates.
 - Adds Fit the drawing via toolbar button and Shift+1 / Ctrl+1 shortcuts to frame all elements with a margin or restore the starting view when empty.
 - Adds the Add rectangle action and Shift+R shortcut to create, persist and select additional rectangles at a deterministic visible offset with single-step undo.
+- Adds Select (V) and Rectangle (R) tools to preview and draw a rectangle directly on the canvas, committing at the top of the stacking order and returning to Select.

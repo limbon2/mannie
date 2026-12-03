@@ -13,6 +13,8 @@
   "designer_undo": "Undo",
   "designer_redo": "Redo",
   "designer_add_rectangle": "Add rectangle",
+  "designer_tool_select": "Select tool",
+  "designer_tool_rectangle": "Rectangle tool",
   "designer_element_limit_reached": "This drawing has reached the limit of 1,024 elements. Delete an element before adding another.",
   "designer_zoom_in": "Zoom in",
   "designer_zoom_out": "Zoom out",

@@ -572,3 +572,55 @@ async fn creating_and_deleting_elements_preserves_stacking_order_and_validates_i
     assert_eq!(empty_delete.code(), "invalid_input");
     assert_eq!(graphics.calls(), Vec::new());
 }
+
+#[tokio::test]
+async fn draft_rectangle_previews_above_shapes_and_clears_cleanly() {
+    let graphics = RecordingGraphics::default();
+    let hosted = HostedPlugin::new(mannie_plugin(), graphics.options()).await;
+
+    hosted.turn_on().await;
+
+    let (_viewport, scope, _) = open_viewport(&hosted, &graphics).await;
+    graphics.calls();
+
+    // Draft rectangle previews above existing shapes and clears on null draft or invalid input.
+    hosted
+        .invoke(
+            "set_viewport_draft_rectangle",
+            json!({
+                "projectId": scope.project,
+                "lease": "lease-1",
+                "draft": { "x": 200.0, "y": 150.0, "width": 120.0, "height": 80.0, "hue": 0 }
+            }),
+        )
+        .await
+        .unwrap();
+    let draft_scene = drawn_scene(&graphics);
+    assert_eq!(draft_scene.shapes.len(), 2);
+    assert_eq!(draft_scene.overlays.len(), 1);
+
+    hosted
+        .invoke(
+            "set_viewport_draft_rectangle",
+            json!({ "projectId": scope.project, "lease": "lease-1", "draft": null }),
+        )
+        .await
+        .unwrap();
+    let cleared_scene = drawn_scene(&graphics);
+    assert_eq!(cleared_scene.shapes.len(), 1);
+    assert_eq!(cleared_scene.overlays, Vec::new());
+
+    let bad_draft = hosted
+        .invoke(
+            "set_viewport_draft_rectangle",
+            json!({
+                "projectId": scope.project,
+                "lease": "lease-1",
+                "draft": { "x": 0.0, "y": 0.0, "width": 0.25, "height": 10.0, "hue": 0 }
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(bad_draft.code(), "invalid_input");
+    assert_eq!(graphics.calls(), Vec::new());
+}

@@ -15,9 +15,9 @@ use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use super::{
-    CreateViewportElement, DeleteViewportElements, PlaceViewport, SetViewportColor,
-    SetViewportSelection, SetViewportView, ViewportError, ViewportGeometry, ViewportRotation,
-    ViewportTarget,
+    CreateViewportElement, DeleteViewportElements, DraftRectangle, PlaceViewport, SetViewportColor,
+    SetViewportDraftRectangle, SetViewportSelection, SetViewportView, ViewportError,
+    ViewportGeometry, ViewportRotation, ViewportTarget,
 };
 use crate::document::{
     CreatedElement, DocumentEdit, DocumentElement, DocumentFailure, DocumentSnapshot,
@@ -142,6 +142,7 @@ struct Canvas {
     document: Option<DocumentSnapshot>,
     writable: bool,
     preview: Option<ElementPreview>,
+    draft_rectangle: Option<DraftRectangle>,
     selected: Option<String>,
     view: GraphicsTransform,
     placement: Option<GraphicsPlacement>,
@@ -153,6 +154,7 @@ impl Default for Canvas {
             document: None,
             writable: false,
             preview: None,
+            draft_rectangle: None,
             selected: None,
             view: GraphicsTransform::IDENTITY,
             placement: None,
@@ -165,6 +167,7 @@ impl Canvas {
         Self::scene_for(
             self.document.as_ref(),
             preview,
+            self.draft_rectangle,
             self.selected.as_deref(),
             self.view,
         )
@@ -175,12 +178,19 @@ impl Canvas {
         preview: Option<&ElementPreview>,
         selected: Option<&str>,
     ) -> GraphicsScene {
-        Self::scene_for(self.document.as_ref(), preview, selected, self.view)
+        Self::scene_for(
+            self.document.as_ref(),
+            preview,
+            self.draft_rectangle,
+            selected,
+            self.view,
+        )
     }
 
     fn scene_for(
         document: Option<&DocumentSnapshot>,
         preview: Option<&ElementPreview>,
+        draft_rectangle: Option<DraftRectangle>,
         selected: Option<&str>,
         view: GraphicsTransform,
     ) -> GraphicsScene {
@@ -217,6 +227,24 @@ impl Canvas {
             if selected == Some(element.id.as_str()) {
                 selected_target = Some((geometry, rotation));
             }
+        }
+
+        if let Some(draft) = draft_rectangle {
+            let draft_fill = GraphicsRectangle::new(
+                draft.x,
+                draft.y,
+                draft.width,
+                draft.height,
+                color(draft.hue),
+            );
+            let draft_outline =
+                GraphicsRectangle::new(draft.x, draft.y, draft.width, draft.height, OUTLINE);
+            if scene.shapes.len() < MAX_SHAPES {
+                scene.shapes.push(GraphicsShape::Rectangle(draft_fill));
+            }
+            scene
+                .overlays
+                .push(GraphicsOverlay::RectangleOutline(draft_outline));
         }
 
         if let Some((geometry, rotation)) = selected_target {
@@ -462,6 +490,7 @@ impl Viewports {
         drop(cache);
         self.check(&surface)?;
         canvas.preview = None;
+        canvas.draft_rectangle = None;
         canvas.writable = result.is_ok();
 
         let keeps_selection = canvas.selected.as_deref().is_some_and(|id| {
@@ -500,12 +529,15 @@ impl Viewports {
 
         surface.place(self.graphics.as_ref(), placement).await?;
 
-        let hide_clears_preview = !placement.visible && canvas.preview.take().is_some();
-        if hide_clears_preview {
-            // Replace the hidden surface's draft before its next presentation.
-            surface
-                .draw(self.graphics.as_ref(), canvas.scene(None))
-                .await?;
+        if !placement.visible {
+            let cleared_preview = canvas.preview.take().is_some();
+            let cleared_draft = canvas.draft_rectangle.take().is_some();
+            if cleared_preview || cleared_draft {
+                // Replace the hidden surface's draft before its next presentation.
+                surface
+                    .draw(self.graphics.as_ref(), canvas.scene(None))
+                    .await?;
+            }
         }
 
         Ok(())
@@ -643,12 +675,53 @@ impl Viewports {
         let scene = Canvas::scene_for(
             canvas.document.as_ref(),
             canvas.preview.as_ref(),
+            canvas.draft_rectangle,
             canvas.selected.as_deref(),
             transform,
         );
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
         canvas.view = transform;
+        Ok(())
+    }
+
+    pub(super) async fn set_draft_rectangle(
+        &self,
+        input: SetViewportDraftRectangle,
+    ) -> Result<(), ViewportError> {
+        let surface = self.target(&input.project_id, &input.lease)?;
+        let mut canvas = surface.canvas.lock().await;
+        self.check(&surface)?;
+
+        if !canvas.writable {
+            return Err(ViewportError::StaleRevision);
+        }
+
+        let same_draft = match (canvas.draft_rectangle, input.draft) {
+            (None, None) => true,
+            (Some(left), Some(right)) => {
+                let same_pos =
+                    left.x.to_bits() == right.x.to_bits() && left.y.to_bits() == right.y.to_bits();
+                let same_size = left.width.to_bits() == right.width.to_bits()
+                    && left.height.to_bits() == right.height.to_bits();
+                same_pos && same_size && left.hue == right.hue
+            }
+            _ => false,
+        };
+        if same_draft {
+            return Ok(());
+        }
+
+        let scene = Canvas::scene_for(
+            canvas.document.as_ref(),
+            canvas.preview.as_ref(),
+            input.draft,
+            canvas.selected.as_deref(),
+            canvas.view,
+        );
+        surface.draw(self.graphics.as_ref(), scene).await?;
+        self.check(&surface)?;
+        canvas.draft_rectangle = input.draft;
         Ok(())
     }
 
@@ -683,6 +756,7 @@ impl Viewports {
         self.check(&surface)?;
 
         canvas.preview = None;
+        canvas.draft_rectangle = None;
         let current = document
             .element(element_id)
             .ok_or(ViewportError::StaleRevision)?;
@@ -774,6 +848,7 @@ impl Viewports {
         let scene = Canvas::scene_for(
             Some(&candidate),
             None,
+            None,
             canvas.selected.as_deref(),
             canvas.view,
         );
@@ -781,6 +856,7 @@ impl Viewports {
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
         canvas.preview = None;
+        canvas.draft_rectangle = None;
 
         let result = self
             .projects
@@ -857,11 +933,12 @@ impl Viewports {
             .as_deref()
             .filter(|id| !targets.contains(*id));
         let clear_selection = next_selected.is_none();
-        let scene = Canvas::scene_for(Some(&candidate), None, next_selected, canvas.view);
+        let scene = Canvas::scene_for(Some(&candidate), None, None, next_selected, canvas.view);
 
         surface.draw(self.graphics.as_ref(), scene).await?;
         self.check(&surface)?;
         canvas.preview = None;
+        canvas.draft_rectangle = None;
 
         let result = self
             .projects

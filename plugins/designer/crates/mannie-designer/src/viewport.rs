@@ -299,6 +299,51 @@ impl Validate for DeleteViewportElements {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DraftRectangle {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    hue: u16,
+}
+
+impl DraftRectangle {
+    fn geometry(self) -> RectangleGeometry {
+        RectangleGeometry {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetViewportDraftRectangle {
+    project_id: String,
+    lease: String,
+    draft: Option<DraftRectangle>,
+}
+
+impl Validate for SetViewportDraftRectangle {
+    fn validate(&self) -> Result<(), InputRefusal> {
+        validate_target(&self.project_id, &self.lease)?;
+        if let Some(draft) = self.draft {
+            if !draft.geometry().valid() {
+                return Err(InputRefusal::new("draft"));
+            }
+            if draft.hue > 360 {
+                return Err(InputRefusal::new("draft"));
+            }
+        }
+
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SetViewportView {
@@ -515,6 +560,16 @@ impl CommandSpec for DeleteViewportElementsCommand {
     type Error = ViewportError;
 }
 
+struct SetViewportDraftRectangleCommand;
+
+impl CommandSpec for SetViewportDraftRectangleCommand {
+    const NAME: &'static str = "set_viewport_draft_rectangle";
+    const DOCS: &'static str = "Previews or clears a live dragged rectangle above existing shapes.";
+    type Input = SetViewportDraftRectangle;
+    type Output = ();
+    type Error = ViewportError;
+}
+
 pub(crate) fn interface(base: Interface) -> Interface {
     base.channel::<FollowViewportChannel>()
         .command::<PlaceViewportCommand>()
@@ -529,47 +584,20 @@ pub(crate) fn interface(base: Interface) -> Interface {
         .command::<SetViewportViewCommand>()
         .command::<CreateViewportElementCommand>()
         .command::<DeleteViewportElementsCommand>()
+        .command::<SetViewportDraftRectangleCommand>()
 }
 
-pub(crate) fn handlers(
-    base: Handlers,
-    projects: Arc<Projects>,
-    graphics: Arc<dyn GraphicsApi>,
-) -> Handlers {
-    let viewports = Arc::new(Viewports::new(projects, graphics));
-    let opening = Arc::clone(&viewports);
-    let reading = Arc::clone(&viewports);
-    let placing = Arc::clone(&viewports);
-    let drawing = Arc::clone(&viewports);
-    let selecting = Arc::clone(&viewports);
-    let previewing_geometry = Arc::clone(&viewports);
-    let saving_geometry = Arc::clone(&viewports);
-    let previewing_rotation = Arc::clone(&viewports);
-    let saving_rotation = Arc::clone(&viewports);
-    let saving_color = Arc::clone(&viewports);
-    let viewing = Arc::clone(&viewports);
-    let creating = Arc::clone(&viewports);
-    base.channel::<FollowViewportChannel, _, _>(move |input| {
-        let viewports = Arc::clone(&opening);
-        async move { viewports.open(input.project_id).await }
-    })
-    .command::<ReadViewportDocumentCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&reading);
-        async move { viewports.read(input).await }
-    })
-    .command::<PlaceViewportCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&placing);
-        async move { viewports.place(input).await }
-    })
-    .command::<SetViewportColorCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&drawing);
-        async move { viewports.preview(input).await }
-    })
-    .command::<SetViewportSelectionCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&selecting);
-        async move { viewports.select(input).await }
-    })
-    .command::<CommitViewportColorCommand, _, _>(move |input| {
+fn register_edit_handlers(base: Handlers, viewports: &Arc<Viewports>) -> Handlers {
+    let previewing_geometry = Arc::clone(viewports);
+    let saving_geometry = Arc::clone(viewports);
+    let previewing_rotation = Arc::clone(viewports);
+    let saving_rotation = Arc::clone(viewports);
+    let saving_color = Arc::clone(viewports);
+    let creating = Arc::clone(viewports);
+    let deleting = Arc::clone(viewports);
+    let drafting = Arc::clone(viewports);
+
+    base.command::<CommitViewportColorCommand, _, _>(move |input| {
         let viewports = Arc::clone(&saving_color);
         async move {
             viewports
@@ -621,16 +649,57 @@ pub(crate) fn handlers(
                 .await
         }
     })
-    .command::<SetViewportViewCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&viewing);
-        async move { viewports.set_view(input).await }
-    })
     .command::<CreateViewportElementCommand, _, _>(move |input| {
         let viewports = Arc::clone(&creating);
         async move { viewports.create_element(input).await }
     })
     .command::<DeleteViewportElementsCommand, _, _>(move |input| {
-        let viewports = Arc::clone(&viewports);
+        let viewports = Arc::clone(&deleting);
         async move { viewports.delete_elements(input).await }
     })
+    .command::<SetViewportDraftRectangleCommand, _, _>(move |input| {
+        let viewports = Arc::clone(&drafting);
+        async move { viewports.set_draft_rectangle(input).await }
+    })
+}
+
+pub(crate) fn handlers(
+    base: Handlers,
+    projects: Arc<Projects>,
+    graphics: Arc<dyn GraphicsApi>,
+) -> Handlers {
+    let viewports = Arc::new(Viewports::new(projects, graphics));
+    let opening = Arc::clone(&viewports);
+    let reading = Arc::clone(&viewports);
+    let placing = Arc::clone(&viewports);
+    let drawing = Arc::clone(&viewports);
+    let selecting = Arc::clone(&viewports);
+    let viewing = Arc::clone(&viewports);
+    let base = base
+        .channel::<FollowViewportChannel, _, _>(move |input| {
+            let viewports = Arc::clone(&opening);
+            async move { viewports.open(input.project_id).await }
+        })
+        .command::<ReadViewportDocumentCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&reading);
+            async move { viewports.read(input).await }
+        })
+        .command::<PlaceViewportCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&placing);
+            async move { viewports.place(input).await }
+        })
+        .command::<SetViewportColorCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&drawing);
+            async move { viewports.preview(input).await }
+        })
+        .command::<SetViewportSelectionCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&selecting);
+            async move { viewports.select(input).await }
+        })
+        .command::<SetViewportViewCommand, _, _>(move |input| {
+            let viewports = Arc::clone(&viewing);
+            async move { viewports.set_view(input).await }
+        });
+
+    register_edit_handlers(base, &viewports)
 }
