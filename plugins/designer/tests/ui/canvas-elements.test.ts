@@ -8,6 +8,8 @@ import {
   DEFAULT_RECT_HUE,
   DEFAULT_RECT_WIDTH,
   deleteShortcutOf,
+  duplicatedElement,
+  duplicateShortcutOf,
   nextAddedElement,
 } from '../../ui/utils/canvas-elements.js';
 import { DOCUMENT_LIMIT } from '../../ui/utils/canvas-geometry.js';
@@ -110,5 +112,40 @@ describe('adding new rectangles', () => {
     expect(deleteShortcutOf({ ...base, ctrlKey: true, key: 'Delete' })).toBe(false);
     expect(deleteShortcutOf({ ...base, key: 'Delete', shiftKey: true })).toBe(false);
     expect(deleteShortcutOf({ ...base, isComposing: true, key: 'Backspace' })).toBe(false);
+
+    expect(
+      duplicatedElement({
+        height: 90,
+        hue: 145,
+        id: 'orig',
+        rotation: 30,
+        width: 150,
+        x: 100,
+        y: 80,
+      }),
+    ).toEqual({
+      height: 90,
+      hue: 145,
+      rotation: 30,
+      width: 150,
+      x: 100 + ADD_OFFSET,
+      y: 80 + ADD_OFFSET,
+    });
+    expect(
+      duplicatedElement({
+        height: 100,
+        hue: 10,
+        id: 'edge',
+        rotation: 0,
+        width: 100,
+        x: DOCUMENT_LIMIT - 100,
+        y: DOCUMENT_LIMIT - 100,
+      }),
+    ).toMatchObject({ x: DOCUMENT_LIMIT - 100, y: DOCUMENT_LIMIT - 100 });
+
+    expect(duplicateShortcutOf({ ...base, ctrlKey: true, key: 'd' })).toBe(true);
+    expect(duplicateShortcutOf({ ...base, key: 'D', metaKey: true })).toBe(true);
+    expect(duplicateShortcutOf({ ...base, key: 'd' })).toBe(false);
+    expect(duplicateShortcutOf({ ...base, ctrlKey: true, key: 'd', shiftKey: true })).toBe(false);
   });
 });

@@ -13,6 +13,7 @@
   "designer_undo": "Undo",
   "designer_redo": "Redo",
   "designer_add_rectangle": "Add rectangle",
+  "designer_duplicate": "Duplicate",
   "designer_delete": "Delete",
   "designer_canvas_empty": "Canvas is empty. Use Add rectangle or the Rectangle tool to create an element.",
   "designer_tool_select": "Select tool",

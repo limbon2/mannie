@@ -2193,6 +2193,42 @@ describe('Designer native viewport', () => {
     await clickWithText('[data-designer-projects] button', MULTI_PROJECT);
     await $('[data-designer-layers-empty]').waitForDisplayed();
     expect(storedElements(MULTI_PROJECT)).toHaveLength(0);
+
+    // Row 19: Duplicate via toolbar button and Ctrl+D produces matching offset copies with distinct IDs,
+    // editing the copy leaves the original intact and one undo removes the copy.
+    await addButton.click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 1);
+    const baseRow = storedElements(MULTI_PROJECT)[0];
+    const baseId = String(baseRow?.id);
+    const baseX = Number(baseRow?.x);
+    const baseY = Number(baseRow?.y);
+
+    const duplicateButton = $('[data-designer-duplicate]');
+    await expect(duplicateButton).toBeEnabled();
+    await duplicateButton.click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 2);
+    const dupViaButton = storedElements(MULTI_PROJECT)[1];
+    expect(dupViaButton?.id).not.toBe(baseId);
+    expect(dupViaButton).toMatchObject({ height: 160, width: 240, x: baseX + 24, y: baseY + 24 });
+
+    // Editing the copy leaves the original untouched.
+    await xField.click();
+    await replaceFocusedValue(String(baseX + 80));
+    await browser.keys(Key.Enter);
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT)[1]?.x === baseX + 80);
+    expect(storedElements(MULTI_PROJECT)[0]?.x).toBe(baseX);
+
+    // Undo edit, then undo duplicate removes the copy cleanly.
+    await undoButton.click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT)[1]?.x === baseX + 24);
+    await undoButton.click();
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 1);
+
+    // Ctrl+D duplicates identically to the toolbar button.
+    await $(`[data-designer-layer="${baseId}"]`).click();
+    await browser.keys([Key.Ctrl, 'd']);
+    await browser.waitUntil(() => storedElements(MULTI_PROJECT).length === 2);
+    expect(storedElements(MULTI_PROJECT)[1]).toMatchObject({ height: 160, width: 240, x: baseX + 24, y: baseY + 24 });
   });
 
   it('restores the confirmed pixels and retries a refused save and read', async function () {

@@ -51,6 +51,7 @@ The project list follows the shape of the Notebooks plugin: a command that chang
 - [Layers list](layers-list.md) shows the active project's elements in paint order inside the Designer sidebar with two-way selection sync, keyboard navigation and loading, empty and error states.
 - [Overlap selection](overlap-selection.md) resolves clicks and drags across overlapping elements from topmost to bottommost in agreement with the renderer and the Layers list.
 - [Delete](delete.md) erases the selected element via Delete, Backspace or the toolbar with single-step undo back to its original stacking position and usable empty documents.
+- [Duplicate](duplicate.md) creates an independent selected copy of the selected element with a visible offset, new ID and single-step undo via toolbar button or Ctrl+D.
 
 ## Design
 

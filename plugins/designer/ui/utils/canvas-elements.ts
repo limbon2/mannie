@@ -4,6 +4,7 @@ import type { DocumentElement } from '../generated/bindings.js';
 
 import { DOCUMENT_LIMIT } from './canvas-geometry.js';
 import type { ShortcutKeyInput } from './canvas-history.js';
+import { normalizeRotation } from './canvas-rotate.js';
 import { hasGeometry, IDENTITY_VIEW, type Point, type View } from './canvas-selection.js';
 
 /** Offset in document units applied when adding a rectangle beside an existing one. */
@@ -132,4 +133,28 @@ export function deleteShortcutOf(input: ShortcutKeyInput): boolean {
   const noModifiers = !input.ctrlKey && !input.metaKey && !input.altKey && !input.shiftKey;
   const isDeleteKey = input.key === 'Delete' || input.key === 'Backspace';
   return !input.isComposing && noModifiers && isDeleteKey;
+}
+
+/** Builds a visibly offset duplicate of an existing element, preserving size, rotation and fill. */
+export function duplicatedElement(source: DocumentElement): NewElementSpec | null {
+  if (!hasGeometry(source)) {
+    return null;
+  }
+  const position = clampElementPosition(source.x + ADD_OFFSET, source.y + ADD_OFFSET, source.width, source.height);
+  return {
+    height: source.height,
+    hue: source.hue,
+    rotation: normalizeRotation(source.rotation ?? 0),
+    width: source.width,
+    x: position.x,
+    y: position.y,
+  };
+}
+
+/** Matches Ctrl/Cmd+D outside text inputs to duplicate the selected element. */
+export function duplicateShortcutOf(input: ShortcutKeyInput): boolean {
+  const hasPrimary = input.ctrlKey || input.metaKey;
+  const noOtherModifiers = !input.altKey && !input.shiftKey;
+  const isKeyD = input.key.toLowerCase() === 'd';
+  return !input.isComposing && hasPrimary && noOtherModifiers && isKeyD;
 }

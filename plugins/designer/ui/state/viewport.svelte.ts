@@ -26,7 +26,12 @@ import {
   IDLE_DRAW,
   reduceDrawRectangle,
 } from '../utils/canvas-draw.js';
-import { DEFAULT_RECT_HUE, type NewElementSpec, nextAddedElement } from '../utils/canvas-elements.js';
+import {
+  DEFAULT_RECT_HUE,
+  duplicatedElement,
+  type NewElementSpec,
+  nextAddedElement,
+} from '../utils/canvas-elements.js';
 import {
   formatGeometryValue,
   type GeometryEdit,
@@ -399,6 +404,27 @@ export class ProjectViewport {
   get canDelete(): boolean {
     const hasTarget = this.#activeEditElement() !== null;
     return this.canSelect && !this.dragActive && hasTarget;
+  }
+
+  get canDuplicate(): boolean {
+    return this.canDelete;
+  }
+
+  duplicateSelected(): void {
+    const target = this.#activeEditElement();
+    if (!this.canDuplicate || !target) {
+      return;
+    }
+    const spec = duplicatedElement(target);
+    if (!spec) {
+      return;
+    }
+    this.flushNudge();
+    this.cancelDrag();
+    this.#cancelHue();
+    this.#fields.cancelDrafts();
+    this.#commits.push({ field: 'create', spec });
+    this.#update();
   }
 
   deleteSelected(): void {

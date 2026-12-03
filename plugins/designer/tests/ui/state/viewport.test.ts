@@ -1752,4 +1752,59 @@ describe('adding multiple rectangles', () => {
     expect(session.view.zoom).toBe(1);
     expect(session.view.origin).toEqual({ x: 0, y: 0 });
   });
+
+  it('duplicates the selected element keeping size, rotation and fill, keeps original intact on edit and undoes cleanly', async () => {
+    const session = await selectedViewport();
+    const wideRect = { height: 400, width: 600, x: 0, y: 0 };
+    const widePlacement = { bounds: wideRect, clip: wideRect, scaleFactor: 1, visible: true };
+    session.place(widePlacement);
+    await vi.waitFor(() =>
+      expect(core.placeViewport).toHaveBeenLastCalledWith(expect.objectContaining({ placement: widePlacement })),
+    );
+
+    // Customize original size, rotation and hue before duplicating.
+    session.changeGeometry('width', '150');
+    session.commitGeometry('width');
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(2));
+    session.changeRotation('30');
+    session.commitRotation();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(3));
+    session.changeHue(210);
+    session.commitHue(210);
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(4));
+
+    expect(session.canDuplicate).toBe(true);
+    session.duplicateSelected();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(2));
+    expect(session.confirmed?.elements[1]).toEqual({
+      height: 160,
+      hue: 210,
+      id: 'created-1',
+      rotation: 30,
+      width: 150,
+      x: 88,
+      y: 88,
+    });
+    await vi.waitFor(() => expect(session.selectedId).toBe('created-1'));
+
+    // Editing the copy leaves the original untouched.
+    session.changeGeometry('x', '220');
+    session.commitGeometry('x');
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(6));
+    expect(session.confirmed?.elements[0]).toMatchObject({
+      hue: 210,
+      id: 'rectangle',
+      rotation: 30,
+      width: 150,
+      x: 64,
+    });
+    expect(session.confirmed?.elements[1]).toMatchObject({ id: 'created-1', x: 220 });
+
+    // Undoing edit then undoing duplicate removes the copy cleanly.
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.revision).toBe(7));
+    session.undo();
+    await vi.waitFor(() => expect(session.confirmed?.elements).toHaveLength(1));
+    expect(session.confirmed?.elements[0]?.id).toBe('rectangle');
+  });
 });

@@ -4,6 +4,7 @@
   import * as Field from '@mannie/plugin-sdk/components/field';
   import { Slider } from '@mannie/plugin-sdk/components/slider';
   import { formatCount } from '@mannie/plugin-sdk/format';
+  import CopyIcon from '@mannie/plugin-sdk/icons/copy';
   import Maximize2Icon from '@mannie/plugin-sdk/icons/maximize-2';
   import MousePointer2Icon from '@mannie/plugin-sdk/icons/mouse-pointer-2';
   import Redo2Icon from '@mannie/plugin-sdk/icons/redo-2';
@@ -20,7 +21,7 @@
   import { activeCanvas } from '../state/active-canvas.svelte.js';
   import { ProjectViewport } from '../state/viewport.svelte.js';
   import { toolShortcutOf } from '../utils/canvas-draw.js';
-  import { addRectangleShortcutOf, deleteShortcutOf } from '../utils/canvas-elements.js';
+  import { addRectangleShortcutOf, deleteShortcutOf, duplicateShortcutOf } from '../utils/canvas-elements.js';
   import { formatGeometryValue } from '../utils/canvas-geometry.js';
   import { historyShortcutOf } from '../utils/canvas-history.js';
   import { nudgeDirectionOf } from '../utils/canvas-move.js';
@@ -211,6 +212,11 @@
     if (deleteShortcutOf(event) && outsideTextInput && viewport.canDelete) {
       event.preventDefault();
       deleteSelectionAndKeepFocus();
+      return;
+    }
+    if (duplicateShortcutOf(event) && outsideTextInput) {
+      event.preventDefault();
+      viewport.duplicateSelected();
     }
   }
 
@@ -498,6 +504,18 @@
       >
         <SquarePlusIcon class="size-4" />
         <span>{m.designer_add_rectangle()}</span>
+      </Button>
+
+      <Button
+        aria-label={m.designer_duplicate()}
+        data-designer-duplicate=""
+        disabled={!viewport.canDuplicate}
+        size="sm"
+        title={m.designer_duplicate()}
+        variant="outline"
+        onclick={() => viewport.duplicateSelected()}
+      >
+        <CopyIcon class="size-4" />
       </Button>
 
       <Button
