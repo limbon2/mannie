@@ -342,10 +342,14 @@ impl Runtime {
             run_id: run.clone(),
             profile_id: model.profile.clone(),
             parent: link.as_ref().and_then(|link| link.parent.clone()),
-            assigned: link.as_ref().is_some_and(|link| link.assigned.is_some()),
+            assigned: link
+                .as_ref()
+                .and_then(|link| link.assigned.as_ref())
+                .map(|assigned| assigned.task.clone()),
             mailbox: mailbox.clone(),
             ended,
         };
+
         lock(&self.inner.busy).insert(conversation.clone(), Busy::Running(handle));
         // A child's tools work under its parent's authority (ADR-0024,
         // decision 3); an assigned task's under its own conversation's and

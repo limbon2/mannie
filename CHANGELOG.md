@@ -7,6 +7,7 @@ All notable changes to Mannie are recorded in this file. The format follows [Kee
 ### Fixed
 
 - Log redacted SSE stream error metadata and request IDs at `warn` level in `mannie-provider`, classify permanent stream errors (`invalid_request_error`, schema/parameter errors, `model_not_found`, `permission_denied`) without retrying them as HTTP 500 server errors, rewrite `mannie_read_logs`'s nullable `level` enum to strict `anyOf`, and enforce strict JSON Schema validation for every strict core and plugin tool in tests and plugin conformance checks.
+- Report a worker lease as revoked when the master revokes it while the worker is preparing its first model call.
 
 ### Security
 
