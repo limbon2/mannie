@@ -28,7 +28,9 @@ use mannie_runtime::testing::{
 use mannie_runtime::{AgentRegistry, InstructionRegistry, Runtime, RuntimeDeps};
 use mannie_types::chat::StartConversation;
 use mannie_types::clock::{Clock, SystemClock};
+use mannie_types::ids::ConversationId;
 use mannie_types::run::RunState;
+use mannie_types::transcript::ConversationSnapshot;
 
 const ACCESS_1: &str = "planted-chatgpt-access-one-0123456789";
 const REFRESH_1: &str = "planted-chatgpt-refresh-one-0123456789";
@@ -58,6 +60,18 @@ fn echoing(status: u16, code: &str, token: &str) -> FixtureResponse {
             "{{\"error\":{{\"code\":\"{code}\",\"message\":\"The token {token} was not accepted\"}}}}"
         ),
     )
+}
+
+/// An opened event stream that ends in a transient error repeating a token.
+fn echoing_stream_error(code: &str, token: &str) -> FixtureResponse {
+    let mut response = FixtureResponse::event_stream(format!(
+        "event: response.failed\n\
+         data: {{\"type\":\"response.failed\",\"response\":{{\"id\":\"resp_err\",\"status\":\"failed\",\"error\":{{\"code\":\"{code}\",\"message\":\"Upstream failed for {token}\"}}}}}}\n\n"
+    ));
+    response
+        .headers
+        .push(("x-request-id".to_owned(), format!("req_{token}")));
+    response
 }
 
 fn streamed_reply() -> FixtureResponse {
@@ -116,6 +130,30 @@ async fn start(store: mannie_store::Store, vault: Arc<MemoryVault>) -> Runtime {
     .unwrap()
 }
 
+async fn wait_for_run_end(
+    store: &mannie_store::Store,
+    runtime: &Runtime,
+    conversation_id: &ConversationId,
+) -> ConversationSnapshot {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let snapshot = store
+            .snapshot(conversation_id, 10, 100)
+            .await
+            .unwrap()
+            .unwrap();
+        let ended = snapshot.turns[0]
+            .run
+            .as_ref()
+            .is_some_and(|run| !run.state.is_active());
+        if ended && runtime.active_run_count() == 0 {
+            return snapshot;
+        }
+        assert!(std::time::Instant::now() < deadline, "the run did not end");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn planted_chatgpt_tokens_reach_only_where_the_protocol_puts_them() {
     let captured = Captured::default();
@@ -141,29 +179,14 @@ async fn planted_chatgpt_tokens_reach_only_where_the_protocol_puts_them() {
         "subscription_sharing_usage_unavailable",
         ACCESS_2,
     ));
+    server.respond(echoing_stream_error("server_error", ACCESS_2));
     server.respond(streamed_reply());
 
     let started = runtime
         .start_conversation(StartConversation::new("Hello"))
         .await
         .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let snapshot = loop {
-        let snapshot = store
-            .snapshot(&started.conversation_id, 10, 100)
-            .await
-            .unwrap()
-            .unwrap();
-        let ended = snapshot.turns[0]
-            .run
-            .as_ref()
-            .is_some_and(|run| !run.state.is_active());
-        if ended && runtime.active_run_count() == 0 {
-            break snapshot;
-        }
-        assert!(std::time::Instant::now() < deadline, "the run did not end");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    };
+    let snapshot = wait_for_run_end(&store, &runtime, &started.conversation_id).await;
     runtime.shutdown().await;
 
     assert_eq!(
@@ -185,6 +208,7 @@ async fn planted_chatgpt_tokens_reach_only_where_the_protocol_puts_them() {
             format!("Bearer {ACCESS_1}"),
             format!("Bearer {ACCESS_2}"),
             format!("Bearer {ACCESS_2}"),
+            format!("Bearer {ACCESS_2}"),
         ]
     );
     let tokens = [ACCESS_1, REFRESH_1, ACCESS_2, REFRESH_2];
@@ -203,6 +227,10 @@ async fn planted_chatgpt_tokens_reach_only_where_the_protocol_puts_them() {
     }
     let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     assert!(log.contains("refreshed the ChatGPT tokens"), "{log}");
+    assert!(
+        log.contains("the provider ended the stream with an error"),
+        "{log}"
+    );
     for token in tokens {
         assert!(!log.contains(token), "the log holds {token}: {log}");
         assert!(!serde_json::to_string(&snapshot).unwrap().contains(token));

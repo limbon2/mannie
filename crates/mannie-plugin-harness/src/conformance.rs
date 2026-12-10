@@ -24,13 +24,17 @@ use mannie_plugin_sdk::BoxFuture;
 use mannie_plugin_sdk::bindings::check_interface;
 use mannie_plugin_sdk::context::{DefaultContext, FeatureContext, StartContext};
 use mannie_plugin_sdk::contracts::WorkItem;
+use mannie_plugin_sdk::contributions::Contributions;
 use mannie_plugin_sdk::error::StartFailure;
 use mannie_plugin_sdk::ipc::{Endpoint, HostRefusal, Interface};
 use mannie_plugin_sdk::manifest::Manifest;
 use mannie_plugin_sdk::plugin::{FeatureStarted, Instance, Plugin, PluginEntry, Started};
+use mannie_plugin_sdk::points::executors::Executors;
 use mannie_plugin_sdk::points::management::{PrepareActionRequest, check_management_guide};
+use mannie_plugin_sdk::points::tools::{ToolSpec, Tools};
 use mannie_plugin_sdk::services::store::StoreModule;
 use mannie_plugins::CallFailure;
+use mannie_tools::{check_strict_schema, with_activity};
 use mannie_types::plugins::PluginState;
 use serde_json::{Value, json};
 
@@ -76,12 +80,29 @@ fn sorted(names: Vec<&'static str>) -> Vec<String> {
     owned
 }
 
-/// The names of the handlers that the latest starts returned: the plugin's,
-/// and each feature's by its ID.
+/// The names of the handlers and the tool specs that the latest starts
+/// returned: the plugin's, and each feature's by its ID.
 #[derive(Debug, Default)]
 struct Handed {
     plugin: Option<Names>,
+    plugin_tools: Vec<ToolSpec>,
     features: BTreeMap<String, Names>,
+    feature_tools: BTreeMap<String, Vec<ToolSpec>>,
+}
+
+/// Collects every static tool spec and offered executor tool spec from
+/// `contributions`.
+fn contributed_tools(contributions: &Contributions) -> Vec<ToolSpec> {
+    let mut specs: Vec<ToolSpec> = contributions
+        .entries::<Tools>()
+        .map(|tool| tool.spec.clone())
+        .collect();
+    specs.extend(
+        contributions
+            .entries::<Executors>()
+            .filter_map(|executor| executor.tool()),
+    );
+    specs
 }
 
 type Record = Arc<Mutex<Handed>>;
@@ -116,7 +137,12 @@ impl Plugin for Recorder {
                 started.handlers.command_names(),
                 started.handlers.channel_names(),
             );
-            handed.lock().unwrap_or_else(PoisonError::into_inner).plugin = Some(names);
+            let tools = contributed_tools(&started.contributions);
+            {
+                let mut record = handed.lock().unwrap_or_else(PoisonError::into_inner);
+                record.plugin = Some(names);
+                record.plugin_tools = tools;
+            }
             started.instance = Box::new(RecordingInstance {
                 instance: started.instance,
                 handed,
@@ -156,11 +182,12 @@ impl Instance for RecordingInstance {
                 started.handlers.command_names(),
                 started.handlers.channel_names(),
             );
-            handed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .features
-                .insert(feature, names);
+            let tools = contributed_tools(&started.contributions);
+            {
+                let mut record = handed.lock().unwrap_or_else(PoisonError::into_inner);
+                record.features.insert(feature.clone(), names);
+                record.feature_tools.insert(feature, tools);
+            }
             Ok(started)
         })
     }
@@ -207,12 +234,12 @@ pub async fn conformance(entry: PluginEntry, options: HostOptions) -> Vec<String
         ));
         return problems;
     }
-    let started = handed
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .plugin
-        .clone();
+    let (started, plugin_tools) = {
+        let record = handed.lock().unwrap_or_else(PoisonError::into_inner);
+        (record.plugin.clone(), record.plugin_tools.clone())
+    };
     problems.extend(handler_problems("the start", &own, started.as_ref()));
+    problems.extend(strict_tool_schema_problems(&plugin_tools));
     problems.extend(refusals_of_unknown_fields(&hosted, &own).await);
     problems.extend(management_problems(&hosted).await);
     for feature in manifest.features.keys() {
@@ -267,14 +294,20 @@ async fn feature_problems(
         ));
         return problems;
     }
-    let started = handed
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .features
-        .get(feature)
-        .cloned();
+    let (started, feature_tools) = {
+        let record = handed.lock().unwrap_or_else(PoisonError::into_inner);
+        (
+            record.features.get(feature).cloned(),
+            record
+                .feature_tools
+                .get(feature)
+                .cloned()
+                .unwrap_or_default(),
+        )
+    };
     let subject = format!("the start of the feature {feature}");
     problems.extend(handler_problems(&subject, names, started.as_ref()));
+    problems.extend(strict_tool_schema_problems(&feature_tools));
     problems.extend(refusals_of_unknown_fields(hosted, names).await);
     problems.extend(management_problems(hosted).await);
     let off = hosted.turn_feature_off(feature).await;
@@ -449,6 +482,30 @@ async fn management_problems(hosted: &HostedPlugin) -> Vec<String> {
             )),
         }
     }
+    problems
+}
+
+/// Checks that every tool claiming a strict schema conforms to the strict
+/// JSON Schema subset enforced by providers such as OpenAI (after adding the
+/// core's `activity` parameter, as sent on the wire).
+fn strict_tool_schema_problems(tools: &[ToolSpec]) -> Vec<String> {
+    let mut problems = Vec::new();
+
+    for spec in tools {
+        if !spec.strict {
+            continue;
+        }
+
+        let wire_schema = with_activity(&spec.parameters);
+
+        for issue in check_strict_schema(&wire_schema) {
+            problems.push(format!(
+                "strict tool {} has an invalid schema ({issue})",
+                spec.name
+            ));
+        }
+    }
+
     problems
 }
 

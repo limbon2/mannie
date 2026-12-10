@@ -90,12 +90,32 @@ fn normalize_schema(schema: &mut Value) {
     let Some(fields) = schema.as_object_mut() else {
         return;
     };
-    fields.remove("title");
-    fields.remove("format");
-    fields.remove("minimum");
-    fields.remove("maximum");
-    fields.remove("minItems");
-    fields.remove("maxItems");
+    for keyword in [
+        "$schema",
+        "title",
+        "format",
+        "pattern",
+        "default",
+        "examples",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+    ] {
+        fields.remove(keyword);
+    }
+    if let Some(value) = fields.remove("const") {
+        if !fields.contains_key("type")
+            && let Some(kind) = json_scalar_type(&value)
+        {
+            fields.insert("type".into(), Value::String(kind.to_owned()));
+        }
+        fields.insert("enum".into(), Value::Array(vec![value]));
+    }
     if let Some(variants) = fields.remove("oneOf") {
         fields.insert("anyOf".into(), variants);
     }
@@ -110,6 +130,17 @@ fn normalize_schema(schema: &mut Value) {
         let required = properties.keys().cloned().map(Value::String).collect();
         fields.insert("required".into(), Value::Array(required));
         fields.insert("additionalProperties".into(), Value::Bool(false));
+    }
+}
+
+fn json_scalar_type(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::String(_) => Some("string"),
+        Value::Bool(_) => Some("boolean"),
+        Value::Number(number) if number.is_i64() || number.is_u64() => Some("integer"),
+        Value::Number(_) => Some("number"),
+        Value::Null => Some("null"),
+        Value::Array(_) | Value::Object(_) => None,
     }
 }
 

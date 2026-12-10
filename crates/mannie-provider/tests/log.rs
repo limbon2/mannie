@@ -173,3 +173,46 @@ async fn an_answer_that_is_not_an_event_stream_is_logged_by_its_type_and_code() 
     // holds it.
     assert!(!warning.contains("planted words"), "{warning}");
 }
+
+#[tokio::test]
+async fn a_stream_error_logs_metadata_and_request_id_at_warn_and_redacts_secrets() {
+    const WORDS: &str = "the owner's planted words";
+    let (captured, _guard) = capture();
+    let server = FixtureServer::start().await.unwrap();
+    let mut response = FixtureResponse::event_stream(format!(
+        "event: response.failed\n\
+         data: {{\"type\":\"response.failed\",\"response\":{{\"id\":\"resp_fail\",\"status\":\"failed\",\"error\":{{\"code\":\"invalid_json_schema\",\"type\":\"invalid_request_error\",\"param\":\"tools[0].parameters\",\"message\":\"{WORDS} {PLANTED}\"}}}}}}\n\n"
+    ));
+    response
+        .headers
+        .push(("x-request-id".to_owned(), format!("req_123_{PLANTED}")));
+    server.respond(response);
+
+    let error = first_error(&server).await;
+
+    assert_eq!(
+        error,
+        Some(ProviderError::Permanent(RunFailure::BadRequest {
+            status: 400
+        }))
+    );
+    let warning = captured.line("the provider ended the stream with an error");
+
+    for expected in [
+        "WARN",
+        "response.failed",
+        "run.bad_request",
+        "invalid_json_schema",
+        "invalid_request_error",
+        "tools[0].parameters",
+        "req_123_[REDACTED]",
+    ] {
+        assert!(warning.contains(expected), "{warning}");
+    }
+    assert!(!warning.contains(WORDS), "{warning}");
+
+    let log = captured.text();
+    assert!(log.contains("the provider's stream error message"), "{log}");
+    assert!(log.contains("[REDACTED]"), "{log}");
+    assert!(!log.contains(PLANTED), "{log}");
+}

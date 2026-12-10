@@ -10,7 +10,7 @@ use futures_util::{Stream, StreamExt};
 use mannie_types::run::RunFailure;
 use mannie_types::secret::Secret;
 use reqwest::RequestBuilder;
-use reqwest::header::CONTENT_TYPE;
+use reqwest::header::{CONTENT_TYPE, HeaderMap};
 
 use crate::errors::{self, Context, ErrorDetails};
 use crate::provider::{EventStream, ProviderError, ProviderEvent};
@@ -33,6 +33,9 @@ pub(crate) enum Flow {
 
 /// Turns the events of one API into normalized events.
 pub(crate) trait Translator: Send + 'static {
+    /// Records response metadata once the stream opens (such as `x-request-id`).
+    fn on_open(&mut self, _request_id: Option<String>) {}
+
     /// Handles one event.
     fn event(
         &mut self,
@@ -119,7 +122,10 @@ impl<T: Translator> Driver<T> {
                 )
                 .await;
                 match opened {
-                    Ok(body) => self.body = Some(body),
+                    Ok(stream) => {
+                        self.translator.on_open(stream.request_id);
+                        self.body = Some(stream.body);
+                    }
                     Err(error) => self.fail(error),
                 }
                 continue;
@@ -207,6 +213,12 @@ impl<T: Translator> Driver<T> {
     }
 }
 
+/// An opened event stream along with safe response metadata for diagnostics.
+struct OpenedStream {
+    body: Body,
+    request_id: Option<String>,
+}
+
 /// Sends the request and checks the response before its body is read. It
 /// borrows the driver's fields one by one, so that the stream stays `Send`.
 async fn open(
@@ -215,12 +227,13 @@ async fn open(
     quirks: &Quirks,
     credential: Option<&Secret>,
     request: RequestBuilder,
-) -> Result<Body, ProviderError> {
+) -> Result<OpenedStream, ProviderError> {
     let response = tokio::time::timeout(client.timeouts().headers, request.send())
         .await
         .map_err(|_elapsed| timed_out())?
         .map_err(|error| transport_failure(&error))?;
     let status = response.status();
+    let request_id = header_request_id(response.headers(), credential);
     if !status.is_success() {
         let headers = response.headers().clone();
         let body = read_error_body(response, client.timeouts().idle).await;
@@ -240,12 +253,14 @@ async fn open(
             code = code.as_deref(),
             kind = kind.as_deref(),
             param = param.as_deref(),
+            request_id = request_id.as_deref(),
             "the provider refused the call"
         );
         tracing::debug!(
             status = status.as_u16(),
             code = code.as_deref(),
             param = param.as_deref(),
+            request_id = request_id.as_deref(),
             message = loggable(details.message.as_deref(), credential).as_deref(),
             "the provider's refusal message"
         );
@@ -272,22 +287,77 @@ async fn open(
         let body = read_error_body(response, ANSWER_WAIT).await;
         let details = ErrorDetails::from_body(&body);
         let shown_type = content_type.as_deref().map(log_label);
+        let code = loggable(details.code.as_deref(), credential).map(|value| log_label(&value));
+        let kind = loggable(details.kind.as_deref(), credential).map(|value| log_label(&value));
+        let param = loggable(details.param.as_deref(), credential).map(|value| log_label(&value));
         tracing::warn!(
             status = status.as_u16(),
             content_type = shown_type.as_deref(),
             bytes = body.len(),
-            code = details.code.as_deref(),
-            kind = details.kind.as_deref(),
-            param = details.param.as_deref(),
+            code = code.as_deref(),
+            kind = kind.as_deref(),
+            param = param.as_deref(),
+            request_id = request_id.as_deref(),
             "the provider answered without an event stream"
         );
         tracing::debug!(
+            request_id = request_id.as_deref(),
             message = loggable(details.message.as_deref(), credential).as_deref(),
             "the provider's answer without an event stream"
         );
         return Err(ProviderError::Permanent(RunFailure::InvalidResponse));
     }
-    Ok(Box::pin(response.bytes_stream()))
+    Ok(OpenedStream {
+        body: Box::pin(response.bytes_stream()),
+        request_id,
+    })
+}
+
+/// Logs an error received inside an opened event stream. Metadata goes to
+/// `warn`, the message goes only to `debug`, and every server-chosen value is
+/// scrubbed of the call's credential and capped in length.
+pub(crate) fn log_stream_error(
+    event: &str,
+    details: &ErrorDetails,
+    error: &ProviderError,
+    request_id: Option<&str>,
+    credential: Option<&Secret>,
+) {
+    let event = log_label(event);
+    let code = loggable(details.code.as_deref(), credential).map(|value| log_label(&value));
+    let kind = loggable(details.kind.as_deref(), credential).map(|value| log_label(&value));
+    let param = loggable(details.param.as_deref(), credential).map(|value| log_label(&value));
+    tracing::warn!(
+        event = %event,
+        failure = error.failure().code(),
+        code = code.as_deref(),
+        kind = kind.as_deref(),
+        param = param.as_deref(),
+        request_id,
+        "the provider ended the stream with an error"
+    );
+    tracing::debug!(
+        event = %event,
+        failure = error.failure().code(),
+        code = code.as_deref(),
+        kind = kind.as_deref(),
+        param = param.as_deref(),
+        request_id,
+        message = loggable(details.message.as_deref(), credential).as_deref(),
+        "the provider's stream error message"
+    );
+}
+
+/// Reads the provider's request ID header (`x-request-id` or `request-id`),
+/// scrubbed of any echoed credential and capped to a loggable length.
+fn header_request_id(headers: &HeaderMap, credential: Option<&Secret>) -> Option<String> {
+    let raw = headers
+        .get("x-request-id")
+        .or_else(|| headers.get("request-id"))
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    loggable(Some(raw), credential).map(|value| log_label(&value))
 }
 
 /// A name that the server chose, such as a content type or an event's type,

@@ -14,6 +14,7 @@ use mannie_plugin_harness::host::{CallFailure, HostOptions, HostedPlugin};
 use mannie_plugin_harness::types::PluginState;
 use mannie_plugin_sdk::BoxFuture;
 use mannie_plugin_sdk::context::{FeatureContext, StartContext};
+use mannie_plugin_sdk::contributions::Contributions;
 use mannie_plugin_sdk::error::{FEATURE_UNKNOWN, StartFailure};
 use mannie_plugin_sdk::ipc::{
     ChannelMessage, ChannelSpec, CommandSpec, Handlers, HostRefusal, InputRefusal, Interface,
@@ -21,6 +22,10 @@ use mannie_plugin_sdk::ipc::{
 };
 use mannie_plugin_sdk::plugin::{
     FeatureInstance, FeatureStarted, Instance, Plugin, PluginEntry, Started,
+};
+use mannie_plugin_sdk::points::tools::{
+    AgentSelector, PluginTool, Tool, ToolAccess, ToolCall, ToolExecution, ToolRefusal, ToolResult,
+    ToolSpec, Tools,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -154,6 +159,46 @@ enum Breach {
     LenientInput,
     /// Its error code is a host code.
     ShadowedCode,
+    /// Its tool claims strict mode while omitting a property from `required`.
+    InvalidStrictToolSchema,
+    /// Its tool opts out of strict mode explicitly.
+    LooseToolSchema,
+}
+
+#[derive(Debug)]
+struct SchemaTool {
+    strict: bool,
+}
+
+impl Tool for SchemaTool {
+    fn spec(&self) -> ToolSpec {
+        let spec = ToolSpec::new(
+            "greeter_say",
+            "Says a greeting.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string" },
+                    "count": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["target"],
+                "additionalProperties": false
+            }),
+        );
+        if self.strict {
+            spec
+        } else {
+            spec.with_loose_schema()
+        }
+    }
+
+    fn prepare(&self, _call: ToolCall) -> BoxFuture<'static, Result<Vec<ToolAccess>, ToolRefusal>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn execute(&self, _execution: ToolExecution) -> BoxFuture<'static, ToolResult> {
+        Box::pin(std::future::ready(ToolResult::new("ok")))
+    }
 }
 
 #[derive(Debug)]
@@ -179,9 +224,10 @@ impl Plugin for Greeter {
         let interface = match self.breach {
             Breach::LenientInput => Interface::new().command::<LenientGreetCommand>(),
             Breach::ShadowedCode => Interface::new().command::<ShadowingGreetCommand>(),
-            Breach::None | Breach::MissingChannelHandler => {
-                Interface::new().command::<GreetCommand>()
-            }
+            Breach::None
+            | Breach::MissingChannelHandler
+            | Breach::InvalidStrictToolSchema
+            | Breach::LooseToolSchema => Interface::new().command::<GreetCommand>(),
         };
         interface.channel::<TicksChannel>()
     }
@@ -196,10 +242,12 @@ impl Plugin for Greeter {
                     std::future::ready(Ok(greeting(Some(input.name))))
                 })
             }
-            Breach::None | Breach::MissingChannelHandler => Handlers::new()
-                .command::<GreetCommand, _, _>(|input| {
-                    std::future::ready(Ok(greeting(Some(input.name))))
-                }),
+            Breach::None
+            | Breach::MissingChannelHandler
+            | Breach::InvalidStrictToolSchema
+            | Breach::LooseToolSchema => Handlers::new().command::<GreetCommand, _, _>(|input| {
+                std::future::ready(Ok(greeting(Some(input.name))))
+            }),
         };
         let handlers = if self.breach == Breach::MissingChannelHandler {
             handlers
@@ -208,9 +256,20 @@ impl Plugin for Greeter {
                 std::future::ready(Ok(stream::iter([1, 2, 3]).boxed()))
             })
         };
-        Box::pin(std::future::ready(Ok(
-            Started::new(GreeterInstance).with_handlers(handlers)
-        )))
+        let mut started = Started::new(GreeterInstance).with_handlers(handlers);
+        if matches!(
+            self.breach,
+            Breach::InvalidStrictToolSchema | Breach::LooseToolSchema
+        ) {
+            let tool = PluginTool::new(
+                Arc::new(SchemaTool {
+                    strict: self.breach == Breach::InvalidStrictToolSchema,
+                }),
+                AgentSelector::Every,
+            );
+            started = started.with_contributions(Contributions::new().add::<Tools>(tool));
+        }
+        Box::pin(std::future::ready(Ok(started)))
     }
 }
 
@@ -293,6 +352,29 @@ async fn the_check_reports_a_code_of_the_host() {
         problems[0].starts_with("the interface is refused"),
         "{problems:#?}"
     );
+}
+
+#[tokio::test]
+async fn the_check_reports_an_invalid_strict_tool_schema_and_allows_loose_schemas() {
+    let problems = conformance(greeter(Breach::InvalidStrictToolSchema), HostOptions::new()).await;
+
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("strict tool greeter_say")
+                && problem.contains("must be listed in \"required\"")),
+        "{problems:#?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("strict tool greeter_say")
+                && problem.contains("\"minimum\"")),
+        "{problems:#?}"
+    );
+
+    let loose = conformance(greeter(Breach::LooseToolSchema), HostOptions::new()).await;
+    assert_eq!(loose, Vec::<String>::new());
 }
 
 /// `farewell`: a farewell for a name, a command of the feature `farewell`.

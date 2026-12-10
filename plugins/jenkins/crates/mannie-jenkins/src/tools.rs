@@ -844,9 +844,11 @@ impl Tool for ReadBuildLogTool {
                         "description": "Positive build number or permalink (`lastBuild`, `lastFailedBuild`, etc.)."
                     },
                     "mode": {
-                        "type": ["string", "null"],
-                        "enum": ["tail", "head", "search", null],
-                        "description": "How to slice the log: `tail` (default), `head`, or `search`."
+                        "anyOf": [
+                            { "type": "string", "enum": ["tail", "head", "search"] },
+                            { "type": "null" }
+                        ],
+                        "description": "How to slice the log: `tail` (default), `head`, or `search`, or null for default."
                     },
                     "startLine": {
                         "type": ["integer", "null"],
@@ -1751,9 +1753,11 @@ impl Tool for StopBuildTool {
                         "description": "Positive build number to stop."
                     },
                     "mode": {
-                        "type": ["string", "null"],
-                        "enum": ["stop", "term", "kill", null],
-                        "description": "Stop mode: `stop` (default), `term`, or `kill`."
+                        "anyOf": [
+                            { "type": "string", "enum": ["stop", "term", "kill"] },
+                            { "type": "null" }
+                        ],
+                        "description": "Stop mode: `stop` (default), `term`, or `kill`, or null for default."
                     }
                 },
                 "required": ["server", "jobPath", "buildNumber", "mode"],

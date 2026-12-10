@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-use mannie_tools::{PermissionClass, ToolRegistry, with_activity};
+use mannie_tools::{PermissionClass, ToolRegistry, check_strict_schema, with_activity};
 use serde_json::{Value, json};
 
 fn fixture() -> PathBuf {
@@ -65,13 +65,7 @@ fn every_schema_is_strict() {
         panic!("the definitions are a list");
     };
     for tool in &tools {
-        let parameters = &tool["parameters"];
-        assert_eq!(parameters["type"], "object", "{tool}");
-        assert_eq!(parameters["additionalProperties"], false, "{tool}");
-        let properties = parameters["properties"].as_object().unwrap();
-        let required = parameters["required"].as_array().unwrap();
-        assert_eq!(properties.len(), required.len(), "{tool}");
-        assert!(parameters.get("$schema").is_none(), "{tool}");
-        assert!(!parameters.to_string().contains("$ref"), "{tool}");
+        let problems = check_strict_schema(&tool["parameters"]);
+        assert!(problems.is_empty(), "{tool}: {problems:?}");
     }
 }

@@ -307,10 +307,11 @@ impl Tool for ListVmsTool {
                 "type": "object",
                 "properties": {
                     "server": {
-                        "type": "string",
-                        "description": "Optional Proxmox server name or ID to filter by."
+                        "type": ["string", "null"],
+                        "description": "Optional Proxmox server name or ID to filter by, or null for all servers."
                     }
                 },
+                "required": ["server"],
                 "additionalProperties": false
             }),
         )
@@ -416,7 +417,7 @@ impl Tool for GetVmConfigTool {
                 "type": "object",
                 "properties": {
                     "server": { "type": "string", "description": "Proxmox server name or ID." },
-                    "vmid": { "type": "integer", "minimum": 1, "description": "Allowed QEMU VMID." }
+                    "vmid": { "type": "integer", "description": "Allowed QEMU VMID (positive integer)." }
                 },
                 "required": ["server", "vmid"],
                 "additionalProperties": false
@@ -568,11 +569,11 @@ impl Tool for ListIsosTool {
                 "type": "object",
                 "properties": {
                     "server": { "type": "string", "description": "Proxmox server name or ID." },
-                    "vmid": { "type": "integer", "minimum": 1, "description": "Allowed QEMU VMID (determines the node)." },
-                    "node": { "type": "string", "description": "Proxmox node name (must host at least one allowed VM)." },
-                    "storage": { "type": "string", "description": "Optional Proxmox storage ID to filter by." }
+                    "vmid": { "type": ["integer", "null"], "description": "Allowed QEMU VMID (positive integer, determines the node), or null when naming node." },
+                    "node": { "type": ["string", "null"], "description": "Proxmox node name (must host at least one allowed VM), or null when naming vmid." },
+                    "storage": { "type": ["string", "null"], "description": "Optional Proxmox storage ID to filter by, or null for all storages." }
                 },
-                "required": ["server"],
+                "required": ["server", "vmid", "node", "storage"],
                 "additionalProperties": false
             }),
         )
@@ -777,11 +778,11 @@ impl Tool for AttachIsoTool {
                 "type": "object",
                 "properties": {
                     "server": { "type": "string", "description": "Proxmox server name or ID." },
-                    "vmid": { "type": "integer", "minimum": 1, "description": "Allowed QEMU VMID." },
+                    "vmid": { "type": "integer", "description": "Allowed QEMU VMID (positive integer)." },
                     "volid": { "type": "string", "description": "ISO volume ID from proxmox_list_isos (e.g. local:iso/debian.iso)." },
-                    "device": { "type": "string", "description": "CD-ROM device slot (default: ide2)." }
+                    "device": { "type": ["string", "null"], "description": "CD-ROM device slot, or null for default (ide2)." }
                 },
-                "required": ["server", "vmid", "volid"],
+                "required": ["server", "vmid", "volid", "device"],
                 "additionalProperties": false
             }),
         )
@@ -897,10 +898,10 @@ impl Tool for EjectIsoTool {
                 "type": "object",
                 "properties": {
                     "server": { "type": "string", "description": "Proxmox server name or ID." },
-                    "vmid": { "type": "integer", "minimum": 1, "description": "Allowed QEMU VMID." },
-                    "device": { "type": "string", "description": "CD-ROM device slot (default: ide2)." }
+                    "vmid": { "type": "integer", "description": "Allowed QEMU VMID (positive integer)." },
+                    "device": { "type": ["string", "null"], "description": "CD-ROM device slot, or null for default (ide2)." }
                 },
-                "required": ["server", "vmid"],
+                "required": ["server", "vmid", "device"],
                 "additionalProperties": false
             }),
         )
@@ -1030,13 +1031,11 @@ impl Tool for SetBootOrderTool {
                 "type": "object",
                 "properties": {
                     "server": { "type": "string", "description": "Proxmox server name or ID." },
-                    "vmid": { "type": "integer", "minimum": 1, "description": "Allowed QEMU VMID." },
+                    "vmid": { "type": "integer", "description": "Allowed QEMU VMID (positive integer)." },
                     "order": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "minItems": 1,
-                        "maxItems": 16,
-                        "description": "Ordered list of QEMU boot devices (e.g. [\"ide2\", \"scsi0\"])."
+                        "description": "Ordered list of 1 to 16 QEMU boot devices (e.g. [\"ide2\", \"scsi0\"])."
                     }
                 },
                 "required": ["server", "vmid", "order"],
@@ -1160,18 +1159,18 @@ impl Tool for VmPowerTool {
                 "type": "object",
                 "properties": {
                     "server": { "type": "string", "description": "Proxmox server name or ID." },
-                    "vmid": { "type": "integer", "minimum": 1, "description": "Allowed QEMU VMID." },
+                    "vmid": { "type": "integer", "description": "Allowed QEMU VMID (positive integer)." },
                     "action": {
                         "type": "string",
                         "enum": ["start", "shutdown", "reboot", "stop", "reset"],
                         "description": "Power action to run."
                     },
                     "wait": {
-                        "type": "boolean",
-                        "description": "Wait for the Proxmox task to finish (default: true)."
+                        "type": ["boolean", "null"],
+                        "description": "Wait for the Proxmox task to finish, or null for default (true)."
                     }
                 },
-                "required": ["server", "vmid", "action"],
+                "required": ["server", "vmid", "action", "wait"],
                 "additionalProperties": false
             }),
         )
@@ -1341,21 +1340,17 @@ impl Tool for VncScreenshotTool {
                 "type": "object",
                 "properties": {
                     "server": { "type": "string", "description": "Proxmox server name or ID." },
-                    "vmid": { "type": "integer", "minimum": 1, "description": "Allowed QEMU VMID." },
+                    "vmid": { "type": "integer", "description": "Allowed QEMU VMID (positive integer)." },
                     "delay_ms": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 60000,
-                        "description": "Optional unconditional pause in milliseconds before capturing (up to 60000). Prefer this over wait_for_change_ms when a blinking cursor or spinner would otherwise trigger early return."
+                        "type": ["integer", "null"],
+                        "description": "Optional unconditional pause in milliseconds before capturing (0 to 60000), or null. Prefer this over wait_for_change_ms when a blinking cursor or spinner would otherwise trigger early return."
                     },
                     "wait_for_change_ms": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 10000,
-                        "description": "Optional milliseconds to wait for any pixel change before capturing (returns early on first change; max 10000)."
+                        "type": ["integer", "null"],
+                        "description": "Optional milliseconds to wait for any pixel change before capturing (returns early on first change; 0 to 10000), or null."
                     }
                 },
-                "required": ["server", "vmid"],
+                "required": ["server", "vmid", "delay_ms", "wait_for_change_ms"],
                 "additionalProperties": false
             }),
         )
@@ -1502,21 +1497,38 @@ impl Tool for VncPointerTool {
                 "type": "object",
                 "properties": {
                     "server": { "type": "string", "description": "Proxmox server name or ID." },
-                    "vmid": { "type": "integer", "minimum": 1, "description": "Allowed QEMU VMID." },
+                    "vmid": { "type": "integer", "description": "Allowed QEMU VMID (positive integer)." },
                     "action": {
                         "type": "string",
                         "enum": ["move", "click", "double_click", "right_click", "middle_click", "down", "up", "scroll"],
                         "description": "Pointer gesture to perform."
                     },
-                    "x": { "type": "integer", "minimum": 0, "maximum": 4095, "description": "X coordinate in VNC pixels." },
-                    "y": { "type": "integer", "minimum": 0, "maximum": 4095, "description": "Y coordinate in VNC pixels." },
-                    "button": { "type": "string", "enum": ["left", "middle", "right"], "description": "Mouse button for click/down (default: left)." },
-                    "scroll_delta": { "type": "integer", "description": "Positive scrolls up, negative scrolls down." },
-                    "delay_ms": { "type": "integer", "minimum": 0, "maximum": 60000, "description": "Optional unconditional pause in milliseconds after the gesture and before capturing the screenshot (up to 60000)." },
-                    "wait_for_change_ms": { "type": "integer", "minimum": 0, "maximum": 10000, "description": "Optional milliseconds to wait for screen change." },
-                    "screenshot": { "type": "boolean", "description": "Return a screenshot after the gesture (default: true)." }
+                    "x": { "type": "integer", "description": "X coordinate in VNC pixels (0 to 4095)." },
+                    "y": { "type": "integer", "description": "Y coordinate in VNC pixels (0 to 4095)." },
+                    "button": {
+                        "anyOf": [
+                            { "type": "string", "enum": ["left", "middle", "right"] },
+                            { "type": "null" }
+                        ],
+                        "description": "Mouse button for click/down, or null for default (left)."
+                    },
+                    "scroll_delta": { "type": ["integer", "null"], "description": "Positive scrolls up, negative scrolls down, or null when not scrolling." },
+                    "delay_ms": { "type": ["integer", "null"], "description": "Optional unconditional pause in milliseconds after the gesture and before capturing the screenshot (0 to 60000), or null." },
+                    "wait_for_change_ms": { "type": ["integer", "null"], "description": "Optional milliseconds to wait for screen change (0 to 10000), or null." },
+                    "screenshot": { "type": ["boolean", "null"], "description": "Return a screenshot after the gesture, or null for default (true)." }
                 },
-                "required": ["server", "vmid", "action", "x", "y"],
+                "required": [
+                    "server",
+                    "vmid",
+                    "action",
+                    "x",
+                    "y",
+                    "button",
+                    "scroll_delta",
+                    "delay_ms",
+                    "wait_for_change_ms",
+                    "screenshot"
+                ],
                 "additionalProperties": false
             }),
         )
@@ -1725,20 +1737,30 @@ impl Tool for VncKeyboardTool {
                 "type": "object",
                 "properties": {
                     "server": { "type": "string", "description": "Proxmox server name or ID." },
-                    "vmid": { "type": "integer", "minimum": 1, "description": "Allowed QEMU VMID." },
-                    "text": { "type": "string", "description": "Non-secret text to type." },
-                    "key": { "type": "string", "description": "Single named key or character (e.g. Enter, Tab, Escape, Down, F2)." },
-                    "combo": { "type": "string", "description": "Key combination (e.g. Ctrl+Alt+Delete, Alt+F2, Ctrl+c)." },
+                    "vmid": { "type": "integer", "description": "Allowed QEMU VMID (positive integer)." },
+                    "text": { "type": ["string", "null"], "description": "Non-secret text to type, or null." },
+                    "key": { "type": ["string", "null"], "description": "Single named key or character (e.g. Enter, Tab, Escape, Down, F2), or null." },
+                    "combo": { "type": ["string", "null"], "description": "Key combination (e.g. Ctrl+Alt+Delete, Alt+F2, Ctrl+c), or null." },
                     "keys": {
-                        "type": "array",
+                        "type": ["array", "null"],
                         "items": { "type": "string" },
-                        "description": "Ordered sequence of keys or chords."
+                        "description": "Ordered sequence of keys or chords, or null."
                     },
-                    "delay_ms": { "type": "integer", "minimum": 0, "maximum": 60000, "description": "Optional unconditional pause in milliseconds after sending input and before capturing the screenshot (up to 60000)." },
-                    "wait_for_change_ms": { "type": "integer", "minimum": 0, "maximum": 10000, "description": "Optional milliseconds to wait for screen change." },
-                    "screenshot": { "type": "boolean", "description": "Return a screenshot after typing (default: true)." }
+                    "delay_ms": { "type": ["integer", "null"], "description": "Optional unconditional pause in milliseconds after sending input and before capturing the screenshot (0 to 60000), or null." },
+                    "wait_for_change_ms": { "type": ["integer", "null"], "description": "Optional milliseconds to wait for screen change (0 to 10000), or null." },
+                    "screenshot": { "type": ["boolean", "null"], "description": "Return a screenshot after typing, or null for default (true)." }
                 },
-                "required": ["server", "vmid"],
+                "required": [
+                    "server",
+                    "vmid",
+                    "text",
+                    "key",
+                    "combo",
+                    "keys",
+                    "delay_ms",
+                    "wait_for_change_ms",
+                    "screenshot"
+                ],
                 "additionalProperties": false
             }),
         )
@@ -1867,7 +1889,7 @@ impl Tool for VncCloseTool {
                 "type": "object",
                 "properties": {
                     "server": { "type": "string", "description": "Proxmox server name or ID." },
-                    "vmid": { "type": "integer", "minimum": 1, "description": "Allowed QEMU VMID." }
+                    "vmid": { "type": "integer", "description": "Allowed QEMU VMID (positive integer)." }
                 },
                 "required": ["server", "vmid"],
                 "additionalProperties": false
@@ -1929,9 +1951,12 @@ impl Tool for VncCloseTool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::{
-        VncKeyboardArgs, is_valid_boot_device, is_valid_cdrom_device, is_valid_iso_volid,
-        parse_keyboard_input, validate_vnc_waits,
+        AttachIsoArgs, EjectIsoArgs, ListIsosArgs, ListVmsArgs, VmPowerArgs, VncKeyboardArgs,
+        VncPointerArgs, VncScreenshotArgs, is_valid_boot_device, is_valid_cdrom_device,
+        is_valid_iso_volid, parse_args, parse_keyboard_input, validate_vnc_waits,
     };
 
     #[test]
@@ -1999,5 +2024,110 @@ mod tests {
         };
         let (strokes, _) = parse_keyboard_input(&submit).unwrap();
         assert_eq!(strokes.len(), 7);
+    }
+
+    #[test]
+    fn strict_nullable_arguments_accept_explicit_nulls() {
+        let list_vms: ListVmsArgs = parse_args(&json!({ "server": null }).to_string()).unwrap();
+        assert!(list_vms.server.is_none());
+
+        let list_isos: ListIsosArgs = parse_args(
+            &json!({
+                "server": "lab",
+                "vmid": 100,
+                "node": null,
+                "storage": null
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(list_isos.vmid, Some(100));
+        assert!(list_isos.node.is_none());
+        assert!(list_isos.storage.is_none());
+
+        let attach: AttachIsoArgs = parse_args(
+            &json!({
+                "server": "lab",
+                "vmid": 100,
+                "volid": "local:iso/debian.iso",
+                "device": null
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(attach.device.is_none());
+
+        let eject: EjectIsoArgs = parse_args(
+            &json!({
+                "server": "lab",
+                "vmid": 100,
+                "device": null
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(eject.device.is_none());
+
+        let power: VmPowerArgs = parse_args(
+            &json!({
+                "server": "lab",
+                "vmid": 100,
+                "action": "start",
+                "wait": null
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(power.wait.is_none());
+
+        let screenshot: VncScreenshotArgs = parse_args(
+            &json!({
+                "server": "lab",
+                "vmid": 100,
+                "delay_ms": null,
+                "wait_for_change_ms": null
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(screenshot.delay_ms.is_none());
+        assert!(screenshot.wait_for_change_ms.is_none());
+
+        let pointer: VncPointerArgs = parse_args(
+            &json!({
+                "server": "lab",
+                "vmid": 100,
+                "action": "click",
+                "x": 10,
+                "y": 20,
+                "button": null,
+                "scroll_delta": null,
+                "delay_ms": null,
+                "wait_for_change_ms": null,
+                "screenshot": null
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(pointer.button.is_none());
+        assert!(pointer.screenshot.is_none());
+
+        let keyboard: VncKeyboardArgs = parse_args(
+            &json!({
+                "server": "lab",
+                "vmid": 100,
+                "text": "hello",
+                "key": null,
+                "combo": null,
+                "keys": null,
+                "delay_ms": null,
+                "wait_for_change_ms": null,
+                "screenshot": null
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(keyboard.text.as_deref(), Some("hello"));
+        assert!(keyboard.keys.is_none());
     }
 }

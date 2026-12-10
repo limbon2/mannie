@@ -331,12 +331,23 @@ fn a_failed_response_and_an_error_event_are_classified() {
         &[json!({ "type": "response.failed", "response": { "error": {
             "code": "context_length_exceeded", "message": "too long" } } })],
     );
+    let (_, bad_schema) = feed(
+        &mut translator(),
+        &[json!({ "type": "response.failed", "response": { "error": {
+            "code": "invalid_json_schema", "param": "tools[0].parameters", "message": "missing required" } } })],
+    );
     let (_, server) = feed(
         &mut translator(),
         &[json!({ "type": "error", "code": "server_error", "message": "boom" })],
     );
 
     assert_eq!(overflow, Err(ProviderError::ContextOverflow));
+    assert_eq!(
+        bad_schema,
+        Err(ProviderError::Permanent(RunFailure::BadRequest {
+            status: 400
+        }))
+    );
     assert_eq!(
         server,
         Err(ProviderError::Transient {
