@@ -9,6 +9,7 @@ import { Key } from 'webdriverio';
 
 import {
   clickWithText,
+  OPEN_CONVERSATION_ROW,
   sendMessage,
   startNewConversation,
   waitForCompleteReply,
@@ -136,7 +137,10 @@ describe('the ChatGPT plan', () => {
     expect(first?.authorization).toMatch(/^Bearer plan-access-/u);
     expect(first?.body).toMatchObject({ model: PLAN_MODEL, reasoning: { effort: 'high' } });
     expect(first?.body).not.toHaveProperty('max_output_tokens');
-    const firstChat = await browser.getUrl();
+    const firstConversationId = await $(OPEN_CONVERSATION_ROW).getAttribute('data-conversation');
+    if (firstConversationId === null) {
+      throw new Error('The active sidebar row is missing its conversation ID');
+    }
 
     await startNewConversation();
     await waitForShownText(EFFORT_PICKER, 'High');
@@ -151,8 +155,7 @@ describe('the ChatGPT plan', () => {
       reasoning: { effort: 'low' },
     });
 
-    await browser.url(firstChat);
-    await waitForApp();
+    await $(`[data-conversation="${firstConversationId}"] a`).click();
     await waitForShownText(EFFORT_PICKER, 'High');
     await startNewConversation();
     await waitForShownText(EFFORT_PICKER, 'Low');

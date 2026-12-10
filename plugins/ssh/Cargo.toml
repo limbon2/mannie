@@ -37,8 +37,8 @@ russh = { version = "=0.65.1", default-features = false, features = ["ring", "rs
 # The JSON Schema of run_ssh_command's arguments, from the type that reads
 # them.
 schemars = "1.2.3"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
 thiserror = "2.0.21"
 tokio = "1.53.2"

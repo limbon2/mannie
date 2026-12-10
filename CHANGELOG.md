@@ -8,6 +8,10 @@ All notable changes to Mannie are recorded in this file. The format follows [Kee
 
 - Log redacted SSE stream error metadata and request IDs at `warn` level in `mannie-provider`, classify permanent stream errors (`invalid_request_error`, schema/parameter errors, `model_not_found`, `permission_denied`) without retrying them as HTTP 500 server errors, rewrite `mannie_read_logs`'s nullable `level` enum to strict `anyOf`, and enforce strict JSON Schema validation for every strict core and plugin tool in tests and plugin conformance checks.
 
+### Security
+
+- Update the Rust dependencies for JSON parsing and SSH signatures to address newly reported vulnerabilities.
+
 ## 0.11.1 - 2026-12-01
 
 ### Fixed

@@ -26,8 +26,8 @@ mannie-plugin-harness = { path = "../../crates/mannie-plugin-harness" }
 # The plugin SDK, which the plugin builds on (ADR-0034).
 mannie-plugin-sdk = { path = "../../crates/mannie-plugin-sdk" }
 schemars = "1.2.3"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
