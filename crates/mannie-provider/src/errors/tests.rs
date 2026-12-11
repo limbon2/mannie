@@ -204,6 +204,12 @@ fn errors_inside_a_stream_are_classified_without_a_status() {
         ProviderError::ContextOverflow
     );
     assert_eq!(
+        classify(
+            r#"{"type":"invalid_request_error","code":"context_length_exceeded","message":"x"}"#
+        ),
+        ProviderError::ContextOverflow
+    );
+    assert_eq!(
         classify(r#"{"error":{"code":"insufficient_quota"}}"#),
         ProviderError::Permanent(RunFailure::QuotaExceeded)
     );
@@ -214,6 +220,28 @@ fn errors_inside_a_stream_are_classified_without_a_status() {
             ..
         }
     ));
+    assert_eq!(
+        classify(
+            r#"{"type":"invalid_request_error","code":"model_not_found","message":"missing"}"#
+        ),
+        ProviderError::Permanent(RunFailure::ModelNotFound {
+            model: "gpt-5".to_owned()
+        })
+    );
+    assert_eq!(
+        classify(r#"{"code":"permission_denied","message":"nope"}"#),
+        ProviderError::Permanent(RunFailure::PermissionDenied)
+    );
+    assert_eq!(
+        classify(
+            r#"{"type":"invalid_request_error","code":"invalid_json_schema","param":"tools[0]"}"#
+        ),
+        ProviderError::Permanent(RunFailure::BadRequest { status: 400 })
+    );
+    assert_eq!(
+        classify(r#"{"code":"invalid_function_parameters","message":"missing required"}"#),
+        ProviderError::Permanent(RunFailure::BadRequest { status: 400 })
+    );
     assert_eq!(
         classify(r#"{"error":{"message":"overloaded"}}"#),
         transient(RunFailure::ServerError { status: 500 }, None)

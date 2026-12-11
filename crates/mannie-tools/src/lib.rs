@@ -74,6 +74,7 @@ pub use projects::{Availability, MoveFailure, ProjectFacts, ProjectMoves};
 pub use registry::{RegisterError, ToolRegistry, takes_activity};
 pub use results::{MIN_RESULT_LIMIT_BYTES, RESULT_LIMIT_BYTES, result_limit};
 pub use rules::{command_words, remote_command_words, terminal_command_words};
+pub use schema::check_strict_schema;
 pub use shells::{
     LocalShell, MAX_SETUP_BYTES, SetupRefused, ShellKind, ShellStart, local_shells, shell_start,
 };

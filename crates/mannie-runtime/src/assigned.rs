@@ -708,26 +708,34 @@ impl Runtime {
     /// keeps its own copy of the credential while it works, so the run ends
     /// too, as failed.
     pub async fn revoke_lease(&self, task: &TaskId) -> Result<(), LeaseError> {
+        let stored = self.inner.store.task(task).await;
+
+        if let Ok(Some(stored)) = &stored
+            && stored.state.is_active()
+        {
+            let busy = lock(&self.inner.busy);
+
+            if let Some(Busy::Running(handle)) = busy.get(&stored.conversation_id)
+                && handle.assigned.as_ref() == Some(task)
+            {
+                // Tell the run before deleting the lease so that setup cannot
+                // report a missing credential while processing a revocation.
+                // A full mailbox already holds a command that ends the run.
+                let _delivered = handle.mailbox.try_send(Command::LeaseRevoked);
+                tracing::info!(task = %task, "the master revoked a running task's lease; its run ends");
+            }
+        }
+
         let reference = lease_reference(task);
+
         match in_vault(&self.inner.vault, move |vault| vault.delete(&reference)).await {
             Ok(()) | Err(VaultError::Missing) => {}
             Err(VaultError::Unavailable(_problem)) => return Err(LeaseError::VaultUnavailable),
         }
-        let stored = self
-            .inner
-            .store
-            .task(task)
-            .await
-            .map_err(|error| lease_storage_failure(&error))?;
-        if let Some(stored) = stored.filter(|stored| stored.state.is_active()) {
-            let busy = lock(&self.inner.busy);
-            if let Some(Busy::Running(handle)) = busy.get(&stored.conversation_id) {
-                // A full mailbox already holds a command that ends the run.
-                let _delivered = handle.mailbox.try_send(Command::LeaseRevoked);
-            }
-            tracing::info!(task = %task, "the master revoked a running task's lease; its run ends");
-        }
-        Ok(())
+
+        stored
+            .map(|_| ())
+            .map_err(|error| lease_storage_failure(&error))
     }
 
     /// Drops a task's lease from the vault, once the task no longer needs

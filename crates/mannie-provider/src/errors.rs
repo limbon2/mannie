@@ -279,6 +279,24 @@ pub(crate) fn classify_stream_error(details: &ErrorDetails, context: Context<'_>
     if details.has_code(&["invalid_api_key", "authentication_error"]) {
         return ProviderError::Permanent(RunFailure::InvalidCredential);
     }
+    if details.has_code(&["model_not_found"]) {
+        return ProviderError::Permanent(RunFailure::ModelNotFound {
+            model: context.model.to_owned(),
+        });
+    }
+    if details.has_code(&["permission_error", "permission_denied", "forbidden"]) {
+        return ProviderError::Permanent(RunFailure::PermissionDenied);
+    }
+    if details.has_code(&[
+        "invalid_request_error",
+        "invalid_json_schema",
+        "invalid_function_parameters",
+        "invalid_value",
+        "missing_required_parameter",
+        "unknown_parameter",
+    ]) {
+        return ProviderError::Permanent(RunFailure::BadRequest { status: 400 });
+    }
     // A server that fails in the middle of a reply usually recovers: the
     // runtime tries again.
     ProviderError::Transient {

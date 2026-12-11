@@ -1185,3 +1185,80 @@ async fn plan_agent_gets_inspect_only_and_child_agents_get_none() {
     );
     assert!(!child_req.instructions.contains("Installed plugins:"));
 }
+
+#[tokio::test]
+async fn every_strict_runtime_tool_schema_sent_to_the_model_is_valid() {
+    let (harness, _logs, _demo, _db_path) = setup_with_host(true).await;
+
+    harness
+        .model
+        .push_reply_for("STRICT-DEFAULT:", reply("Done."));
+    let default_started = harness
+        .runtime
+        .start_conversation(StartConversation::new("STRICT-DEFAULT: check schemas"))
+        .await
+        .expect("start default");
+    harness
+        .wait_for_run(&default_started.conversation_id, &default_started.run_id)
+        .await;
+
+    let plan_draft = harness
+        .runtime
+        .agent_options()
+        .templates
+        .into_iter()
+        .find(|template| template.id == "plan")
+        .expect("plan template")
+        .draft;
+    let plan_agent = harness
+        .runtime
+        .create_agent(&plan_draft)
+        .await
+        .expect("create plan agent");
+    harness.model.push_reply_for("STRICT-PLAN:", reply("Done."));
+    let plan_started = harness
+        .runtime
+        .start_conversation(
+            StartConversation::new("STRICT-PLAN: check plan schemas")
+                .with_agent(Some(plan_agent.key)),
+        )
+        .await
+        .expect("start plan");
+    harness
+        .wait_for_run(&plan_started.conversation_id, &plan_started.run_id)
+        .await;
+
+    let mut checked = std::collections::HashSet::new();
+    for marker in ["STRICT-DEFAULT:", "STRICT-PLAN:"] {
+        let request = &harness.model.requests_for(marker)[0];
+        for tool in &request.tools {
+            if !tool.strict {
+                continue;
+            }
+            checked.insert(tool.name.clone());
+            let problems = mannie_tools::check_strict_schema(&tool.parameters);
+            assert!(
+                problems.is_empty(),
+                "strict tool {:?} has invalid schema:\n{}\nschema: {}",
+                tool.name,
+                problems.join("\n"),
+                serde_json::to_string_pretty(&tool.parameters).unwrap_or_default()
+            );
+        }
+    }
+
+    for required_tool in [
+        MANNIE_INSPECT,
+        MANNIE_READ_LOGS,
+        "ask_owner",
+        "save_plan",
+        "start_task",
+        "follow_up_task",
+        "wait_for_tasks",
+    ] {
+        assert!(
+            checked.contains(required_tool),
+            "expected {required_tool:?} among checked strict tools: {checked:?}"
+        );
+    }
+}

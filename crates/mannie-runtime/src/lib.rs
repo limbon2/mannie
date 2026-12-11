@@ -74,7 +74,7 @@ use mannie_provider::{HttpClient, ProviderRegistry};
 use mannie_store::{RuntimeStoreError, Store};
 use mannie_tools::{Ceiling, MutationLock, SystemFacts, ToolRegistry};
 use mannie_types::clock::Clock;
-use mannie_types::ids::{CheckpointId, ConversationId, ProfileId, ProjectId, RunId};
+use mannie_types::ids::{CheckpointId, ConversationId, ProfileId, ProjectId, RunId, TaskId};
 use mannie_types::tasks::ChildAgentsSettings;
 use mannie_types::tools::ProcessRecord;
 use tokio::sync::{Semaphore, mpsc, watch};
@@ -373,9 +373,8 @@ struct RunHandle {
     /// The parent conversation, for a run that works on a task of a child
     /// agent, which its parent's run starts and ends.
     parent: Option<ConversationId>,
-    /// Whether the run works on a task that the master assigned to this
-    /// worker.
-    assigned: bool,
+    /// The task that the master assigned to the worker, if this run works on one.
+    assigned: Option<TaskId>,
     mailbox: mpsc::Sender<Command>,
     ended: watch::Receiver<bool>,
 }
@@ -543,7 +542,7 @@ impl Runtime {
             .values()
             .filter(|busy| match busy {
                 Busy::Starting => true,
-                Busy::Running(handle) => handle.parent.is_none() && !handle.assigned,
+                Busy::Running(handle) => handle.parent.is_none() && handle.assigned.is_none(),
                 Busy::Compacting => false,
             })
             .count();

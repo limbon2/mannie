@@ -536,8 +536,10 @@ impl MannieReadLogsTool {
                     "description": "Optional Mannie log file name inside Mannie's log directory (pass null to read the newest daily log)."
                 },
                 "level": {
-                    "type": ["string", "null"],
-                    "enum": ["trace", "debug", "info", "warn", "error", null],
+                    "anyOf": [
+                        { "type": "string", "enum": ["trace", "debug", "info", "warn", "error"] },
+                        { "type": "null" }
+                    ],
                     "description": "Optional minimum severity filter. Pass null for all levels."
                 },
                 "targetPrefix": {

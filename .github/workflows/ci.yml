@@ -254,7 +254,7 @@ jobs:
         with:
           version: 3.40.1
           repo-token: ${{ github.token }}
-      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: tauri-driver@2.1.0
       - name: Install the test runner packages
@@ -403,7 +403,7 @@ jobs:
       - name: Build with cargo
         if: matrix.tool == 'cargo'
         run: cargo build --locked --release --manifest-path ${{ matrix.folder }}/Cargo.toml -p ${{ matrix.package }} --target ${{ matrix.target }}
-      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         if: matrix.tool == 'cross'
         with:
           tool: cross@0.2.5

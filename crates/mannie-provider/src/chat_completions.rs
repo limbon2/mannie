@@ -4,6 +4,7 @@
 
 use mannie_types::provider::ApiInterface;
 use mannie_types::run::{FinishReason, RunFailure, Usage};
+use mannie_types::secret::Secret;
 use serde_json::{Map, Value, json};
 
 use crate::errors::{self, Context, ErrorDetails};
@@ -48,7 +49,8 @@ impl Provider for ChatCompletionsAdapter {
             body.to_string().into_bytes(),
         );
         let translator =
-            ChatTranslator::new(&self.client, &request.model, target.quirks, &request.tools);
+            ChatTranslator::new(&self.client, &request.model, target.quirks, &request.tools)
+                .with_credential(target.credential.clone());
         stream::drive(
             self.client.clone(),
             Call {
@@ -308,6 +310,8 @@ struct ChatTranslator {
     client: HttpClient,
     model: String,
     quirks: Quirks,
+    credential: Option<Secret>,
+    request_id: Option<String>,
     think: ThinkSplitter,
     /// Tool calls written as text in the answer, when the quirk applies.
     text_calls: ToolTextSplitter,
@@ -326,6 +330,8 @@ impl ChatTranslator {
             client: client.clone(),
             model: model.to_owned(),
             quirks,
+            credential: None,
+            request_id: None,
             think: ThinkSplitter::new(quirks.think_tags),
             text_calls: ToolTextSplitter::new(finds_calls_in_text, TextStream::Text),
             reasoning_calls: ToolTextSplitter::new(finds_calls_in_text, TextStream::Reasoning),
@@ -333,6 +339,11 @@ impl ChatTranslator {
             finish: None,
             usage: None,
         }
+    }
+
+    fn with_credential(mut self, credential: Option<Secret>) -> Self {
+        self.credential = credential;
+        self
     }
 
     /// Passes text and reasoning through the splitters that find tool calls
@@ -406,6 +417,10 @@ impl ChatTranslator {
 }
 
 impl Translator for ChatTranslator {
+    fn on_open(&mut self, request_id: Option<String>) {
+        self.request_id = request_id;
+    }
+
     fn event(
         &mut self,
         event: SseEvent,
@@ -418,10 +433,16 @@ impl Translator for ChatTranslator {
         let chunk: Value = serde_json::from_str(&event.data)
             .map_err(|_not_json| ProviderError::Permanent(RunFailure::InvalidResponse))?;
         if chunk.get("error").is_some() {
-            return Err(errors::classify_stream_error(
-                &ErrorDetails::from_value(&chunk),
-                self.context(),
-            ));
+            let details = ErrorDetails::from_value(&chunk);
+            let error = errors::classify_stream_error(&details, self.context());
+            stream::log_stream_error(
+                "error",
+                &details,
+                &error,
+                self.request_id.as_deref(),
+                self.credential.as_ref(),
+            );
+            return Err(error);
         }
         if let Some(usage) = chunk.get("usage").and_then(usage_from) {
             self.usage = Some(usage);

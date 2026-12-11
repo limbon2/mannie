@@ -11,6 +11,7 @@
 
 use mannie_types::provider::ApiInterface;
 use mannie_types::run::{FinishReason, Usage};
+use mannie_types::secret::Secret;
 use serde_json::{Map, Value, json};
 
 use crate::errors::{self, Context, ErrorDetails};
@@ -51,7 +52,8 @@ impl Provider for ResponsesAdapter {
             body.to_string().into_bytes(),
         );
         let translator =
-            ResponsesTranslator::new(&self.client, &request.model, target.quirks, &request.tools);
+            ResponsesTranslator::new(&self.client, &request.model, target.quirks, &request.tools)
+                .with_credential(target.credential.clone());
         stream::drive(
             self.client.clone(),
             Call {
@@ -269,6 +271,8 @@ struct ResponsesTranslator {
     client: HttpClient,
     model: String,
     quirks: Quirks,
+    credential: Option<Secret>,
+    request_id: Option<String>,
     /// The reasoning item and summary part that text last arrived for, so
     /// that parts of a summary are separated by a blank line.
     last_summary: Option<(String, u64)>,
@@ -282,9 +286,16 @@ impl ResponsesTranslator {
             client: client.clone(),
             model: model.to_owned(),
             quirks,
+            credential: None,
+            request_id: None,
             last_summary: None,
             calls: ToolCalls::for_model(model, tools),
         }
+    }
+
+    fn with_credential(mut self, credential: Option<Secret>) -> Self {
+        self.credential = credential;
+        self
     }
 
     /// Records a function call item as it was added or finished, and returns
@@ -346,9 +357,26 @@ impl ResponsesTranslator {
         }
         out.push(ProviderEvent::Finished(reason));
     }
+
+    fn stream_error(&self, event: &str, value: &Value) -> ProviderError {
+        let details = ErrorDetails::from_value(value);
+        let error = errors::classify_stream_error(&details, self.context());
+        stream::log_stream_error(
+            event,
+            &details,
+            &error,
+            self.request_id.as_deref(),
+            self.credential.as_ref(),
+        );
+        error
+    }
 }
 
 impl Translator for ResponsesTranslator {
+    fn on_open(&mut self, request_id: Option<String>) {
+        self.request_id = request_id;
+    }
+
     fn event(
         &mut self,
         event: SseEvent,
@@ -434,16 +462,10 @@ impl Translator for ResponsesTranslator {
             }
             "response.failed" => {
                 let error = data.pointer("/response/error").unwrap_or(&Value::Null);
-                return Err(errors::classify_stream_error(
-                    &ErrorDetails::from_value(error),
-                    self.context(),
-                ));
+                return Err(self.stream_error("response.failed", error));
             }
             "error" => {
-                return Err(errors::classify_stream_error(
-                    &ErrorDetails::from_value(&data),
-                    self.context(),
-                ));
+                return Err(self.stream_error("error", &data));
             }
             // Other events describe the response's structure, which the
             // deltas and the finishing events already carry.
