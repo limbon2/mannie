@@ -91,6 +91,7 @@ fn pages_with_text_become_sections_by_their_numbers() {
     let document = extract(DocumentKind::Pdf, bytes).unwrap();
 
     assert_eq!(document.pages, Some(3));
+    assert_eq!(document.skipped_pages, Vec::<u32>::new());
     let pages: Vec<(Location, &str)> = document
         .sections
         .iter()
@@ -113,12 +114,41 @@ fn a_page_that_the_parser_panics_on_costs_that_page_and_no_other() {
     let document = extract(DocumentKind::Pdf, bytes).unwrap();
 
     assert_eq!(document.pages, Some(2));
+    assert_eq!(document.skipped_pages, [1]);
     let pages: Vec<(Location, &str)> = document
         .sections
         .iter()
         .map(|section| (section.location.clone(), section.text.as_str()))
         .collect();
     assert_eq!(pages, [(Location::Page(2), "Bread needs flour.")]);
+}
+
+#[test]
+fn multiple_panicking_pages_are_recorded_in_order_while_blank_drawings_are_not() {
+    let bytes = pdf(&[
+        Page::Operators("10 m"),
+        Page::Drawing,
+        Page::Text("Page three text."),
+        Page::Operators("BT /F1 12 Tf Tj ET"),
+        Page::Text("Page five text."),
+    ]);
+
+    let document = extract(DocumentKind::Pdf, bytes).unwrap();
+
+    assert_eq!(document.pages, Some(5));
+    assert_eq!(document.skipped_pages, [1, 4]);
+    let pages: Vec<(Location, &str)> = document
+        .sections
+        .iter()
+        .map(|section| (section.location.clone(), section.text.as_str()))
+        .collect();
+    assert_eq!(
+        pages,
+        [
+            (Location::Page(3), "Page three text."),
+            (Location::Page(5), "Page five text."),
+        ]
+    );
 }
 
 #[test]

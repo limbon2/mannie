@@ -92,6 +92,8 @@ pub(crate) fn source_view(source: &SourceRecord) -> SourceView {
         name: source.name.clone(),
         bytes: u32::try_from(source.bytes).unwrap_or(u32::MAX),
         pages: source.pages,
+        skipped_page_count: source.skipped_page_count,
+        skipped_pages: source.skipped_pages.clone(),
         state: source.state,
         failure: source.failure.clone(),
         included: source.included,
@@ -157,7 +159,7 @@ struct Corpora {
 #[derive(Debug)]
 struct CorpusEntry {
     notebook: String,
-    key: String,
+    key: Option<String>,
     corpus: Arc<Corpus>,
     used: u64,
 }
@@ -592,6 +594,7 @@ impl Library {
             .set_state(id, state, None)
             .await
             .map_err(|failure| storage_failed(format!("{failure:?}")))?;
+        self.forget_corpus(&source.notebook_id);
         self.refresh().await?;
         self.wake.notify_one();
         self.source_or_missing(id)
@@ -794,12 +797,13 @@ impl Library {
     }
 
     /// The corpus of a notebook's searched passages with the vectors of the
-    /// model `key`: the one in memory, or one read now, which pushes out the
-    /// corpora used least recently beyond [`MAX_CORPUS_BYTES`].
+    /// model `key` (or without vectors when `key` is `None`): the one in
+    /// memory, or one read now, which pushes out the corpora used least
+    /// recently beyond [`MAX_CORPUS_BYTES`].
     pub(crate) async fn corpus(
         &self,
         notebook: &str,
-        key: &str,
+        key: Option<&str>,
     ) -> Result<Arc<Corpus>, NotebooksError> {
         {
             let mut corpora = lock(&self.corpora);
@@ -808,7 +812,7 @@ impl Library {
             if let Some(entry) = corpora
                 .entries
                 .iter_mut()
-                .find(|entry| entry.notebook == notebook && entry.key == key)
+                .find(|entry| entry.notebook == notebook && entry.key.as_deref() == key)
             {
                 entry.used = uses;
                 return Ok(Arc::clone(&entry.corpus));
@@ -816,7 +820,7 @@ impl Library {
         }
         let rows = self
             .store
-            .corpus(notebook, Some(key))
+            .corpus(notebook, key)
             .await
             .map_err(storage_failed)?;
         let corpus = Arc::new(Corpus::new(rows));
@@ -826,7 +830,7 @@ impl Library {
         corpora.entries.retain(|entry| entry.notebook != notebook);
         corpora.entries.push(CorpusEntry {
             notebook: notebook.to_owned(),
-            key: key.to_owned(),
+            key: key.map(str::to_owned),
             corpus: Arc::clone(&corpus),
             used,
         });

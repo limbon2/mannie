@@ -48,6 +48,8 @@ function source(id: string, fields: Partial<SourceView>): SourceView {
     notebookId: 'notebook-1',
     pages: null,
     passages: 3,
+    skippedPageCount: 0,
+    skippedPages: [],
     state: 'ready',
     ...fields,
   };
@@ -133,7 +135,7 @@ describe('NotebookPage', () => {
         source('ready', {}),
         source('paused', { embedded: 1, failure: 'server_unreachable', state: 'indexing' }),
         source('failed', { failure: 'server_error', state: 'failed' }),
-        source('waiting', { embedded: 0, state: 'waiting' }),
+        source('waiting', { embedded: 0, passages: 2, state: 'waiting' }),
       ]),
     ];
 
@@ -141,13 +143,34 @@ describe('NotebookPage', () => {
 
     expect(body).toContain('data-notebooks-state="ready"');
     expect(body).toContain('3 passages');
+    expect(body).toContain('2 passages');
     expect(body).toContain('data-notebooks-state="paused"');
     expect(body).toContain('1 of 3 passages');
     expect(body).toContain('The embedding server could not be reached. Mannie tries again in a few minutes.');
     expect(body).toContain('data-notebooks-retry');
     expect(body).toContain('The embedding server failed.');
     expect(body).toContain('Choose an embedding model');
+    expect(body).toContain('Sources are searched by words until the Notebooks settings name an embedding model');
     expect(body).toContain('Use in answers');
+  });
+
+  it('shows a warning on a PDF source when pages failed to read', () => {
+    notebookLibrary.notebooks = [
+      notebook([
+        source('partial', {
+          kind: 'pdf',
+          name: 'guide.pdf',
+          pages: 10,
+          skippedPageCount: 2,
+          skippedPages: [3, 7],
+        }),
+      ]),
+    ];
+
+    const body = shown();
+
+    expect(body).toContain('data-notebooks-skipped-pages="2"');
+    expect(body).toContain('2 pages could not be read: 3 and 7.');
   });
 
   it('lists the files that were not added, with why', () => {

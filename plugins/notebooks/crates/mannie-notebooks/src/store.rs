@@ -89,13 +89,29 @@ const MIGRATIONS: &[Migration] = &[
         "ALTER TABLE notebooks_sources ADD COLUMN chunker INTEGER NOT NULL DEFAULT 1 \
          CHECK (chunker >= 1)",
     ),
+    // PDF pages that failed or panicked during extraction, so the UI and model
+    // can warn that parts of the document are missing.
+    Migration::new(
+        3,
+        "record skipped PDF pages on each source",
+        "ALTER TABLE notebooks_sources ADD COLUMN skipped_page_count INTEGER NOT NULL DEFAULT 0 \
+         CHECK (skipped_page_count >= 0); \
+         ALTER TABLE notebooks_sources ADD COLUMN skipped_pages TEXT NOT NULL DEFAULT '[]' \
+         CHECK (json_valid(skipped_pages))",
+    ),
 ];
+
+/// The most skipped PDF page numbers kept on a source row and sent over IPC,
+/// so a damaged PDF with thousands of broken pages keeps messages bounded
+/// (T-64) while `skipped_page_count` still holds the exact total.
+pub(crate) const MAX_STORED_SKIPPED_PAGES: usize = 100;
 
 const SELECT_NOTEBOOKS: &str = "SELECT id, name, created_at, updated_at FROM notebooks_notebooks \
     ORDER BY created_at DESC, id DESC";
 
 const SELECT_SOURCES: &str = "SELECT id, notebook_id, kind, name, bytes, sha256, pages, state, \
-    failure, included, passages, embedded, vector_key, added_at, indexed_at \
+    failure, included, passages, embedded, vector_key, added_at, indexed_at, \
+    skipped_page_count, skipped_pages \
     FROM notebooks_sources ORDER BY added_at, id";
 
 const INSERT_NOTEBOOK: &str = "INSERT INTO notebooks_notebooks (id, name, created_at, updated_at) \
@@ -130,7 +146,8 @@ const INSERT_PASSAGE: &str = "INSERT INTO notebooks_passages (source_id, number,
     start_offset, end_offset, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
 const SET_TEXT_READ: &str = "UPDATE notebooks_sources SET state = ?2, failure = NULL, pages = ?3, \
-    passages = ?4, embedded = 0, chunker = ?5 WHERE id = ?1 AND state = 'reading'";
+    passages = ?4, embedded = 0, chunker = ?5, skipped_page_count = ?6, skipped_pages = ?7 \
+    WHERE id = ?1 AND state = 'reading'";
 
 // The sources whose text was read and split by an earlier version.
 const SELECT_OUTDATED_PASSAGES: &str = "SELECT id FROM notebooks_sources \
@@ -143,12 +160,26 @@ const SET_SPLIT_AGAIN: &str = "UPDATE notebooks_sources SET state = ?2, failure 
     passages = ?3, embedded = 0, vector_key = NULL, indexed_at = NULL, chunker = ?4 \
     WHERE id = ?1 AND passages > 0";
 
-const SELECT_PASSAGES_TO_EMBED: &str = "SELECT p.number, p.text, s.place \
+const SELECT_PASSAGES_TO_EMBED: &str = "SELECT p.number, p.section, p.start_offset, \
+    p.end_offset, p.text, s.place \
     FROM notebooks_passages p \
     JOIN notebooks_sections s ON s.source_id = p.source_id AND s.position = p.section \
     LEFT JOIN notebooks_vectors v ON v.source_id = p.source_id AND v.number = p.number \
     AND v.vector_key = ?2 \
     WHERE p.source_id = ?1 AND v.number IS NULL ORDER BY p.number LIMIT ?3";
+
+const SELECT_MAX_PASSAGE_NUMBER: &str =
+    "SELECT COALESCE(MAX(number), 0) FROM notebooks_passages WHERE source_id = ?1";
+
+const UPDATE_PASSAGE: &str = "UPDATE notebooks_passages \
+    SET start_offset = ?3, end_offset = ?4, text = ?5 \
+    WHERE source_id = ?1 AND number = ?2";
+
+const SYNC_SOURCE_COUNTS: &str = "UPDATE notebooks_sources \
+    SET passages = (SELECT COUNT(*) FROM notebooks_passages WHERE source_id = ?1), \
+        embedded = (SELECT COUNT(*) FROM notebooks_vectors WHERE source_id = ?1 AND vector_key = ?2), \
+        failure = NULL \
+    WHERE id = ?1";
 
 const UPSERT_VECTOR: &str = "INSERT INTO notebooks_vectors (source_id, number, vector_key, vector) \
     VALUES (?1, ?2, ?3, ?4) ON CONFLICT (source_id, number) \
@@ -186,7 +217,9 @@ const SELECT_SECTION_PASSAGES: &str = "SELECT number, section, start_offset \
     ORDER BY section, start_offset";
 
 // The passages of a notebook's sources that are on and searched, with the
-// vector of each that the current model made, if it made one.
+// vector of each that the current model made, if it made one. Sources in
+// `waiting` have their text and passages stored and are searched by BM25
+// words even without an embedding profile.
 const SELECT_CORPUS: &str = "SELECT p.source_id, src.name, p.number, p.section, \
     p.start_offset, p.end_offset, p.text, s.place, v.vector \
     FROM notebooks_passages p \
@@ -194,7 +227,8 @@ const SELECT_CORPUS: &str = "SELECT p.source_id, src.name, p.number, p.section, 
     JOIN notebooks_sections s ON s.source_id = p.source_id AND s.position = p.section \
     LEFT JOIN notebooks_vectors v ON v.source_id = p.source_id AND v.number = p.number \
     AND v.vector_key = ?2 \
-    WHERE src.notebook_id = ?1 AND src.included = 1 AND src.state IN ('ready', 'indexing') \
+    WHERE src.notebook_id = ?1 AND src.included = 1 \
+    AND src.state IN ('ready', 'indexing', 'waiting') \
     ORDER BY p.source_id, p.number";
 
 const SELECT_PREFERENCES: &str = "SELECT document FROM notebooks_preferences WHERE id = 1";
@@ -239,6 +273,9 @@ pub const MODULE: StoreModule = StoreModule::new(
         DELETE_PASSAGES,
         SET_SPLIT_AGAIN,
         SELECT_PASSAGES_TO_EMBED,
+        SELECT_MAX_PASSAGE_NUMBER,
+        UPDATE_PASSAGE,
+        SYNC_SOURCE_COUNTS,
         UPSERT_VECTOR,
         SET_EMBEDDED,
         SET_READY,
@@ -283,6 +320,8 @@ pub(crate) struct SourceRecord {
     pub(crate) bytes: i64,
     pub(crate) sha256: String,
     pub(crate) pages: Option<u32>,
+    pub(crate) skipped_page_count: u32,
+    pub(crate) skipped_pages: Vec<u32>,
     pub(crate) state: SourceState,
     pub(crate) failure: Option<String>,
     pub(crate) included: bool,
@@ -360,10 +399,22 @@ pub(crate) struct SectionPassage {
     pub(crate) start: u32,
 }
 
-/// A passage that waits for its vector, with the place of its section.
+/// A sub-passage produced by splitting an oversized passage, with byte offsets
+/// relative to its section's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NewSubPassage {
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+    pub(crate) text: String,
+}
+
+/// A passage that waits for its vector, with its section offsets and place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingPassage {
     pub(crate) number: u32,
+    pub(crate) section: u32,
+    pub(crate) start: u32,
+    pub(crate) end: u32,
     pub(crate) text: String,
     pub(crate) place: SectionPlace,
 }
@@ -472,6 +523,15 @@ fn place_of(row: &Row, column: usize) -> Result<SectionPlace, StoreError> {
     serde_json::from_str(&text).map_err(|_invalid| StoreError::InvalidValue { column })
 }
 
+fn skipped_pages_json(pages: &[u32]) -> Result<String, StoreError> {
+    serde_json::to_string(pages).map_err(|_unencodable| StoreError::Failed)
+}
+
+fn skipped_pages_of(row: &Row, column: usize) -> Result<Vec<u32>, StoreError> {
+    let text: String = row.get(column)?;
+    serde_json::from_str(&text).map_err(|_invalid| StoreError::InvalidValue { column })
+}
+
 fn count(rows: &[Row]) -> Result<u32, StoreError> {
     rows.first().map_or(Ok(0), |row| row.get::<u32>(0))
 }
@@ -496,6 +556,8 @@ fn source_of(row: &Row) -> Result<SourceRecord, StoreError> {
         bytes: row.get(4)?,
         sha256: row.get(5)?,
         pages: row.get(6)?,
+        skipped_page_count: row.get(15)?,
+        skipped_pages: skipped_pages_of(row, 16)?,
         state: parse_state(&state).ok_or(StoreError::InvalidValue { column: 7 })?,
         failure: row.get(8)?,
         included: row.get(9)?,
@@ -668,18 +730,24 @@ impl NotebookStore {
         sections: &[StoredSection],
         passages: &[NewPassage],
         pages: Option<u32>,
+        skipped_pages: &[u32],
         state: SourceState,
     ) -> Result<(), WriteFailure> {
         // The source's row is checked first, so a removed source changes
         // nothing.
         let count = u32::try_from(passages.len()).unwrap_or(u32::MAX);
+        let skipped_count = u32::try_from(skipped_pages.len()).unwrap_or(u32::MAX);
+        let stored_skipped = &skipped_pages[..skipped_pages.len().min(MAX_STORED_SKIPPED_PAGES)];
+        let skipped_json = skipped_pages_json(stored_skipped)?;
         let mut batch = WriteBatch::new().push(
             Statement::new(SET_TEXT_READ)
                 .bind(id)
                 .bind(state_name(state))
                 .bind(pages)
                 .bind(count)
-                .bind(CHUNKER_VERSION),
+                .bind(CHUNKER_VERSION)
+                .bind(skipped_count)
+                .bind(skipped_json),
             Expect::Changes(1),
         );
         for section in sections {
@@ -749,11 +817,84 @@ impl NotebookStore {
             .map(|row| {
                 Ok(PendingPassage {
                     number: row.get(0)?,
-                    text: row.get(1)?,
-                    place: place_of(row, 2)?,
+                    section: row.get(1)?,
+                    start: row.get(2)?,
+                    end: row.get(3)?,
+                    text: row.get(4)?,
+                    place: place_of(row, 5)?,
                 })
             })
             .collect()
+    }
+
+    /// Replaces one oversized passage with two or more sub-passages and stores
+    /// their vectors in one transaction, updating the source's passage and
+    /// embedded counts to match.
+    pub(crate) async fn replace_passage_and_vectors(
+        &self,
+        id: &str,
+        original_number: u32,
+        section: u32,
+        key: &str,
+        pieces: &[(NewSubPassage, Vec<f32>)],
+    ) -> Result<(), WriteFailure> {
+        let Some((first, rest)) = pieces.split_first() else {
+            return Ok(());
+        };
+
+        let rows = self
+            .api
+            .query(Statement::new(SELECT_MAX_PASSAGE_NUMBER).bind(id))
+            .await?;
+        let mut next_number = count(&rows)?;
+
+        let mut batch = WriteBatch::new()
+            .push(
+                Statement::new(UPDATE_PASSAGE)
+                    .bind(id)
+                    .bind(original_number)
+                    .bind(first.0.start)
+                    .bind(first.0.end)
+                    .bind(first.0.text.as_str()),
+                Expect::Changes(1),
+            )
+            .push(
+                Statement::new(UPSERT_VECTOR)
+                    .bind(id)
+                    .bind(original_number)
+                    .bind(key)
+                    .bind(SqlValue::Blob(vector_bytes(&first.1))),
+                Expect::Changes(1),
+            );
+
+        for (piece, vector) in rest {
+            next_number = next_number.saturating_add(1);
+            batch = batch
+                .push(
+                    Statement::new(INSERT_PASSAGE)
+                        .bind(id)
+                        .bind(next_number)
+                        .bind(section)
+                        .bind(piece.start)
+                        .bind(piece.end)
+                        .bind(piece.text.as_str()),
+                    Expect::Changes(1),
+                )
+                .push(
+                    Statement::new(UPSERT_VECTOR)
+                        .bind(id)
+                        .bind(next_number)
+                        .bind(key)
+                        .bind(SqlValue::Blob(vector_bytes(vector))),
+                    Expect::Changes(1),
+                );
+        }
+
+        batch = batch.push(
+            Statement::new(SYNC_SOURCE_COUNTS).bind(id).bind(key),
+            Expect::Changes(1),
+        );
+        self.write(batch).await.map(drop)
     }
 
     /// Stores vectors of a source's passages, made by the model `key`, and the

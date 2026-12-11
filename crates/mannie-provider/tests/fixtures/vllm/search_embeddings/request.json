@@ -1,0 +1,8 @@
+{
+  "encoding_format": "float",
+  "input": [
+    "Mannie checks that this server embeds text.",
+    "On a clear day, the sky is blue."
+  ],
+  "model": "Qwen/Qwen3-Embedding-0.6B"
+}

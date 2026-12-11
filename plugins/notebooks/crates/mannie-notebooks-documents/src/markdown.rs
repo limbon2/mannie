@@ -73,6 +73,7 @@ pub(crate) fn extract(text: &str) -> Document {
     Document {
         sections,
         pages: None,
+        skipped_pages: Vec::new(),
     }
 }
 

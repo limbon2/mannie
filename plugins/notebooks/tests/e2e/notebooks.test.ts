@@ -1,13 +1,15 @@
 // Notebooks in the app (plugins/notebooks/docs/README.md, acceptance): once it
 // is on, the activity bar opens Notebooks, which offers "New notebook" while
-// there is none; search profiles for the test provider's embedding and rerank
-// models are added in the Providers settings and chosen in the Notebooks
-// settings; a notebook takes a Markdown file and shows it ready; a chat of
-// the notebook shows under it and not in the Chat list, and its reply cites
-// the passage by a link that opens the viewer at it; "@" in a regular chat
-// attaches the notebook, whose tool a later reply calls; and turning
-// Notebooks off leaves the chat's parts readable. The steps pass axe in both
-// themes.
+// there is none; a notebook created before an embedding model is chosen adds a
+// Markdown file and a PDF with a broken page, warns about the skipped page on
+// the row and in the viewer, and searches waiting sources by words alone;
+// search profiles for the test provider's embedding and rerank models are added
+// in the Providers settings and chosen in the Notebooks settings, indexing the
+// waiting sources to ready; a chat of the notebook shows under it and not in
+// the Chat list, and its reply cites the passage by a link that opens the
+// viewer at it; "@" in a regular chat attaches the notebook, whose tool a later
+// reply calls; and turning Notebooks off leaves the chat's parts readable. The
+// steps pass axe in both themes.
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -57,11 +59,59 @@ const OPTICS = `# Optics\n\n${PASSAGE}\n\n# Sound\n\nSound waves travel through 
 /** The message, whose words the first section holds and the second does not. */
 const QUESTION = 'convex lens focus';
 
+/** A distinct question asked before any embedding profile is configured. */
+const BM25_QUESTION = 'convex lens';
+
+/** The text on the readable page of the synthetic PDF with a broken first page. */
+const PDF_TEXT = 'Bread needs flour and yeast.';
+
 /** The label of the first section's cite link, as the core writes it. */
 const OPTICS_LABEL = 'optics.md › Optics';
 
 /** The message of the regular chat that names the notebook, which is also its title. */
 const NAMED = `@Physics ${QUESTION}`;
+
+/** One page in a minimal synthetic PDF built for end-to-end testing. */
+interface SyntheticPdfPage {
+  readonly content: string;
+  readonly isText: boolean;
+}
+
+/** Builds a minimal PDF 1.4 with a valid cross-reference table. */
+function buildSyntheticPdf(pages: readonly SyntheticPdfPage[]): Buffer {
+  const firstPage = 4;
+  const kids = pages.map((_page, index) => `${String(firstPage + 2 * index)} 0 R`);
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${String(pages.length)} >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  for (const [index, page] of pages.entries()) {
+    const contents = firstPage + 2 * index + 1;
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${String(contents)} 0 R >>`,
+    );
+    const stream = page.isText ? `BT /F1 12 Tf 72 720 Td (${page.content}) Tj ET` : page.content;
+    objects.push(`<< /Length ${String(Buffer.byteLength(stream, 'utf8'))} >>\nstream\n${stream}\nendstream`);
+  }
+  const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n', 'utf8')];
+  let byteLength = chunks[0]?.length ?? 0;
+  const offsets: number[] = [];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(byteLength);
+    const entry = Buffer.from(`${String(index + 1)} 0 obj\n${object}\nendobj\n`, 'utf8');
+    chunks.push(entry);
+    byteLength += entry.length;
+  }
+  const tableOffset = byteLength;
+  const xrefLines = [
+    `xref\n0 ${String(objects.length + 1)}\n0000000000 65535 f \n`,
+    ...offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`),
+    `trailer\n<< /Size ${String(objects.length + 1)} /Root 1 0 R >>\nstartxref\n${String(tableOffset)}\n%%EOF\n`,
+  ];
+  chunks.push(Buffer.from(xrefLines.join(''), 'utf8'));
+  return Buffer.concat(chunks);
+}
 
 /** Runs axe in the light and the dark theme. */
 async function axeInBothThemes(): Promise<void> {
@@ -116,6 +166,13 @@ describe('the notebooks plugin', () => {
     provider = await startProviderServer();
     folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'mannie-e2e-notebooks-')));
     writeFileSync(join(folder, 'optics.md'), OPTICS);
+    writeFileSync(
+      join(folder, 'broken.pdf'),
+      buildSyntheticPdf([
+        { content: '10 m', isText: false },
+        { content: PDF_TEXT, isText: true },
+      ]),
+    );
     await waitForApp();
     await addProfile(provider.baseUrl, { model: MODELS.cites, name: 'Cites' });
     await addProfile(provider.baseUrl, { model: MODELS.searches, name: 'Searches', useTools: true });
@@ -137,6 +194,56 @@ describe('the notebooks plugin', () => {
     await $('[data-notebooks-none]').waitForDisplayed();
     await expect($(NOTEBOOKS_ENTRY)).toHaveAttribute('aria-current', 'page');
     await expect($('[data-notebooks-panel]')).toBeDisplayed();
+    await axeInBothThemes();
+  });
+
+  it('adds sources before choosing an embedding model, warns about skipped PDF pages, and searches by words', async () => {
+    await $('[data-notebooks-new]').click();
+    await $('#notebooks-name').waitForDisplayed();
+    await $('#notebooks-name').setValue('Physics');
+    await browser.keys(Key.Enter);
+    await $('[data-notebooks-page]').waitForDisplayed();
+
+    await setFileChoice([join(folder, 'optics.md'), join(folder, 'broken.pdf')]);
+    await $('[data-notebooks-add-sources]').click();
+
+    await browser.waitUntil(async () => (await $$('[data-notebooks-state="waiting"]')).length === 2, {
+      timeout: 30_000,
+    });
+    await waitForShownText($('[data-notebooks-sources]'), expect.stringContaining('optics.md'));
+    await waitForShownText($('[data-notebooks-sources]'), expect.stringContaining('broken.pdf'));
+    await waitForShownText(
+      $('[data-notebooks-skipped-pages="1"]'),
+      expect.stringContaining('Page 1 could not be read.'),
+    );
+    await waitForShownText($('[data-notebooks-panel]'), expect.stringContaining('Physics'));
+    await axeInBothThemes();
+
+    // Opening the partial PDF in the viewer shows the skipped-page warning above the readable page.
+    await clickWithText('[data-notebooks-open-source]', 'broken.pdf');
+    await $('[data-notebooks-source-dialog] [data-notebooks-viewer-skipped-pages="1"]').waitForDisplayed();
+    await waitForShownText(
+      $('[data-notebooks-viewer-skipped-pages="1"]'),
+      expect.stringContaining('1 page could not be read'),
+    );
+    await waitForShownText($('[data-notebooks-source-dialog]'), expect.stringContaining(PDF_TEXT));
+    await axeInBothThemes();
+    await browser.keys(Key.Escape);
+    await waitForHidden('[data-notebooks-source-dialog]');
+
+    // Without an embedding model configured, a chat still searches waiting sources by words.
+    await $('[data-notebooks-page] [data-notebooks-new-chat]').click();
+    await waitForComposer();
+    await waitForShownText($('[data-attachment-chips] [data-home]'), expect.stringContaining('Physics'));
+
+    await send(BM25_QUESTION);
+    const reply = await waitForCompleteReply();
+
+    expect(reply).toContain(CITED_REPLY);
+    await waitForShownText($('[data-citation]'), OPTICS_LABEL);
+    await waitForShownText($('[data-context]'), expect.stringContaining('Searched Physics'));
+    expect(latestModelRequest(provider)).toContain(PASSAGE);
+    expect(provider.requests().some((request) => request.path.endsWith('/embeddings'))).toBe(false);
     await axeInBothThemes();
   });
 
@@ -164,21 +271,20 @@ describe('the notebooks plugin', () => {
     await axeInBothThemes();
   });
 
-  it('creates a notebook that takes a Markdown file and shows it ready', async () => {
+  it('indexes the waiting sources once an embedding model is chosen and shows them ready', async () => {
     await leaveSettings();
-    await $(NOTEBOOKS_ENTRY).click();
-    await $('[data-notebooks-new]').click();
-    await $('#notebooks-name').waitForDisplayed();
-    await $('#notebooks-name').setValue('Physics');
-    await browser.keys(Key.Enter);
+    await clickWithText(BAR_ENTRIES, 'Notebooks');
+    await clickWithText('[data-notebooks-panel-notebook] button', 'Physics');
     await $('[data-notebooks-page]').waitForDisplayed();
 
-    await setFileChoice([join(folder, 'optics.md')]);
-    await $('[data-notebooks-add-sources]').click();
-
-    await $('[data-notebooks-state="ready"]').waitForDisplayed({ timeout: 30_000 });
+    await browser.waitUntil(async () => (await $$('[data-notebooks-state="ready"]')).length === 2, {
+      timeout: 30_000,
+    });
     await waitForShownText($('[data-notebooks-sources]'), expect.stringContaining('optics.md'));
-    await waitForShownText($('[data-notebooks-panel]'), expect.stringContaining('Physics'));
+    await waitForShownText(
+      $('[data-notebooks-skipped-pages="1"]'),
+      expect.stringContaining('Page 1 could not be read.'),
+    );
     await axeInBothThemes();
   });
 
@@ -194,9 +300,11 @@ describe('the notebooks plugin', () => {
     await waitForShownText($('[data-citation]'), OPTICS_LABEL);
     await waitForShownText($('[data-context]'), expect.stringContaining('Searched Physics'));
     expect(latestModelRequest(provider)).toContain(PASSAGE);
+    expect(provider.requests().some((request) => request.path.endsWith('/embeddings'))).toBe(true);
     expect(provider.requests().some((request) => request.path.endsWith('/rerank'))).toBe(true);
-    // The chat belongs to the notebook: it shows under it, not in the Chat list.
-    await waitForShownText($('[data-notebooks-panel-chat]'), QUESTION);
+    // Both chats belong to the notebook: they show under it, not in the Chat list.
+    await expect($$('[data-notebooks-panel-chat]')).toBeElementsArrayOfSize(2);
+    await waitForShownText($('[data-notebooks-panel]'), expect.stringContaining(QUESTION));
 
     await $('[data-citation]').click();
     await clickWithText('[data-slot="popover-content"] button', 'Open source');
@@ -207,7 +315,9 @@ describe('the notebooks plugin', () => {
     await waitForHidden('[data-notebooks-source-dialog]');
 
     await clickWithText(BAR_ENTRIES, 'Chat');
-    expect(await chatTitles()).not.toContain(QUESTION);
+    const titles = await chatTitles();
+    expect(titles).not.toContain(QUESTION);
+    expect(titles).not.toContain(BM25_QUESTION);
   });
 
   it('attaches the notebook with "@" in a regular chat, and a later reply searches it with the tool', async () => {

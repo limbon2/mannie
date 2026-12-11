@@ -448,6 +448,8 @@ pub struct FakeModels {
 struct ModelsInner {
     profiles: Mutex<Vec<SearchModel>>,
     unreachable: AtomicBool,
+    max_input_chars: Mutex<Option<usize>>,
+    max_batch_inputs: Mutex<Option<usize>>,
     /// The texts of each embedding, with their kind, in order.
     embedded: Mutex<Vec<(InputKind, Vec<String>)>>,
     /// The query and the passages of each rerank, in order.
@@ -478,6 +480,8 @@ impl Default for FakeModels {
             inner: Arc::new(ModelsInner {
                 profiles: Mutex::new(profiles),
                 unreachable: AtomicBool::new(false),
+                max_input_chars: Mutex::new(None),
+                max_batch_inputs: Mutex::new(None),
                 embedded: Mutex::default(),
                 reranked: Mutex::default(),
                 changes,
@@ -496,6 +500,18 @@ impl FakeModels {
     /// again.
     pub fn set_unreachable(&self, unreachable: bool) {
         self.inner.unreachable.store(unreachable, Ordering::SeqCst);
+    }
+
+    /// Rejects embedding calls containing an input longer than `limit`
+    /// characters with [`ModelsError::InputTooLong`], or clears the limit.
+    pub fn set_max_input_chars(&self, limit: Option<usize>) {
+        *lock(&self.inner.max_input_chars) = limit;
+    }
+
+    /// Rejects embedding calls with more than `limit` inputs in one batch with
+    /// [`ModelsError::InputTooLong`], or clears the limit.
+    pub fn set_max_batch_inputs(&self, limit: Option<usize>) {
+        *lock(&self.inner.max_batch_inputs) = limit;
     }
 
     /// Gives a profile's vectors a new key, as a change of its model does,
@@ -588,6 +604,13 @@ impl ModelsApi for FakeModels {
             .and_then(|()| {
                 if !inputs_fit(&inputs) {
                     return Err(ModelsError::InvalidInputs);
+                }
+                let batch_exceeded =
+                    lock(&self.inner.max_batch_inputs).is_some_and(|limit| inputs.len() > limit);
+                let input_exceeded = lock(&self.inner.max_input_chars)
+                    .is_some_and(|limit| inputs.iter().any(|text| text.chars().count() > limit));
+                if batch_exceeded || input_exceeded {
+                    return Err(ModelsError::InputTooLong);
                 }
                 let vectors = inputs.iter().map(|input| fake_vector(input)).collect();
                 lock(&self.inner.embedded).push((kind, inputs));

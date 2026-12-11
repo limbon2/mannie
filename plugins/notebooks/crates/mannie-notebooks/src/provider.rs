@@ -18,7 +18,7 @@ use mannie_notebooks_documents::DocumentKind;
 use mannie_plugin_sdk::BoxFuture;
 use mannie_plugin_sdk::contracts::ContextLocation;
 use mannie_plugin_sdk::points::context::{ContextItem, ContextProvider, ContextRequest, cite_link};
-use mannie_plugin_sdk::services::models::{InputKind, MAX_INPUT_BYTES, ModelsError};
+use mannie_plugin_sdk::services::models::{InputKind, MAX_INPUT_BYTES};
 
 use crate::commands::{SectionPlace, SourceState};
 use crate::indexer::cut_to;
@@ -150,14 +150,17 @@ fn with_earlier(query: &str, earlier: &[String]) -> Option<String> {
 }
 
 /// Searches the passages of the notebooks that are searched and used in
-/// answers.
+/// answers. When no embedding profile is configured (or the embedding call
+/// fails), falls back to BM25 word search and still applies reranking when a
+/// rerank profile is configured.
 pub(crate) async fn find(library: &Library, search: &Search<'_>) -> Result<Found, &'static str> {
     let preferences = library.preferences();
-    let (profile, key) = library.embedding().ok_or(NO_EMBEDDING_PROFILE)?;
+    let embedding = library.embedding();
+    let vector_key = embedding.as_ref().map(|(_profile, key)| key.as_str());
     let mut corpora: Vec<Arc<Corpus>> = Vec::with_capacity(search.notebooks.len());
     for notebook in search.notebooks {
         let corpus = library
-            .corpus(notebook, &key)
+            .corpus(notebook, vector_key)
             .await
             .map_err(|_failed| STORAGE_FAILED)?;
         corpora.push(corpus);
@@ -171,24 +174,25 @@ pub(crate) async fn find(library: &Library, search: &Search<'_>) -> Result<Found
         .chain(fuller.clone())
         .map(|text| cut_to(&text, MAX_INPUT_BYTES).to_owned())
         .collect();
-    let (vectors, by_words_only) = match library
-        .models
-        .embed(&profile, InputKind::Query, texts.clone())
-        .await
-    {
-        Ok(vectors) => (vectors.into_iter().filter_map(normalized).collect(), None),
-        // The profile is gone: the owner has a model to choose again.
-        Err(error @ (ModelsError::ProfileNotFound | ModelsError::WrongKind)) => {
-            return Err(models_failure(&error));
+    let (vectors, by_words_only) = if let Some((profile, _key)) = embedding {
+        match library
+            .models
+            .embed(&profile, InputKind::Query, texts.clone())
+            .await
+        {
+            Ok(vectors) => (vectors.into_iter().filter_map(normalized).collect(), None),
+            Err(error) => {
+                let code = models_failure(&error);
+                tracing::info!(
+                    error.code = error.code(),
+                    "the query could not be embedded, so the search goes on by words"
+                );
+                (Vec::new(), Some(code))
+            }
         }
-        Err(error) => {
-            let code = models_failure(&error);
-            tracing::info!(
-                error.code = error.code(),
-                "the query could not be embedded, so the search goes on by words"
-            );
-            (Vec::new(), Some(code))
-        }
+    } else {
+        tracing::debug!("no embedding model is configured, so the search runs by words alone");
+        (Vec::new(), Some(NO_EMBEDDING_PROFILE))
     };
     let keep = |row: &CorpusRow| {
         search
@@ -385,6 +389,15 @@ pub(crate) fn kind_words(kind: DocumentKind) -> &'static str {
     }
 }
 
+/// Note appended to a source description when PDF pages failed to read.
+pub(crate) fn skipped_pages_note(count: u32) -> String {
+    match count {
+        0 => String::new(),
+        1 => ", 1 page unreadable".to_owned(),
+        other => format!(", {other} pages unreadable"),
+    }
+}
+
 /// What the notebooks hold, for the model's instructions: each notebook with
 /// the sources that answers use, their IDs, kinds and pages, at most
 /// [`OUTLINED_SOURCES`] of them.
@@ -419,15 +432,15 @@ pub(crate) fn outline(library: &Library, notebooks: &[String]) -> String {
                 .pages
                 .map(|pages| format!(", {pages} pages"))
                 .unwrap_or_default();
+            let skipped = skipped_pages_note(source.skipped_page_count);
             let state = match source.state {
                 SourceState::Ready => "",
                 SourceState::Failed => ", failed",
-                SourceState::Reading | SourceState::Waiting | SourceState::Indexing => {
-                    ", not ready yet"
-                }
+                SourceState::Waiting => ", searched by words only",
+                SourceState::Reading | SourceState::Indexing => ", not ready yet",
             };
             lines.push(format!(
-                "  - \"{}\" (source {}, {}{pages}{state})",
+                "  - \"{}\" (source {}, {}{pages}{skipped}{state})",
                 source.name,
                 source.id,
                 kind_words(source.kind)

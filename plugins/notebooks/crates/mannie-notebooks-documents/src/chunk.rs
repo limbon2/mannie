@@ -11,6 +11,10 @@ use crate::Document;
 /// version, so raise it whenever the passages change.
 pub const CHUNKER_VERSION: u32 = 2;
 
+/// The fewest characters a passage must have before [`subsplit`] divides it
+/// into two smaller pieces.
+pub const MIN_SUBSPLIT_CHARS: usize = 64;
+
 /// How long passages are and how much text the next one repeats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChunkOptions {
@@ -60,6 +64,64 @@ pub fn passages(document: &Document, options: ChunkOptions) -> Vec<Passage> {
         }
     }
     found
+}
+
+/// Splits an oversized passage into two non-empty, trimmed byte ranges within
+/// `0..=text.len()`, each strictly shorter in characters than the trimmed
+/// input, or returns `None` when the trimmed text has fewer than
+/// [`MIN_SUBSPLIT_CHARS`] characters.
+///
+/// Prefers paragraph, line, sentence and word boundaries near the midpoint,
+/// with a small overlap on the second piece when the text is long enough.
+pub fn subsplit(text: &str) -> Option<[(usize, usize); 2]> {
+    let offsets: Vec<usize> = text
+        .char_indices()
+        .map(|(offset, _character)| offset)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    let characters = offsets.len() - 1;
+    let (trimmed_start, trimmed_end) = trim(text, &offsets, 0, characters);
+    let trimmed_len = trimmed_end.saturating_sub(trimmed_start);
+    if trimmed_len < MIN_SUBSPLIT_CHARS {
+        return None;
+    }
+
+    let mid = trimmed_start + trimmed_len / 2;
+    let split_at = boundary(text, &offsets, trimmed_start, mid);
+    let overlap = if trimmed_len >= 400 {
+        (trimmed_len / 20).min(100)
+    } else {
+        0
+    };
+    let second_start = if overlap > 0 {
+        next_start(text, &offsets, trimmed_start, split_at, overlap)
+    } else {
+        split_at
+    };
+
+    let (first_start, first_end) = trim(text, &offsets, trimmed_start, split_at);
+    let (next_start_idx, next_end_idx) = trim(text, &offsets, second_start, trimmed_end);
+
+    let first_is_shorter = first_start < first_end && (first_end - first_start) < trimmed_len;
+    let second_is_shorter =
+        next_start_idx < next_end_idx && (next_end_idx - next_start_idx) < trimmed_len;
+    if first_is_shorter && second_is_shorter {
+        return Some([
+            (offsets[first_start], offsets[first_end]),
+            (offsets[next_start_idx], offsets[next_end_idx]),
+        ]);
+    }
+
+    // Both ends of the trimmed span are non-whitespace and trimmed_len >= 64,
+    // so trimming each half around `mid` always produces two non-empty pieces
+    // strictly shorter than the input.
+    let (left_start, left_end) = trim(text, &offsets, trimmed_start, mid);
+    let (right_start, right_end) = trim(text, &offsets, mid, trimmed_end);
+
+    Some([
+        (offsets[left_start], offsets[left_end]),
+        (offsets[right_start], offsets[right_end]),
+    ])
 }
 
 /// The byte ranges of the passages of one text.
@@ -191,7 +253,7 @@ fn trim(text: &str, offsets: &[usize], start: usize, end: usize) -> (usize, usiz
 
 #[cfg(test)]
 mod tests {
-    use super::{ChunkOptions, passages};
+    use super::{ChunkOptions, MIN_SUBSPLIT_CHARS, passages, subsplit};
     use crate::{Document, Location, Section};
 
     fn document(texts: &[&str]) -> Document {
@@ -205,6 +267,7 @@ mod tests {
                 })
                 .collect(),
             pages: None,
+            skipped_pages: Vec::new(),
         }
     }
 
@@ -327,5 +390,40 @@ mod tests {
 
         assert_eq!(found.len(), 1);
         assert!(found[0].1.ends_with("tail"));
+    }
+
+    #[test]
+    fn subsplit_divides_passages_on_boundaries_and_always_shrinks() {
+        let prose = format!(
+            "{}\n\n{}",
+            "First paragraph sentence. ".repeat(12).trim(),
+            "Second paragraph sentence. ".repeat(12).trim()
+        );
+        let [(first_start, first_end), (second_start, second_end)] = subsplit(&prose).unwrap();
+        let first = &prose[first_start..first_end];
+        let second = &prose[second_start..second_end];
+
+        assert_ne!(first, "");
+        assert_ne!(second, "");
+        assert!(first.chars().count() < prose.chars().count());
+        assert!(second.chars().count() < prose.chars().count());
+        assert!(prose.starts_with(first));
+        assert!(prose.ends_with(second));
+
+        let continuous = "あいうえお".repeat(40);
+        let [(a_start, a_end), (b_start, b_end)] = subsplit(&continuous).unwrap();
+        assert!(continuous.is_char_boundary(a_start) && continuous.is_char_boundary(a_end));
+        assert!(continuous.is_char_boundary(b_start) && continuous.is_char_boundary(b_end));
+        assert_eq!(a_end, b_start);
+        assert!(continuous[a_start..a_end].chars().count() < continuous.chars().count());
+        assert!(continuous[b_start..b_end].chars().count() < continuous.chars().count());
+
+        let mostly_spaces = format!("a{}b", " ".repeat(MIN_SUBSPLIT_CHARS + 10));
+        let [(l_start, l_end), (r_start, r_end)] = subsplit(&mostly_spaces).unwrap();
+        assert_eq!(&mostly_spaces[l_start..l_end], "a");
+        assert_eq!(&mostly_spaces[r_start..r_end], "b");
+
+        assert_eq!(subsplit(&"x".repeat(MIN_SUBSPLIT_CHARS - 1)), None);
+        assert!(subsplit(&"x".repeat(MIN_SUBSPLIT_CHARS)).is_some());
     }
 }

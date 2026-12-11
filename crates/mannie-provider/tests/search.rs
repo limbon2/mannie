@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mannie_provider::testing::{FixtureResponse, FixtureServer};
+use mannie_provider::testing::{FixtureResponse, FixtureServer, RecordingProxy};
 use mannie_provider::{
     HttpClient, ProviderError, SearchTarget, SearchTestInput, Timeouts, embed, rerank,
     test_search_profile,
@@ -342,4 +342,74 @@ async fn a_server_that_refuses_the_credential_fails_the_test_before_it_embeds() 
     );
     assert_eq!(server.requests().len(), 1);
     assert_eq!(report.dimensions, None);
+}
+
+#[tokio::test]
+async fn recording_proxy_captures_embedding_and_rerank_exchanges_without_leaking_credentials() {
+    let upstream = FixtureServer::start().await.unwrap();
+    upstream.respond(json_response(
+        200,
+        &json!({
+            "object": "list",
+            "model": "an-embedding-model",
+            "data": [{ "object": "embedding", "index": 0, "embedding": [0.5, 0.5] }],
+        }),
+    ));
+    upstream.respond(json_response(
+        200,
+        &json!({
+            "object": "list",
+            "model": "a-reranker",
+            "results": [
+                { "index": 0, "relevance_score": 0.9 },
+                { "index": 1, "relevance_score": 0.1 },
+            ],
+        }),
+    ));
+
+    let proxy = RecordingProxy::start(upstream.base_url()).await.unwrap();
+    let embed_target = SearchTarget {
+        base_url: proxy.base_url(),
+        model: "an-embedding-model".to_owned(),
+        credential: Some(Secret::new(PLANTED.to_owned())),
+    };
+    let rerank_target = SearchTarget {
+        base_url: proxy.base_url(),
+        model: "a-reranker".to_owned(),
+        credential: Some(Secret::new(PLANTED.to_owned())),
+    };
+
+    let vectors = embed(&client(), &embed_target, &texts(&["hello"]))
+        .await
+        .unwrap();
+    let scores = rerank(
+        &client(),
+        &rerank_target,
+        "sky",
+        &texts(&["blue sky", "bread"]),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(vectors, vec![vec![0.5, 0.5]]);
+    assert_eq!(scores, vec![0.9, 0.1]);
+
+    let exchanges = proxy.exchanges();
+    assert_eq!(exchanges.len(), 2);
+    assert_eq!(exchanges[0].request.path, "/v1/embeddings");
+    assert_eq!(exchanges[0].status, 200);
+    assert_eq!(exchanges[1].request.path, "/v1/rerank");
+    assert_eq!(exchanges[1].status, 200);
+
+    let secret = PLANTED.as_bytes();
+    for exchange in &exchanges {
+        assert!(!exchange.body.windows(secret.len()).any(|w| w == secret));
+        assert!(
+            !exchange
+                .request
+                .body
+                .windows(secret.len())
+                .any(|w| w == secret)
+        );
+    }
 }

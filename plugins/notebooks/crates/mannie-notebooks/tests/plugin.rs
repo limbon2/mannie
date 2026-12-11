@@ -895,3 +895,325 @@ async fn turning_the_plugin_off_and_on_keeps_the_notebooks_and_reads_the_prefere
     assert_eq!(profiles["embeddings"][0]["id"], FAKE_EMBEDDING_PROFILE);
     assert_eq!(item["notebooks"][0]["name"], "Physics");
 }
+
+/// Builds a minimal PDF 1.4 where each entry is either raw page operators or a
+/// line of Helvetica text, with a valid cross-reference table.
+fn synthetic_pdf(pages: &[(&str, bool)]) -> Vec<u8> {
+    let first_page = 4;
+    let kids: Vec<String> = (0..pages.len())
+        .map(|index| format!("{} 0 R", first_page + 2 * index))
+        .collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            pages.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+
+    for (index, (content, is_text)) in pages.iter().enumerate() {
+        let contents = first_page + 2 * index + 1;
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {contents} 0 R >>"
+        ));
+        let stream = if *is_text {
+            format!("BT /F1 12 Tf 72 720 Td ({content}) Tj ET")
+        } else {
+            (*content).to_owned()
+        };
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        ));
+    }
+
+    let mut bytes = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+    }
+
+    let table = bytes.len();
+    bytes.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for offset in offsets {
+        bytes.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    bytes.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    bytes
+}
+
+#[tokio::test]
+async fn without_an_embedding_profile_chat_and_tools_search_waiting_sources_by_words_and_still_rerank()
+ {
+    let (hosted, models) = setup_with_tools().await;
+    call(
+        &hosted,
+        "save_preferences",
+        json!({
+            "embeddingProfileId": Value::Null,
+            "rerankProfileId": FAKE_RERANK_PROFILE,
+            "maxPassages": 6
+        }),
+    )
+    .await;
+    let notebook = create(&hosted, "Physics").await;
+    let source = drop_file(&hosted, &notebook, "notes.md", NOTES.as_bytes())
+        .await
+        .unwrap();
+    let source_id = source["id"].as_str().unwrap().to_owned();
+    let waiting = until_state(&hosted, &source_id, "waiting").await;
+    let core = &hosted.core;
+    core.model.push_reply(tool_calls(&[
+        (
+            "call_1",
+            "search_notebooks",
+            r#"{"query":"convex lens","notebooks":null,"sources":null,"limit":2}"#,
+        ),
+        ("call_2", "list_notebook_sources", r#"{"notebook":null}"#),
+    ]));
+    core.model
+        .push_reply(reply("A convex lens brings them to a focus."));
+
+    let started = core
+        .runtime
+        .start_conversation(
+            StartConversation::new("light water speed").with_home(Some(notebook_ref(&notebook))),
+        )
+        .await
+        .unwrap();
+    let transcript = core
+        .wait_for_run(&started.conversation_id, &started.run_id)
+        .await;
+    let requests = core.model.reply_requests();
+    let first = last_owner_message(&requests[0]);
+    let calls = transcript.tool_calls(0);
+    let search_output = calls[0]
+        .result
+        .as_ref()
+        .map(|result| result.output.clone())
+        .unwrap_or_default();
+    let list_output = calls[1]
+        .result
+        .as_ref()
+        .map(|result| result.output.clone())
+        .unwrap_or_default();
+
+    assert_eq!(waiting["passages"], 3);
+    assert_eq!(waiting["embedded"], 0);
+    assert_eq!(models.embedded().len(), 0);
+    assert_eq!(models.reranked().len(), 2);
+    assert!(
+        first[1].contains("Light bends when it passes from air into water"),
+        "{}",
+        first[1]
+    );
+    assert!(
+        requests[0].instructions.contains("searched by words only"),
+        "{}",
+        requests[0].instructions
+    );
+    assert_eq!(calls[0].status, ToolCallStatus::Completed);
+    assert!(
+        search_output.contains(
+            "No embedding model is configured, so these passages were found by their words alone."
+        ),
+        "{search_output}"
+    );
+    assert!(
+        search_output.contains("A convex lens brings parallel rays to a focus."),
+        "{search_output}"
+    );
+    assert!(
+        list_output.contains("searched by its words (waiting for an embedding model)"),
+        "{list_output}"
+    );
+}
+
+#[tokio::test]
+async fn skipped_pdf_pages_are_stored_exposed_and_noted_to_the_model() {
+    let (hosted, _models) = setup_with_tools().await;
+    choose_models(&hosted, false).await;
+    let notebook = create(&hosted, "Manuals").await;
+    // Page 1 has a broken `m` operator with one operand that makes pdf-extract
+    // panic; page 2 has valid text.
+    let bytes = synthetic_pdf(&[("10 m", false), ("Bread needs flour and yeast.", true)]);
+    let source = drop_file(&hosted, &notebook, "broken.pdf", &bytes)
+        .await
+        .unwrap();
+    let source_id = source["id"].as_str().unwrap().to_owned();
+    let ready = until_state(&hosted, &source_id, "ready").await;
+    let viewer = call(
+        &hosted,
+        "read_source",
+        json!({ "sourceId": source_id, "firstSection": 0 }),
+    )
+    .await;
+    let core = &hosted.core;
+    core.model.push_reply(tool_calls(&[
+        ("call_1", "list_notebook_sources", r#"{"notebook":null}"#),
+        (
+            "call_2",
+            "read_notebook_source",
+            &read_passage(&source_id, 0),
+        ),
+    ]));
+    core.model.push_reply(reply("Bread needs flour."));
+
+    let started = core
+        .runtime
+        .start_conversation(
+            StartConversation::new("flour yeast").with_home(Some(notebook_ref(&notebook))),
+        )
+        .await
+        .unwrap();
+    let transcript = core
+        .wait_for_run(&started.conversation_id, &started.run_id)
+        .await;
+    let requests = core.model.reply_requests();
+    let calls = transcript.tool_calls(0);
+    let list_output = calls[0]
+        .result
+        .as_ref()
+        .map(|result| result.output.clone())
+        .unwrap_or_default();
+    let read_output = calls[1]
+        .result
+        .as_ref()
+        .map(|result| result.output.clone())
+        .unwrap_or_default();
+
+    assert_eq!(ready["pages"], 2);
+    assert_eq!(ready["skippedPageCount"], 1);
+    assert_eq!(ready["skippedPages"], json!([1]));
+    assert_eq!(viewer["source"]["skippedPageCount"], 1);
+    assert_eq!(viewer["source"]["skippedPages"], json!([1]));
+    assert!(
+        requests[0].instructions.contains(", 1 page unreadable"),
+        "{}",
+        requests[0].instructions
+    );
+    assert!(list_output.contains(", 1 page unreadable"), "{list_output}");
+    assert!(read_output.contains(", 1 page unreadable"), "{read_output}");
+}
+
+#[tokio::test]
+async fn embedding_batch_limits_bisect_without_splitting_passages() {
+    let (hosted, _dialog, models) = setup().await;
+    models.set_max_batch_inputs(Some(1));
+    choose_models(&hosted, false).await;
+    let notebook = create(&hosted, "Physics").await;
+
+    let source = drop_file(&hosted, &notebook, "notes.md", NOTES.as_bytes())
+        .await
+        .unwrap();
+    let source_id = source["id"].as_str().unwrap();
+    let ready = until_state(&hosted, source_id, "ready").await;
+
+    assert_eq!(ready["passages"], 3);
+    assert_eq!(ready["embedded"], 3);
+    assert_eq!(ready["failure"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_oversized_passage_subsplits_with_exact_section_offsets_and_is_searchable() {
+    let (hosted, _dialog, models) = setup().await;
+    models.set_max_input_chars(Some(350));
+    choose_models(&hosted, false).await;
+    let notebook = create(&hosted, "Long").await;
+    let long_section = [
+        "Paragraph one explains how glass prisms split white sunlight into distinct colors across a wide spectrum.",
+        "Paragraph two describes copper coils generating magnetic fields when steady electric current flows through turns.",
+        "Paragraph three details telescope mirrors gathering faint starlight from distant spiral galaxies at night.",
+        "Paragraph four records quartz oscillators vibrating at stable frequencies inside precision timekeeping circuits.",
+        "Paragraph five concludes with ceramic insulators resisting high voltage arcs inside substation switchgear.",
+    ]
+    .join("\n\n");
+    let source = call(
+        &hosted,
+        "add_text_source",
+        json!({ "notebookId": notebook, "title": "Long note", "text": long_section }),
+    )
+    .await;
+    let source_id = source["id"].as_str().unwrap().to_owned();
+    let ready = until_state(&hosted, &source_id, "ready").await;
+    let passage_count = ready["passages"].as_u64().unwrap();
+    let read = call(
+        &hosted,
+        "read_source",
+        json!({ "sourceId": source_id, "firstSection": 0 }),
+    )
+    .await;
+    let section_text = read["sections"][0]["text"].as_str().unwrap();
+    let utf16: Vec<u16> = section_text.encode_utf16().collect();
+
+    assert!(passage_count > 1, "{ready}");
+    assert_eq!(ready["embedded"], passage_count);
+    assert_eq!(ready["failure"], Value::Null);
+    for number in 0..passage_count {
+        let place = call(
+            &hosted,
+            "locate_passage",
+            json!({ "key": format!("{source_id}:{number}") }),
+        )
+        .await;
+        let start = usize::try_from(place["start"].as_u64().unwrap()).unwrap();
+        let end = usize::try_from(place["end"].as_u64().unwrap()).unwrap();
+        assert_eq!(place["section"], 0);
+        assert!(start < end && end <= utf16.len(), "{place}");
+        let slice = String::from_utf16(&utf16[start..end]).unwrap();
+        assert_ne!(slice.trim(), "", "passage {number} is empty");
+    }
+
+    let core = &hosted.core;
+    core.model
+        .push_reply(reply("Ceramic insulators resist arcs."));
+    let started = core
+        .runtime
+        .start_conversation(
+            StartConversation::new("ceramic insulators switchgear")
+                .with_home(Some(notebook_ref(&notebook))),
+        )
+        .await
+        .unwrap();
+    core.wait_for_run(&started.conversation_id, &started.run_id)
+        .await;
+    let requests = core.model.reply_requests();
+    let owner = last_owner_message(&requests[0]);
+    assert!(
+        owner[1].contains("ceramic insulators resisting high voltage arcs"),
+        "{}",
+        owner[1]
+    );
+}
+
+#[tokio::test]
+async fn an_unsplittable_input_too_long_fails_cleanly_at_the_floor() {
+    let (hosted, _dialog, models) = setup().await;
+    models.set_max_input_chars(Some(20));
+    choose_models(&hosted, false).await;
+    let notebook = create(&hosted, "Tight").await;
+
+    let source = call(
+        &hosted,
+        "add_text_source",
+        json!({
+            "notebookId": notebook,
+            "title": "Short",
+            "text": "This passage is longer than twenty characters even after splitting down to the floor."
+        }),
+    )
+    .await;
+    let source_id = source["id"].as_str().unwrap();
+    let failed = until_state(&hosted, source_id, "failed").await;
+
+    assert_eq!(failed["failure"], "input_too_long");
+}

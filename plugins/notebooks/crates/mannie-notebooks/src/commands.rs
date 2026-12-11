@@ -377,6 +377,11 @@ pub struct SourceView {
     pub bytes: u32,
     /// How many pages a PDF has.
     pub pages: Option<u32>,
+    /// How many PDF pages failed or panicked while reading.
+    pub skipped_page_count: u32,
+    /// Up to 100 1-based page numbers of a PDF that failed or panicked while
+    /// reading, in ascending order.
+    pub skipped_pages: Vec<u32>,
     /// Where it is in its life.
     pub state: SourceState,
     /// Why it failed, or why it waits, as the plugin's code.

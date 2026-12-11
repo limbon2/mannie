@@ -1,0 +1,16 @@
+{
+  "server": "vllm",
+  "interface": "embeddings",
+  "provenance": "constructed",
+  "sources": [
+    "https://docs.vllm.ai/en/stable/serving/openai_compatible_server.html#embeddings-api"
+  ],
+  "verifiedOn": "2026-12-11",
+  "request": {
+    "model": "Qwen/Qwen3-Embedding-0.6B",
+    "inputs": [
+      "Mannie checks that this server embeds text.",
+      "On a clear day, the sky is blue."
+    ]
+  }
+}

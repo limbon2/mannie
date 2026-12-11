@@ -62,6 +62,8 @@ const SOURCE: SourceView = {
   notebookId: 'notebook-1',
   pages: null,
   passages: 3,
+  skippedPageCount: 0,
+  skippedPages: [],
   state: 'ready',
 };
 

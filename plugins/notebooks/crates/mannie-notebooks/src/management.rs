@@ -669,11 +669,12 @@ impl ManagementProvider for NotebooksManagement {
                 in SQLite under the `notebooks_*` tables. Stores no credentials of its own; \
                 model credentials stay in the core's search profiles."
                 .to_owned(),
-            troubleshooting: "If sources stay in `waiting`, check `notebooks` preferences to make \
-                sure an `embeddingProfileId` is configured (configure search profiles under core \
-                target `search_profiles` first). Use query `notebook:<id-or-name>` to inspect \
-                individual source indexing errors, and call `retry_source` after fixing the \
-                search profile or server."
+            troubleshooting: "Sources in `waiting` are already searched by words (BM25); \
+                configure `embeddingProfileId` in `notebooks` preferences (after adding an \
+                embedding profile under core target `search_profiles`) to add semantic search. \
+                Use query `notebook:<id-or-name>` to inspect individual source indexing errors \
+                and any skipped PDF pages, and call `retry_source` after fixing the search \
+                profile or server."
                 .to_owned(),
             actions: guide_actions(),
         }

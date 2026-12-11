@@ -1,0 +1,16 @@
+{
+  "object": "list",
+  "model": "Qwen/Qwen3-Embedding-0.6B",
+  "data": [
+    {
+      "object": "embedding",
+      "index": 1,
+      "embedding": [0.0, 1.0, 0.5]
+    },
+    {
+      "object": "embedding",
+      "index": 0,
+      "embedding": [1.0, 0.0, -0.25]
+    }
+  ]
+}

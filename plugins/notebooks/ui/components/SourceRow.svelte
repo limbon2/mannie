@@ -9,6 +9,7 @@
   import { Switch } from '@mannie/plugin-sdk/components/switch';
   import EllipsisVerticalIcon from '@mannie/plugin-sdk/icons/ellipsis-vertical';
   import FileTextIcon from '@mannie/plugin-sdk/icons/file-text';
+  import TriangleAlertIcon from '@mannie/plugin-sdk/icons/triangle-alert';
 
   import type { SourceView } from '../generated/bindings.js';
   import { m } from '../generated/messages.js';
@@ -22,9 +23,14 @@
     sourcePhaseLabel,
     sourceProblem,
     sourceProgress,
+    sourceSkippedPagesWarning,
   } from '../utils/notebooks-labels.js';
   import { notebooksFailureMessage } from '../utils/notebooks-messages.js';
   import { openSource } from '../utils/notebooks-places.js';
+
+  interface Props {
+    source: SourceView;
+  }
 
   // One source on a notebook's page (plugins/notebooks/docs/README.md,
   // sources): its name, which shows its text in the viewer, what it is,
@@ -32,15 +38,17 @@
   // the switch "Use in answers", "Try again" for a source whose indexing
   // failed, and "Remove…" in its menu. The switch is named by its visible
   // label and described by the source's name (WCAG 2.5.3).
-  let { source }: { source: SourceView } = $props();
+  let { source }: Props = $props();
 
   let nameButton = $state<HTMLElement | null>(null);
 
   const phase = $derived(sourcePhase(source));
   const problem = $derived(sourceProblem(source));
+  const skippedWarning = $derived(sourceSkippedPagesWarning(source));
   const actionFailure = $derived(notebookActions.sourceFailures[source.id] ?? null);
   const isBusy = $derived(phase === 'reading' || phase === 'indexing');
   const showsProgress = $derived(phase === 'indexing' || phase === 'paused');
+  const showsPassages = $derived(phase === 'ready' || (phase === 'waiting' && source.passages > 0));
   const nameId = $derived(`notebooks-source-name-${source.id}`);
   const progressId = $derived(`notebooks-source-progress-${source.id}`);
   const switchId = $derived(`notebooks-source-included-${source.id}`);
@@ -93,7 +101,7 @@
         </Badge>
         {#if showsProgress}
           <span id={progressId} class="text-muted-foreground">{sourceProgress(source)}</span>
-        {:else if phase === 'ready'}
+        {:else if showsPassages}
           <span class="text-muted-foreground">{sourcePassages(source)}</span>
         {/if}
       </div>
@@ -105,6 +113,17 @@
           value={source.embedded}
         />
       {/if}
+
+      {#if skippedWarning !== null}
+        <p
+          class="flex items-center gap-1.5 text-sm text-muted-foreground"
+          data-notebooks-skipped-pages={source.skippedPageCount}
+        >
+          <TriangleAlertIcon class="size-3.5 shrink-0" aria-hidden="true" />
+          <span>{skippedWarning}</span>
+        </p>
+      {/if}
+
       {#if problem !== null}
         <p class="text-sm text-destructive" data-notebooks-problem={source.failure}>{problem}</p>
       {/if}

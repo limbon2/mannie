@@ -1,0 +1,17 @@
+{
+  "server": "vllm",
+  "interface": "rerank",
+  "provenance": "constructed",
+  "sources": [
+    "https://docs.vllm.ai/en/stable/serving/openai_compatible_server.html#re-rank-api"
+  ],
+  "verifiedOn": "2026-12-11",
+  "request": {
+    "model": "Qwen/Qwen3-Reranker-0.6B",
+    "query": "What color is the sky on a clear day?",
+    "documents": [
+      "On a clear day, the sky is blue.",
+      "Bread needs flour, water, salt and yeast."
+    ]
+  }
+}

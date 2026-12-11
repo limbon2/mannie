@@ -1,0 +1,14 @@
+{
+  "object": "list",
+  "model": "Qwen/Qwen3-Reranker-0.6B",
+  "results": [
+    {
+      "index": 1,
+      "relevance_score": 0.08
+    },
+    {
+      "index": 0,
+      "relevance_score": 0.92
+    }
+  ]
+}

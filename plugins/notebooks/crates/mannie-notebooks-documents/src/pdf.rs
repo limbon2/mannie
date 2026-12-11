@@ -58,8 +58,10 @@ fn read(bytes: &[u8]) -> Result<Document, ExtractError> {
     empty_images(&mut document);
     let mut any_page_read = false;
     let mut sections = Vec::new();
+    let mut skipped_pages = Vec::new();
     for &page in pages.keys() {
         let Some(text) = page_text(&document, page) else {
+            skipped_pages.push(page);
             continue;
         };
         any_page_read = true;
@@ -77,6 +79,7 @@ fn read(bytes: &[u8]) -> Result<Document, ExtractError> {
     Ok(Document {
         sections,
         pages: u32::try_from(pages.len()).ok(),
+        skipped_pages,
     })
 }
 

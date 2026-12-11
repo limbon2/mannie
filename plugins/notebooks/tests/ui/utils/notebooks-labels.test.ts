@@ -16,6 +16,8 @@ import {
   sourcePhaseLabel,
   sourceProblem,
   sourceProgress,
+  sourceSkippedPagesWarning,
+  viewerSkippedPagesWarning,
 } from '../../../ui/utils/notebooks-labels.js';
 
 const SOURCE: SourceView = {
@@ -31,6 +33,8 @@ const SOURCE: SourceView = {
   notebookId: 'notebook-1',
   pages: 12,
   passages: 10,
+  skippedPageCount: 0,
+  skippedPages: [],
   state: 'indexing',
 };
 
@@ -70,5 +74,43 @@ describe('the words of a source', () => {
     expect(sectionPlaceLabel({ kind: 'headings', path: ['Optics', 'Lenses'] })).toBe('Optics › Lenses');
     expect(sectionPlaceLabel({ kind: 'headings', path: [] })).toBeNull();
     expect(sectionPlaceLabel({ kind: 'whole' })).toBeNull();
+  });
+
+  it('warn when one or more PDF pages could not be read', () => {
+    expect(sourceSkippedPagesWarning(SOURCE)).toBeNull();
+    expect(viewerSkippedPagesWarning(SOURCE)).toBeNull();
+
+    const onePage: SourceView = { ...SOURCE, skippedPageCount: 1, skippedPages: [4] };
+    expect(sourceSkippedPagesWarning(onePage)).toBe('Page 4 could not be read.');
+    expect(viewerSkippedPagesWarning(onePage)).toEqual({
+      description: 'Page 4 of this PDF failed while reading and is missing from the text below.',
+      title: '1 page could not be read',
+    });
+
+    const threePages: SourceView = { ...SOURCE, skippedPageCount: 3, skippedPages: [2, 5, 9] };
+    expect(sourceSkippedPagesWarning(threePages)).toBe('3 pages could not be read: 2, 5, and 9.');
+    expect(viewerSkippedPagesWarning(threePages)).toEqual({
+      description: 'Some pages of this PDF failed while reading and are missing from the text below: 2, 5, and 9.',
+      title: '3 pages could not be read',
+    });
+
+    const manyPages: SourceView = {
+      ...SOURCE,
+      skippedPageCount: 8,
+      skippedPages: [1, 2, 3, 4, 5, 6, 7, 8],
+    };
+    expect(sourceSkippedPagesWarning(manyPages, 3)).toBe('8 pages could not be read (1, 2, and 3, and 5 more).');
+    expect(viewerSkippedPagesWarning(manyPages, 3)).toEqual({
+      description:
+        'Some pages of this PDF failed while reading and are missing from the text below: 1, 2, and 3, and 5 more.',
+      title: '8 pages could not be read',
+    });
+
+    const countOnly: SourceView = { ...SOURCE, skippedPageCount: 2, skippedPages: [] };
+    expect(sourceSkippedPagesWarning(countOnly)).toBe('2 pages could not be read.');
+    expect(viewerSkippedPagesWarning(countOnly)).toEqual({
+      description: 'Some pages of this PDF failed while reading and are missing from the text below.',
+      title: '2 pages could not be read',
+    });
   });
 });

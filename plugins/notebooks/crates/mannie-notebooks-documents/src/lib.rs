@@ -15,7 +15,7 @@ mod markdown;
 mod pdf;
 mod text;
 
-pub use chunk::{CHUNKER_VERSION, ChunkOptions, Passage, passages};
+pub use chunk::{CHUNKER_VERSION, ChunkOptions, MIN_SUBSPLIT_CHARS, Passage, passages, subsplit};
 
 /// What a document is, which decides how its text is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -86,6 +86,9 @@ pub struct Document {
     pub sections: Vec<Section>,
     /// How many pages a PDF has, those without text included.
     pub pages: Option<u32>,
+    /// 1-based page numbers of a PDF that failed or panicked while reading, in
+    /// ascending order.
+    pub skipped_pages: Vec<u32>,
 }
 
 /// Why a document's text could not be read.

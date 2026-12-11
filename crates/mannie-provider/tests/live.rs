@@ -3,18 +3,26 @@
 //! run on purpose: `task provider:live` runs them, and the provider-live
 //! workflow runs them every night for each server that its secrets name.
 //!
-//! | Variable                         | Meaning                                                        |
-//! | -------------------------------- | -------------------------------------------------------------- |
-//! | `MANNIE_LIVE_SERVER`             | `open_ai`, `open_router`, `vllm`, `sglang`, `lm_studio`, `ollama` |
-//! | `MANNIE_LIVE_INTERFACE`          | `responses` or `chat_completions`                              |
-//! | `MANNIE_LIVE_BASE_URL`           | The server's base URL                                          |
-//! | `MANNIE_LIVE_MODEL`              | The model                                                      |
-//! | `MANNIE_LIVE_API_KEY`            | The credential, if the server needs one                        |
-//! | `MANNIE_LIVE_REASONING_EFFORT`   | An effort such as `low`, for the reasoning scenarios           |
-//! | `MANNIE_LIVE_CONTEXT_WINDOW`     | The model's context window, for the overflow scenario          |
-//! | `MANNIE_LIVE_SERVER_VERSION`     | The server's version, for the fixtures' manifests              |
-//! | `MANNIE_LIVE_IMAGES`             | `1` when the model reads images, for the image scenarios       |
-//! | `MANNIE_RECORD_FIXTURES`         | `1` writes each scenario as a recorded fixture                 |
+//! | Variable                         | Meaning                                                                  |
+//! | -------------------------------- | ------------------------------------------------------------------------ |
+//! | `MANNIE_LIVE_SERVER`             | `open_ai`, `open_router`, `vllm`, `sglang`, `lm_studio`, `ollama`, `other` |
+//! | `MANNIE_LIVE_INTERFACE`          | `responses`, `chat_completions`, `embeddings` or `rerank`                |
+//! | `MANNIE_LIVE_BASE_URL`           | The server's base URL                                                    |
+//! | `MANNIE_LIVE_MODEL`              | The model                                                                |
+//! | `MANNIE_LIVE_API_KEY`            | The credential, if the server needs one                                  |
+//! | `MANNIE_LIVE_REASONING_EFFORT`   | An effort such as `low`, for the reasoning scenarios                     |
+//! | `MANNIE_LIVE_CONTEXT_WINDOW`     | The model's context window, for the overflow scenario                    |
+//! | `MANNIE_LIVE_SERVER_VERSION`     | The server's version, for the fixtures' manifests                        |
+//! | `MANNIE_LIVE_IMAGES`             | `1` when the model reads images, for the image scenarios                 |
+//! | `MANNIE_LIVE_EMBEDDINGS_BASE_URL` | Optional embeddings server URL (falls back to `MANNIE_LIVE_BASE_URL`)   |
+//! | `MANNIE_LIVE_EMBEDDINGS_MODEL`   | Optional embeddings model to test alongside or without a chat server     |
+//! | `MANNIE_LIVE_EMBEDDINGS_API_KEY` | Optional embeddings credential (falls back to `MANNIE_LIVE_API_KEY`)     |
+//! | `MANNIE_LIVE_QUERY_PREFIX`       | Optional query prefix prepended to embedding query inputs                |
+//! | `MANNIE_LIVE_DOCUMENT_PREFIX`    | Optional document prefix prepended to embedding document inputs          |
+//! | `MANNIE_LIVE_RERANK_BASE_URL`    | Optional rerank server URL (falls back to `MANNIE_LIVE_BASE_URL`)        |
+//! | `MANNIE_LIVE_RERANK_MODEL`       | Optional rerank model to test alongside or without a chat server         |
+//! | `MANNIE_LIVE_RERANK_API_KEY`     | Optional rerank credential (falls back to `MANNIE_LIVE_API_KEY`)         |
+//! | `MANNIE_RECORD_FIXTURES`         | `1` writes each scenario as a recorded fixture                           |
 //!
 //! Recording never writes a file that contains the credential.
 
@@ -29,8 +37,8 @@ use futures_util::StreamExt;
 use mannie_provider::testing::{Exchange, RecordingProxy};
 use mannie_provider::{
     Content, HttpClient, ImageInput, Message, ModelList, ModelRequest, ProviderError,
-    ProviderEvent, ProviderRegistry, Role, TOOL_PROMPT, Target, ToolChoice, ToolDefinition,
-    list_models, quirks_for,
+    ProviderEvent, ProviderRegistry, Role, SearchTarget, TOOL_PROMPT, Target, ToolChoice,
+    ToolDefinition, embed, list_models, quirks_for, rerank,
 };
 use mannie_types::clock::{Clock, SystemClock};
 use mannie_types::images::{ImageBytes, ImageFormat};
@@ -38,52 +46,163 @@ use mannie_types::provider::{ApiInterface, ReasoningEffort, ServerKind};
 use mannie_types::run::{FinishReason, RunFailure};
 use mannie_types::secret::Secret;
 use reqwest::Url;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// The live server, as the environment names it.
-struct Live {
-    server: ServerKind,
+/// Which API interface `MANNIE_LIVE_INTERFACE` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LiveInterface {
+    Responses,
+    ChatCompletions,
+    Embeddings,
+    Rerank,
+}
+
+/// Configuration for a live chat server.
+struct LiveChat {
     interface: ApiInterface,
     base_url: Url,
     model: String,
     credential: Option<Secret>,
     effort: ReasoningEffort,
     context_window: Option<u32>,
-    server_version: Option<String>,
     images: bool,
+}
+
+/// Configuration for a live embedding or rerank search server (ADR-0047).
+struct LiveSearch {
+    base_url: Url,
+    model: String,
+    credential: Option<Secret>,
+    query_prefix: String,
+    document_prefix: String,
+}
+
+/// The live servers, as the environment names them.
+struct Live {
+    server: ServerKind,
+    server_version: Option<String>,
     record: bool,
+    chat: Option<LiveChat>,
+    embeddings: Option<LiveSearch>,
+    rerank: Option<LiveSearch>,
+}
+
+fn env_var(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn env_raw(name: &str) -> String {
+    std::env::var(name).unwrap_or_default()
 }
 
 impl Live {
     fn from_environment() -> Option<Self> {
-        let variable = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        };
-        let server = serde_json::from_value(json!(variable("MANNIE_LIVE_SERVER")?)).ok()?;
-        let interface = serde_json::from_value(json!(
-            variable("MANNIE_LIVE_INTERFACE").unwrap_or_else(|| "chat_completions".to_owned())
+        let server: ServerKind =
+            serde_json::from_value(json!(env_var("MANNIE_LIVE_SERVER")?)).ok()?;
+        let interface: LiveInterface = serde_json::from_value(json!(
+            env_var("MANNIE_LIVE_INTERFACE").unwrap_or_else(|| "chat_completions".to_owned())
         ))
         .ok()?;
-        let effort = variable("MANNIE_LIVE_REASONING_EFFORT")
-            .and_then(|effort| serde_json::from_value(json!(effort)).ok())
-            .unwrap_or_default();
+        let base_url = env_var("MANNIE_LIVE_BASE_URL").and_then(|url| Url::parse(&url).ok());
+        let model = env_var("MANNIE_LIVE_MODEL");
+        let credential = env_var("MANNIE_LIVE_API_KEY").map(Secret::new);
+        let query_prefix = env_raw("MANNIE_LIVE_QUERY_PREFIX");
+        let document_prefix = env_raw("MANNIE_LIVE_DOCUMENT_PREFIX");
+
+        let chat = match interface {
+            LiveInterface::Responses => Some(ApiInterface::Responses),
+            LiveInterface::ChatCompletions => Some(ApiInterface::ChatCompletions),
+            LiveInterface::Embeddings | LiveInterface::Rerank => None,
+        }
+        .and_then(|chat_interface| {
+            let effort = env_var("MANNIE_LIVE_REASONING_EFFORT")
+                .and_then(|effort| serde_json::from_value(json!(effort)).ok())
+                .unwrap_or_default();
+            Some(LiveChat {
+                interface: chat_interface,
+                base_url: base_url.clone()?,
+                model: model.clone()?,
+                credential: credential.clone(),
+                effort,
+                context_window: env_var("MANNIE_LIVE_CONTEXT_WINDOW")
+                    .and_then(|text| text.parse().ok()),
+                images: env_var("MANNIE_LIVE_IMAGES").as_deref() == Some("1"),
+            })
+        });
+
+        let embeddings = if interface == LiveInterface::Embeddings {
+            Some(LiveSearch {
+                base_url: base_url.clone()?,
+                model: model.clone()?,
+                credential: credential.clone(),
+                query_prefix,
+                document_prefix,
+            })
+        } else {
+            env_var("MANNIE_LIVE_EMBEDDINGS_MODEL").and_then(|embed_model| {
+                let embed_url = env_var("MANNIE_LIVE_EMBEDDINGS_BASE_URL")
+                    .and_then(|url| Url::parse(&url).ok())
+                    .or_else(|| base_url.clone())?;
+                let embed_key = env_var("MANNIE_LIVE_EMBEDDINGS_API_KEY")
+                    .map(Secret::new)
+                    .or_else(|| credential.clone());
+                Some(LiveSearch {
+                    base_url: embed_url,
+                    model: embed_model,
+                    credential: embed_key,
+                    query_prefix,
+                    document_prefix,
+                })
+            })
+        };
+
+        let rerank = if interface == LiveInterface::Rerank {
+            Some(LiveSearch {
+                base_url: base_url?,
+                model: model?,
+                credential,
+                query_prefix: String::new(),
+                document_prefix: String::new(),
+            })
+        } else {
+            env_var("MANNIE_LIVE_RERANK_MODEL").and_then(|rerank_model| {
+                let rerank_url = env_var("MANNIE_LIVE_RERANK_BASE_URL")
+                    .and_then(|url| Url::parse(&url).ok())
+                    .or_else(|| base_url.clone())?;
+                let rerank_key = env_var("MANNIE_LIVE_RERANK_API_KEY")
+                    .map(Secret::new)
+                    .or_else(|| credential.clone());
+                Some(LiveSearch {
+                    base_url: rerank_url,
+                    model: rerank_model,
+                    credential: rerank_key,
+                    query_prefix: String::new(),
+                    document_prefix: String::new(),
+                })
+            })
+        };
+
+        let has_any = chat.is_some() || embeddings.is_some() || rerank.is_some();
+        if !has_any {
+            return None;
+        }
+
         Some(Self {
             server,
-            interface,
-            base_url: Url::parse(&variable("MANNIE_LIVE_BASE_URL")?).ok()?,
-            model: variable("MANNIE_LIVE_MODEL")?,
-            credential: variable("MANNIE_LIVE_API_KEY").map(Secret::new),
-            effort,
-            context_window: variable("MANNIE_LIVE_CONTEXT_WINDOW")
-                .and_then(|text| text.parse().ok()),
-            server_version: variable("MANNIE_LIVE_SERVER_VERSION"),
-            images: variable("MANNIE_LIVE_IMAGES").as_deref() == Some("1"),
-            record: variable("MANNIE_RECORD_FIXTURES").as_deref() == Some("1"),
+            server_version: env_var("MANNIE_LIVE_SERVER_VERSION"),
+            record: env_var("MANNIE_RECORD_FIXTURES").as_deref() == Some("1"),
+            chat,
+            embeddings,
+            rerank,
         })
     }
+}
 
+impl LiveChat {
     fn request(
         &self,
         prompt: &str,
@@ -167,34 +286,76 @@ impl Outcome {
     }
 }
 
-struct Runner {
-    live: Live,
-    client: HttpClient,
-    registry: ProviderRegistry,
-}
-
-impl Runner {
-    fn new(live: Live) -> Self {
-        let client = HttpClient::new(Arc::new(SystemClock)).unwrap();
-        let registry = ProviderRegistry::with_builtin(&client);
-        Self {
-            live,
-            client,
-            registry,
+/// Writes recorded fixture files, refusing to write anything if any file
+/// contains `credential`.
+fn write_recorded_files(
+    server: ServerKind,
+    scenario: &str,
+    manifest: &Value,
+    exchange: &Exchange,
+    credential: Option<&Secret>,
+) {
+    let folder = fixture_folder(server, scenario);
+    let headers: serde_json::Map<String, Value> = exchange
+        .headers
+        .iter()
+        .map(|(name, value)| (name.clone(), json!(value)))
+        .collect();
+    let response = json!({ "status": exchange.status, "headers": headers });
+    let is_stream = exchange
+        .headers
+        .iter()
+        .any(|(name, value)| name == "content-type" && value.starts_with("text/event-stream"));
+    let body_name = if is_stream { "body.sse" } else { "body.json" };
+    let files: [(&str, Vec<u8>); 4] = [
+        ("manifest.json", pretty(manifest)),
+        ("response.json", pretty(&response)),
+        (body_name, exchange.body.clone()),
+        ("request.json", exchange.request.body.clone()),
+    ];
+    for (name, bytes) in &files {
+        if let Some(credential) = credential {
+            let secret = credential.expose().as_bytes();
+            let leaks = bytes.windows(secret.len()).any(|window| window == secret);
+            assert!(
+                !leaks,
+                "{name} of {scenario} contains the credential; nothing was written"
+            );
         }
     }
+    std::fs::create_dir_all(&folder).unwrap();
+    for (name, bytes) in files {
+        std::fs::write(folder.join(name), bytes).unwrap();
+    }
+    println!("recorded {}", folder.display());
+}
 
+fn recorded_today() -> String {
+    time::OffsetDateTime::from_unix_timestamp(SystemClock.now().as_millis() / 1000)
+        .unwrap()
+        .date()
+        .to_string()
+}
+
+struct ChatRunner<'a> {
+    live: &'a Live,
+    chat: &'a LiveChat,
+    client: &'a HttpClient,
+    registry: &'a ProviderRegistry,
+}
+
+impl ChatRunner<'_> {
     async fn call(
         &self,
         base_url: &Url,
         credential: Option<Secret>,
         request: ModelRequest,
     ) -> Outcome {
-        let adapter = self.registry.adapter(self.live.interface).unwrap();
+        let adapter = self.registry.adapter(self.chat.interface).unwrap();
         let target = Target {
             base_url: base_url.clone(),
             credential,
-            quirks: quirks_for(self.live.interface, Some(self.live.server)),
+            quirks: quirks_for(self.chat.interface, Some(self.live.server)),
         };
         let mut stream = adapter.stream(&target, request);
         let mut outcome = Outcome::default();
@@ -219,9 +380,9 @@ impl Runner {
         request: ModelRequest,
     ) -> Outcome {
         if !self.live.record {
-            return self.call(&self.live.base_url, credential, request).await;
+            return self.call(&self.chat.base_url, credential, request).await;
         }
-        let proxy = RecordingProxy::start(self.live.base_url.clone())
+        let proxy = RecordingProxy::start(self.chat.base_url.clone())
             .await
             .unwrap();
         let outcome = self
@@ -236,19 +397,13 @@ impl Runner {
     }
 
     fn write_fixture(&self, scenario: &str, request: &ModelRequest, exchange: &Exchange) {
-        let folder = fixture_folder(self.live.server, scenario);
-        std::fs::create_dir_all(&folder).unwrap();
-        let today = time::OffsetDateTime::from_unix_timestamp(SystemClock.now().as_millis() / 1000)
-            .unwrap()
-            .date()
-            .to_string();
         let messages: Vec<Value> = request.messages.iter().map(manifest_message).collect();
         let manifest = json!({
             "server": self.live.server,
             "serverVersion": self.live.server_version,
-            "interface": self.live.interface,
+            "interface": self.chat.interface,
             "provenance": "recorded",
-            "recordedOn": today,
+            "recordedOn": recorded_today(),
             "request": {
                 "model": request.model,
                 "instructions": request.instructions,
@@ -266,37 +421,249 @@ impl Runner {
                 },
             },
         });
-        let headers: serde_json::Map<String, Value> = exchange
-            .headers
-            .iter()
-            .map(|(name, value)| (name.clone(), json!(value)))
-            .collect();
-        let response = json!({ "status": exchange.status, "headers": headers });
-        let is_stream = exchange
-            .headers
-            .iter()
-            .any(|(name, value)| name == "content-type" && value.starts_with("text/event-stream"));
-        let body_name = if is_stream { "body.sse" } else { "body.json" };
-        let files: [(&str, Vec<u8>); 4] = [
-            ("manifest.json", pretty(&manifest)),
-            ("response.json", pretty(&response)),
-            (body_name, exchange.body.clone()),
-            ("request.json", exchange.request.body.clone()),
+        write_recorded_files(
+            self.live.server,
+            scenario,
+            &manifest,
+            exchange,
+            self.chat.credential.as_ref(),
+        );
+    }
+}
+
+struct SearchRunner<'a> {
+    live: &'a Live,
+    client: &'a HttpClient,
+}
+
+impl SearchRunner<'_> {
+    async fn embed_scenario(
+        &self,
+        search: &LiveSearch,
+        scenario: &str,
+        model: &str,
+        credential: Option<Secret>,
+        inputs: &[String],
+    ) -> Result<Vec<Vec<f32>>, ProviderError> {
+        let make_target = |base_url: Url| SearchTarget {
+            base_url,
+            model: model.to_owned(),
+            credential: credential.clone(),
+        };
+        if !self.live.record {
+            return embed(self.client, &make_target(search.base_url.clone()), inputs).await;
+        }
+        let proxy = RecordingProxy::start(search.base_url.clone())
+            .await
+            .unwrap();
+        let outcome = embed(self.client, &make_target(proxy.base_url()), inputs).await;
+        let exchange = proxy
+            .exchanges()
+            .pop()
+            .expect("the proxy forwarded the call");
+        let manifest = json!({
+            "server": self.live.server,
+            "serverVersion": self.live.server_version,
+            "interface": "embeddings",
+            "provenance": "recorded",
+            "recordedOn": recorded_today(),
+            "request": {
+                "model": model,
+                "inputs": inputs,
+            },
+        });
+        write_recorded_files(
+            self.live.server,
+            scenario,
+            &manifest,
+            &exchange,
+            search.credential.as_ref(),
+        );
+        outcome
+    }
+
+    async fn rerank_scenario(
+        &self,
+        search: &LiveSearch,
+        scenario: &str,
+        model: &str,
+        credential: Option<Secret>,
+        query: &str,
+        documents: &[String],
+    ) -> Result<Vec<f32>, ProviderError> {
+        let make_target = |base_url: Url| SearchTarget {
+            base_url,
+            model: model.to_owned(),
+            credential: credential.clone(),
+        };
+        if !self.live.record {
+            return rerank(
+                self.client,
+                &make_target(search.base_url.clone()),
+                query,
+                documents,
+            )
+            .await;
+        }
+        let proxy = RecordingProxy::start(search.base_url.clone())
+            .await
+            .unwrap();
+        let outcome = rerank(
+            self.client,
+            &make_target(proxy.base_url()),
+            query,
+            documents,
+        )
+        .await;
+        let exchange = proxy
+            .exchanges()
+            .pop()
+            .expect("the proxy forwarded the call");
+        let manifest = json!({
+            "server": self.live.server,
+            "serverVersion": self.live.server_version,
+            "interface": "rerank",
+            "provenance": "recorded",
+            "recordedOn": recorded_today(),
+            "request": {
+                "model": model,
+                "query": query,
+                "documents": documents,
+            },
+        });
+        write_recorded_files(
+            self.live.server,
+            scenario,
+            &manifest,
+            &exchange,
+            search.credential.as_ref(),
+        );
+        outcome
+    }
+
+    async fn check_embeddings(&self, search: &LiveSearch) {
+        let inputs = vec![
+            format!(
+                "{}Mannie checks that this server embeds text.",
+                search.query_prefix
+            ),
+            format!("{}On a clear day, the sky is blue.", search.document_prefix),
         ];
-        for (name, bytes) in &files {
-            if let Some(credential) = &self.live.credential {
-                let secret = credential.expose().as_bytes();
-                let leaks = bytes.windows(secret.len()).any(|window| window == secret);
-                assert!(
-                    !leaks,
-                    "{name} of {scenario} contains the credential; nothing was written"
-                );
-            }
+        let vectors = self
+            .embed_scenario(
+                search,
+                "search_embeddings",
+                &search.model,
+                search.credential.clone(),
+                &inputs,
+            )
+            .await
+            .expect("live embeddings call succeeded");
+        assert_eq!(vectors.len(), 2, "embeddings: vector count");
+        assert!(!vectors[0].is_empty(), "embeddings: empty vector");
+        assert_eq!(
+            vectors[0].len(),
+            vectors[1].len(),
+            "embeddings: ragged dimensions"
+        );
+        println!("embeddings ok: {} dimensions", vectors[0].len());
+
+        let unknown = self
+            .embed_scenario(
+                search,
+                "search_embeddings_unknown_model",
+                "mannie-unknown-model",
+                search.credential.clone(),
+                &inputs[..1],
+            )
+            .await;
+        if let Err(error) = &unknown {
+            assert!(
+                matches!(error, ProviderError::Permanent(_)),
+                "embeddings unknown model: {error:?}"
+            );
+        } else {
+            // Single-model servers such as llama.cpp ignore the model name.
+            println!("embeddings unknown model ignored by server");
         }
-        for (name, bytes) in files {
-            std::fs::write(folder.join(name), bytes).unwrap();
+
+        if search.credential.is_some() {
+            let invalid = self
+                .embed_scenario(
+                    search,
+                    "search_embeddings_invalid_key",
+                    &search.model,
+                    Some(Secret::new("sk-mannie-invalid-0000000000000000".to_owned())),
+                    &inputs[..1],
+                )
+                .await;
+            assert_eq!(
+                invalid,
+                Err(ProviderError::Permanent(RunFailure::InvalidCredential)),
+                "embeddings invalid key"
+            );
         }
-        println!("recorded {}", folder.display());
+
+        let listed = list_models(self.client, &search.base_url, search.credential.as_ref()).await;
+        assert!(
+            matches!(listed, ModelList::Listed(_) | ModelList::Unavailable),
+            "embeddings models: {listed:?}"
+        );
+    }
+
+    async fn check_rerank(&self, search: &LiveSearch) {
+        let query = "What color is the sky on a clear day?";
+        let documents = vec![
+            "On a clear day, the sky is blue.".to_owned(),
+            "Bread needs flour, water, salt and yeast.".to_owned(),
+        ];
+        let scores = self
+            .rerank_scenario(
+                search,
+                "search_rerank",
+                &search.model,
+                search.credential.clone(),
+                query,
+                &documents,
+            )
+            .await
+            .expect("live rerank call succeeded");
+        assert_eq!(scores.len(), 2, "rerank: score count");
+        assert!(
+            scores.iter().all(|score| (0.0..=1.0).contains(score)),
+            "rerank scores out of range: {scores:?}"
+        );
+        assert!(
+            scores[0] > scores[1],
+            "rerank expected answering passage ({}) > unrelated ({})",
+            scores[0],
+            scores[1]
+        );
+        println!("rerank ok: answering={} unrelated={}", scores[0], scores[1]);
+
+        if search.credential.is_some() {
+            let invalid = self
+                .rerank_scenario(
+                    search,
+                    "search_rerank_invalid_key",
+                    &search.model,
+                    Some(Secret::new("sk-mannie-invalid-0000000000000000".to_owned())),
+                    query,
+                    &documents,
+                )
+                .await;
+            assert_eq!(
+                invalid,
+                Err(ProviderError::Permanent(RunFailure::InvalidCredential)),
+                "rerank invalid key"
+            );
+        }
+
+        let listed = list_models(self.client, &search.base_url, search.credential.as_ref()).await;
+        assert!(
+            matches!(listed, ModelList::Listed(_) | ModelList::Unavailable),
+            "rerank models: {listed:?}"
+        );
     }
 }
 
@@ -414,9 +781,9 @@ fn fixture_folder(server: ServerKind, scenario: &str) -> PathBuf {
         .join(scenario)
 }
 
-impl Runner {
+impl ChatRunner<'_> {
     async fn check_text_and_length(&self) {
-        let live = &self.live;
+        let live = self.chat;
         let text = self
             .scenario(
                 "text",
@@ -444,7 +811,7 @@ impl Runner {
     }
 
     async fn check_refusals(&self) {
-        let live = &self.live;
+        let live = self.chat;
         let unknown = self
             .scenario(
                 "unknown_model",
@@ -477,7 +844,7 @@ impl Runner {
     }
 
     async fn check_reasoning(&self) {
-        let live = &self.live;
+        let live = self.chat;
         if live.effort.api_name().is_none() {
             return;
         }
@@ -521,7 +888,7 @@ impl Runner {
     }
 
     async fn check_overflow(&self) {
-        let live = &self.live;
+        let live = self.chat;
         let Some(window) = live.context_window else {
             return;
         };
@@ -536,7 +903,7 @@ impl Runner {
                 live.request(&long, 64, ReasoningEffort::ServerDefault),
             )
             .await;
-        if live.server == ServerKind::Ollama {
+        if self.live.server == ServerKind::Ollama {
             // Ollama shortens the prompt instead of failing.
             println!("overflow on Ollama: {:?}", overflow.error);
         } else {
@@ -550,7 +917,7 @@ impl Runner {
 
     /// A tool call, and the answer after its result.
     async fn check_tools(&self) {
-        let live = &self.live;
+        let live = self.chat;
         let asking = Message::text(Role::User, TOOL_PROMPT);
         let call = self
             .scenario(
@@ -597,7 +964,7 @@ impl Runner {
 
     /// A model that reads images answers about one (ADR-0033).
     async fn check_image(&self) {
-        let live = &self.live;
+        let live = self.chat;
         let image = Content::Image(ImageInput {
             format: ImageFormat::Png,
             width: 64,
@@ -628,7 +995,7 @@ impl Runner {
     /// owner's role after the tool messages on Chat Completions (ADR-0044,
     /// decision 6; M12 spike S6).
     async fn check_tool_image(&self) {
-        let live = &self.live;
+        let live = self.chat;
         let call_id = "call_live_image".to_owned();
         let image = ImageInput {
             format: ImageFormat::Png,
@@ -673,7 +1040,7 @@ impl Runner {
     /// `additionalProperties`, which strict mode would refuse (ADR-0043,
     /// decision 3; M12 spike S9).
     async fn check_loose_tool(&self) {
-        let live = &self.live;
+        let live = self.chat;
         let tool = ToolDefinition {
             name: "list_issues".to_owned(),
             description: "Lists the issues of a repository.".to_owned(),
@@ -709,7 +1076,7 @@ impl Runner {
     /// server must take; a server whose context the definitions overflow
     /// says so instead (ADR-0043, decision 2; M12 spike S7).
     async fn check_many_tools(&self) {
-        let live = &self.live;
+        let live = self.chat;
         let tools = (0..MANY_TOOLS)
             .map(|index| ToolDefinition {
                 name: format!("tool_{index:03}"),
@@ -743,9 +1110,9 @@ impl Runner {
 
     async fn check_model_list(&self) {
         let listed = list_models(
-            &self.client,
-            &self.live.base_url,
-            self.live.credential.as_ref(),
+            self.client,
+            &self.chat.base_url,
+            self.chat.credential.as_ref(),
         )
         .await;
         assert!(
@@ -759,20 +1126,43 @@ impl Runner {
 #[ignore = "calls the live server that the MANNIE_LIVE_* variables name"]
 async fn the_live_server_behaves_as_the_fixtures_say() {
     let Some(live) = Live::from_environment() else {
-        panic!("set MANNIE_LIVE_SERVER, MANNIE_LIVE_BASE_URL and MANNIE_LIVE_MODEL");
+        panic!(
+            "set MANNIE_LIVE_SERVER with MANNIE_LIVE_BASE_URL and MANNIE_LIVE_MODEL \
+             (or MANNIE_LIVE_EMBEDDINGS_MODEL / MANNIE_LIVE_RERANK_MODEL)"
+        );
     };
-    let runner = Runner::new(live);
+    let client = HttpClient::new(Arc::new(SystemClock)).unwrap();
+    let registry = ProviderRegistry::with_builtin(&client);
 
-    runner.check_text_and_length().await;
-    runner.check_refusals().await;
-    runner.check_reasoning().await;
-    runner.check_overflow().await;
-    runner.check_tools().await;
-    runner.check_loose_tool().await;
-    runner.check_many_tools().await;
-    runner.check_model_list().await;
-    if runner.live.images {
-        runner.check_image().await;
-        runner.check_tool_image().await;
+    if let Some(chat) = &live.chat {
+        let runner = ChatRunner {
+            live: &live,
+            chat,
+            client: &client,
+            registry: &registry,
+        };
+        runner.check_text_and_length().await;
+        runner.check_refusals().await;
+        runner.check_reasoning().await;
+        runner.check_overflow().await;
+        runner.check_tools().await;
+        runner.check_loose_tool().await;
+        runner.check_many_tools().await;
+        runner.check_model_list().await;
+        if chat.images {
+            runner.check_image().await;
+            runner.check_tool_image().await;
+        }
+    }
+
+    let search_runner = SearchRunner {
+        live: &live,
+        client: &client,
+    };
+    if let Some(embeddings) = &live.embeddings {
+        search_runner.check_embeddings(embeddings).await;
+    }
+    if let Some(rerank_profile) = &live.rerank {
+        search_runner.check_rerank(rerank_profile).await;
     }
 }

@@ -1,0 +1,17 @@
+{
+  "server": "other",
+  "interface": "rerank",
+  "provenance": "constructed",
+  "sources": [
+    "https://huggingface.github.io/text-embeddings-inference/"
+  ],
+  "verifiedOn": "2026-12-11",
+  "request": {
+    "model": "BAAI/bge-reranker-v2-m3",
+    "query": "What color is the sky on a clear day?",
+    "documents": [
+      "On a clear day, the sky is blue.",
+      "Bread needs flour, water, salt and yeast."
+    ]
+  }
+}

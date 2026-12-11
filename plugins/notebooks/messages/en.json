@@ -37,7 +37,7 @@
   "notebooks_notebook_missing_description": "It may have been deleted.",
   "notebooks_drop_hint": "Drop the files to add them to the sources.",
   "notebooks_waiting_title": "Choose an embedding model",
-  "notebooks_waiting_description": "Sources wait to be indexed until the Notebooks settings name an embedding model.",
+  "notebooks_waiting_description": "Sources are searched by words until the Notebooks settings name an embedding model for semantic search.",
   "notebooks_open_settings": "Open the Notebooks settings",
   "notebooks_sources_heading": "Sources",
   "notebooks_sources_label": "Sources of {name}",
@@ -97,6 +97,19 @@
   "notebooks_source_state_ready": "Ready",
   "notebooks_source_state_failed": "Failed",
   "notebooks_source_progress": "{embedded} of {total} passages",
+  "notebooks_source_skipped_page": "Page {page} could not be read.",
+  "notebooks_source_skipped_pages": "{count: number} pages could not be read: {pages}.",
+  "notebooks_source_skipped_pages_more": "{count: number} pages could not be read ({pages}, and {more: number} more).",
+  "notebooks_source_skipped_pages_count": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 page could not be read.",
+        "countPlural=other": "{count: number} pages could not be read."
+      }
+    }
+  ],
   "notebooks_source_paused_description": "{reason} Mannie tries again in a few minutes.",
   "notebooks_source_included": "Use in answers",
   "notebooks_source_retry": "Try again",
@@ -119,6 +132,20 @@
   "notebooks_viewer_sections": "Sections {first} to {last} of {total}",
   "notebooks_viewer_earlier": "Earlier",
   "notebooks_viewer_later": "Later",
+  "notebooks_viewer_skipped_pages_title": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "1 page could not be read",
+        "countPlural=other": "{count: number} pages could not be read"
+      }
+    }
+  ],
+  "notebooks_viewer_skipped_page_description": "Page {page} of this PDF failed while reading and is missing from the text below.",
+  "notebooks_viewer_skipped_pages_description": "Some pages of this PDF failed while reading and are missing from the text below: {pages}.",
+  "notebooks_viewer_skipped_pages_description_more": "Some pages of this PDF failed while reading and are missing from the text below: {pages}, and {more: number} more.",
+  "notebooks_viewer_skipped_pages_description_count": "Some pages of this PDF failed while reading and are missing from the text below.",
   "notebooks_page": "Page {page: number}",
   "notebooks_passage_missing": "The passage is no longer in this source.",
   "notebooks_context_noun": "Notebook",

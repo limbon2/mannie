@@ -28,7 +28,7 @@ use crate::library::Library;
 use crate::plugin::NOTEBOOKS;
 use crate::provider::{
     NO_EMBEDDING_PROFILE, NOTHING_INDEXED, STORAGE_FAILED, Search, cite_label, find, key_of,
-    kind_words, passage_cite, passage_text,
+    kind_words, passage_cite, passage_text, skipped_pages_note,
 };
 use crate::store::{SectionPassage, SourceRecord, StoredSection};
 
@@ -184,7 +184,9 @@ fn state_words(source: &SourceRecord) -> String {
     match source.state {
         SourceState::Ready => String::new(),
         SourceState::Reading => ", being read".to_owned(),
-        SourceState::Waiting => ", waiting for an embedding model".to_owned(),
+        SourceState::Waiting => {
+            ", searched by its words (waiting for an embedding model)".to_owned()
+        }
         SourceState::Indexing => ", being indexed: searched by its words so far".to_owned(),
         SourceState::Failed => format!(
             ", failed ({})",
@@ -199,8 +201,9 @@ fn source_line(source: &SourceRecord) -> String {
         .pages
         .map(|pages| format!(", {pages} pages"))
         .unwrap_or_default();
+    let skipped = skipped_pages_note(source.skipped_page_count);
     format!(
-        "- \"{}\" (source {}, {}{pages}, {} passages{})",
+        "- \"{}\" (source {}, {}{pages}{skipped}, {} passages{})",
         source.name,
         source.id,
         kind_words(source.kind),
@@ -464,9 +467,16 @@ async fn search(library: &Library, chosen: &ChosenSearch, room: usize) -> ToolRe
     };
     let mut lines = Vec::new();
     if let Some(code) = found.by_words_only {
-        lines.push(format!(
-            "The embedding server failed ({code}), so these passages were found by their words alone."
-        ));
+        if code == NO_EMBEDDING_PROFILE {
+            lines.push(
+                "No embedding model is configured, so these passages were found by their words alone."
+                    .to_owned(),
+            );
+        } else {
+            lines.push(format!(
+                "The embedding server failed ({code}), so these passages were found by their words alone."
+            ));
+        }
     }
     let names = notebook_list(library, &chosen.notebooks);
     let mut used = 0;
@@ -860,8 +870,9 @@ impl Reading {
             .pages
             .map(|pages| format!(", {pages} pages"))
             .unwrap_or_default();
+        let skipped = skipped_pages_note(source.skipped_page_count);
         let first = format!(
-            "\"{}\" (source {}, {}{pages}):",
+            "\"{}\" (source {}, {}{pages}{skipped}):",
             source.name,
             source.id,
             kind_words(source.kind)

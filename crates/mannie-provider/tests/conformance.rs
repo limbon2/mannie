@@ -29,7 +29,8 @@ use futures_util::StreamExt;
 use mannie_provider::testing::{Chunking, FixtureResponse, FixtureServer};
 use mannie_provider::{
     Content, HttpClient, ImageInput, Message, ModelRequest, ProviderError, ProviderEvent,
-    ProviderRegistry, Role, Target, ToolChoice, ToolDefinition, chatgpt_plan_quirks, quirks_for,
+    ProviderRegistry, Role, SearchTarget, Target, ToolChoice, ToolDefinition, chatgpt_plan_quirks,
+    embed, quirks_for, rerank,
 };
 use mannie_types::clock::{ManualClock, UtcMillis};
 use mannie_types::images::{ImageBytes, ImageFormat};
@@ -48,17 +49,42 @@ const CHUNKINGS: [Chunking; 4] = [
     Chunking::Random { seed: 3, max: 512 },
 ];
 
+/// Which provider adapter a fixture tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FixtureInterface {
+    Responses,
+    ChatCompletions,
+    Embeddings,
+    Rerank,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Manifest {
     server: ServerKind,
-    interface: ApiInterface,
+    interface: FixtureInterface,
     /// `chatgpt_plan` for a call on the owner's ChatGPT plan, whose quirks
     /// the profile's access selects (ADR-0062).
     #[serde(default)]
     access: ProfileAccess,
     provenance: String,
-    request: RequestManifest,
+    request: Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EmbeddingsRequestManifest {
+    model: String,
+    inputs: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RerankRequestManifest {
+    model: String,
+    query: String,
+    documents: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -286,34 +312,98 @@ async fn run_fixture(folder: &Path, chunking: Chunking) -> (Value, Option<Value>
 
     let clock = Arc::new(ManualClock::new(UtcMillis::from_millis(NOON)));
     let client = HttpClient::new(clock).unwrap();
-    let registry = ProviderRegistry::with_builtin(&client);
-    let adapter = registry.adapter(manifest.interface).unwrap();
-    let quirks = match manifest.access {
-        ProfileAccess::ChatGptPlan => chatgpt_plan_quirks(),
-        ProfileAccess::Endpoint => quirks_for(manifest.interface, Some(manifest.server)),
-    };
-    let target = Target {
-        base_url: server.base_url(),
-        credential: None,
-        quirks,
-    };
-    let mut stream = adapter.stream(&target, model_request(&manifest.request));
-    let mut events = Vec::new();
-    let mut error = Value::Null;
-    while let Some(item) = stream.next().await {
-        match item {
-            Ok(event) => events.push(describe_event(&event)),
-            Err(failure) => {
-                error = describe_error(&failure);
-                break;
+    let actual = match manifest.interface {
+        FixtureInterface::Responses | FixtureInterface::ChatCompletions => {
+            let api = match manifest.interface {
+                FixtureInterface::Responses => ApiInterface::Responses,
+                FixtureInterface::ChatCompletions => ApiInterface::ChatCompletions,
+                FixtureInterface::Embeddings | FixtureInterface::Rerank => unreachable!(),
+            };
+            let request: RequestManifest = serde_json::from_value(manifest.request).unwrap();
+            let registry = ProviderRegistry::with_builtin(&client);
+            let adapter = registry.adapter(api).unwrap();
+            let quirks = match manifest.access {
+                ProfileAccess::ChatGptPlan => chatgpt_plan_quirks(),
+                ProfileAccess::Endpoint => quirks_for(api, Some(manifest.server)),
+            };
+            let target = Target {
+                base_url: server.base_url(),
+                credential: None,
+                quirks,
+            };
+            let mut stream = adapter.stream(&target, model_request(&request));
+            let mut events = Vec::new();
+            let mut error = Value::Null;
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(event) => events.push(describe_event(&event)),
+                    Err(failure) => {
+                        error = describe_error(&failure);
+                        break;
+                    }
+                }
+            }
+            json!({ "events": events, "error": error })
+        }
+        FixtureInterface::Embeddings => {
+            let request: EmbeddingsRequestManifest =
+                serde_json::from_value(manifest.request).unwrap();
+            let target = SearchTarget {
+                base_url: server.base_url(),
+                model: request.model,
+                credential: None,
+            };
+            match embed(&client, &target, &request.inputs).await {
+                Ok(vectors) => json!({ "vectors": vectors, "error": Value::Null }),
+                Err(failure) => {
+                    json!({ "vectors": Value::Null, "error": describe_error(&failure) })
+                }
             }
         }
-    }
+        FixtureInterface::Rerank => {
+            let request: RerankRequestManifest = serde_json::from_value(manifest.request).unwrap();
+            let target = SearchTarget {
+                base_url: server.base_url(),
+                model: request.model,
+                credential: None,
+            };
+            match rerank(&client, &target, &request.query, &request.documents).await {
+                Ok(scores) => json!({ "scores": scores, "error": Value::Null }),
+                Err(failure) => json!({ "scores": Value::Null, "error": describe_error(&failure) }),
+            }
+        }
+    };
     let sent = server
         .requests()
         .first()
         .map(|request| serde_json::from_slice::<Value>(&request.body).unwrap());
-    (json!({ "events": events, "error": error }), sent)
+    (actual, sent)
+}
+
+/// Compares two JSON outputs, allowing tiny platform floating-point drift on
+/// normalized embedding vectors and sigmoid-transformed rerank scores.
+fn json_matches(expected: &Value, actual: &Value) -> bool {
+    match (expected, actual) {
+        (Value::Number(left), Value::Number(right)) => {
+            if left == right {
+                return true;
+            }
+            let (Some(left), Some(right)) = (left.as_f64(), right.as_f64()) else {
+                return false;
+            };
+            (left - right).abs() <= 1e-5
+        }
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(l, r)| json_matches(l, r))
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .all(|(key, val)| right.get(key).is_some_and(|other| json_matches(val, other)))
+        }
+        _ => expected == actual,
+    }
 }
 
 #[tokio::test]
@@ -341,7 +431,7 @@ async fn every_fixture_produces_its_expected_events_however_its_stream_is_cut() 
                 continue;
             }
             let expected: Value = read_json(&expected_path);
-            if actual != expected {
+            if !json_matches(&expected, &actual) {
                 failures.push(format!(
                     "{name} ({chunking:?}):\n  expected {expected}\n  actual   {actual}"
                 ));

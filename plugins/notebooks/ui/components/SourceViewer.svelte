@@ -6,6 +6,7 @@
   import { formatCount } from '@mannie/plugin-sdk/format';
   import CircleAlertIcon from '@mannie/plugin-sdk/icons/circle-alert';
   import FileTextIcon from '@mannie/plugin-sdk/icons/file-text';
+  import TriangleAlertIcon from '@mannie/plugin-sdk/icons/triangle-alert';
   import { call } from '@mannie/plugin-sdk/ipc';
   import { onMount } from 'svelte';
 
@@ -14,7 +15,7 @@
   import { MAX_SECTIONS_PER_READ } from '../generated/plugin.js';
   import type { ViewerRequest } from '../state/source-viewer.svelte.js';
   import type { NotebooksFailure } from '../types/notebooks.js';
-  import { sectionPlaceLabel, sourceDetails } from '../utils/notebooks-labels.js';
+  import { sectionPlaceLabel, sourceDetails, viewerSkippedPagesWarning } from '../utils/notebooks-labels.js';
   import { failureCode, notebooksFailureMessage } from '../utils/notebooks-messages.js';
   import { textSegments, windowStart } from '../utils/notebooks-text.js';
 
@@ -55,6 +56,7 @@
   const hasEarlier = $derived(shown !== null && shown.first > 0);
   const hasLater = $derived(shown !== null && last < shown.text.total);
   const range = $derived(shown === null ? null : rangeText(shown));
+  const skippedWarning = $derived(shown === null ? null : viewerSkippedPagesWarning(shown.text.source));
 
   /** The page of a section's place, if it is a page. */
   function pageOf(place: SectionPlace | undefined): number | null {
@@ -180,6 +182,15 @@
     </div>
   {:else}
     <p class="text-sm text-muted-foreground">{sourceDetails(shown.text.source)}</p>
+
+    {#if skippedWarning !== null}
+      <Alert.Root data-notebooks-viewer-skipped-pages={shown.text.source.skippedPageCount}>
+        <TriangleAlertIcon />
+        <Alert.Title>{skippedWarning.title}</Alert.Title>
+        <Alert.Description>{skippedWarning.description}</Alert.Description>
+      </Alert.Root>
+    {/if}
+
     {#if passageGone}
       <p class="text-sm text-muted-foreground" role="status">{m.notebooks_passage_missing()}</p>
     {/if}

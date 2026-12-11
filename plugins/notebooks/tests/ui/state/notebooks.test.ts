@@ -41,6 +41,8 @@ function source(id: string, state: SourceView['state']): SourceView {
     notebookId: 'notebook-1',
     pages: null,
     passages: 3,
+    skippedPageCount: 0,
+    skippedPages: [],
     state,
   };
 }

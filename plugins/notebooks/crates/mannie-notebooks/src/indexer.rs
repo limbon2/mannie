@@ -9,11 +9,12 @@
 //! When it starts, it first splits again the stored text of the sources whose
 //! passages an earlier version of the splitter made, which then embed again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use mannie_notebooks_documents::{
     ChunkOptions, Document, DocumentKind, ExtractError, Location, Section, extract, passages,
+    subsplit,
 };
 use mannie_plugin_sdk::services::models::{InputKind, MAX_INPUT_BYTES, ModelsError};
 use tokio::time::Instant;
@@ -21,10 +22,14 @@ use tokio::time::Instant;
 use crate::commands::{SectionPlace, SourceState};
 use crate::library::{Library, models_failure};
 use crate::search::normalized;
-use crate::store::{NewPassage, PendingPassage, StoredSection, WriteFailure};
+use crate::store::{NewPassage, NewSubPassage, PendingPassage, StoredSection, WriteFailure};
 
 /// How many passages one call embeds.
 const BATCH: u32 = 32;
+
+/// The most sub-passages that one oversized passage may split into before
+/// failing as `input_too_long`.
+const MAX_SUBSPLIT_PIECES: usize = 64;
 
 /// The place of a section as the plugin keeps it.
 pub(crate) fn place_of(location: &Location) -> SectionPlace {
@@ -68,13 +73,18 @@ pub(crate) fn cut_to(text: &str, max_bytes: usize) -> &str {
 
 /// What the model embeds of a passage: the source's name and the passage's
 /// place, then its text.
-fn document_text(source: &str, passage: &PendingPassage) -> String {
-    let header = match place_words(&passage.place) {
+fn document_text_of(source: &str, place: &SectionPlace, body: &str) -> String {
+    let header = match place_words(place) {
         Some(place) => format!("{source}, {place}"),
         None => source.to_owned(),
     };
-    let text = format!("{header}\n\n{}", passage.text);
+    let text = format!("{header}\n\n{body}");
     cut_to(&text, MAX_INPUT_BYTES).to_owned()
+}
+
+/// What the model embeds of a pending passage.
+fn document_text(source: &str, passage: &PendingPassage) -> String {
+    document_text_of(source, &passage.place, &passage.text)
 }
 
 /// The sections and passages of a document, as the store keeps them.
@@ -142,6 +152,7 @@ fn split_stored(sections: &[StoredSection]) -> Vec<NewPassage> {
             })
             .collect(),
         pages: None,
+        skipped_pages: Vec::new(),
     };
     split(&document).1
 }
@@ -284,15 +295,26 @@ async fn store_document(
     };
     match library
         .store
-        .store_text(id, &sections, &new_passages, document.pages, state)
+        .store_text(
+            id,
+            &sections,
+            &new_passages,
+            document.pages,
+            &document.skipped_pages,
+            state,
+        )
         .await
     {
         Ok(()) => {
+            if let Some(source) = library.source(id) {
+                library.forget_corpus(&source.notebook_id);
+            }
             tracing::info!(
                 source = %id,
                 kind = kind.as_str(),
                 sections = sections.len(),
                 passages = new_passages.len(),
+                skipped_pages = document.skipped_pages.len(),
                 "a source's text was read"
             );
             Ok(())
@@ -310,9 +332,40 @@ fn log_write(id: &str, failure: &WriteFailure) {
     tracing::warn!(source = %id, ?failure, "a source could not be saved");
 }
 
+/// How one fetched batch of passages finished.
+enum BatchOutcome {
+    /// Every passage in the batch was embedded and stored. `batch_limit_hit`
+    /// is true when bisecting the batch resolved an `input_too_long` error
+    /// without needing to split any individual passage.
+    Stored { batch_limit_hit: bool },
+    /// Indexing paused, failed or the source stopped being indexed.
+    Stop,
+}
+
+/// Splits one sub-passage into two smaller sub-passages with byte offsets
+/// anchored to the section's text.
+fn split_piece(piece: &NewSubPassage) -> Option<[NewSubPassage; 2]> {
+    let [(first_start, first_end), (second_start, second_end)] = subsplit(&piece.text)?;
+    let make = |start: usize, end: usize| -> Option<NewSubPassage> {
+        let start_offset = piece.start.checked_add(u32::try_from(start).ok()?)?;
+        let end_offset = piece.start.checked_add(u32::try_from(end).ok()?)?;
+        Some(NewSubPassage {
+            start: start_offset,
+            end: end_offset,
+            text: piece.text[start..end].to_owned(),
+        })
+    };
+
+    Some([
+        make(first_start, first_end)?,
+        make(second_start, second_end)?,
+    ])
+}
+
 /// Embeds a source's passages that wait for a vector of the current model,
 /// batch by batch, until the source is ready, or until a failure pauses it.
 async fn embed(library: &Library, id: &str, pauses: &mut Pauses) {
+    let mut effective_batch = BATCH;
     loop {
         let Some(source) = library.source(id) else {
             return;
@@ -323,7 +376,11 @@ async fn embed(library: &Library, id: &str, pauses: &mut Pauses) {
         let Some((profile, key)) = library.embedding() else {
             return;
         };
-        let batch = match library.store.passages_to_embed(id, &key, BATCH).await {
+        let batch = match library
+            .store
+            .passages_to_embed(id, &key, effective_batch)
+            .await
+        {
             Ok(batch) => batch,
             Err(error) => {
                 tracing::warn!(source = %id, error.code = error.code(), "the passages of a source could not be read");
@@ -339,35 +396,174 @@ async fn embed(library: &Library, id: &str, pauses: &mut Pauses) {
             }
             return;
         }
-        let inputs: Vec<String> = batch
+        match embed_batch(library, id, &profile, &key, &source.name, batch, pauses).await {
+            BatchOutcome::Stored {
+                batch_limit_hit: true,
+            } => {
+                effective_batch = (effective_batch / 2).max(1);
+            }
+            BatchOutcome::Stored {
+                batch_limit_hit: false,
+            } => {}
+            BatchOutcome::Stop => return,
+        }
+    }
+}
+
+/// Embeds `batch` and stores its vectors. When the server rejects a batch with
+/// `InputTooLong` or `InvalidInputs`, bisects the batch to isolate batch-size
+/// limits from oversized single passages, and sub-splits oversized passages
+/// automatically.
+async fn embed_batch(
+    library: &Library,
+    id: &str,
+    profile: &str,
+    key: &str,
+    source_name: &str,
+    batch: Vec<PendingPassage>,
+    pauses: &mut Pauses,
+) -> BatchOutcome {
+    let mut queue = VecDeque::from([batch]);
+    let mut bisected = false;
+    let mut saw_passage_split = false;
+
+    while let Some(current) = queue.pop_front() {
+        let inputs: Vec<String> = current
             .iter()
-            .map(|passage| document_text(&source.name, passage))
+            .map(|passage| document_text(source_name, passage))
             .collect();
         match library
             .models
-            .embed(&profile, InputKind::Document, inputs)
+            .embed(profile, InputKind::Document, inputs)
             .await
         {
-            Ok(vectors) if vectors.len() == batch.len() => {
+            Ok(vectors) if vectors.len() == current.len() => {
                 // A batch that the store did not keep would come back at
                 // once, so the source waits instead.
-                if !store_batch(library, id, &key, &batch, vectors).await {
+                if !store_batch(library, id, key, &current, vectors).await {
                     pause(library, id, pauses, "storage_failed").await;
-                    return;
+                    return BatchOutcome::Stop;
                 }
                 pauses.sources.remove(id);
             }
             Ok(_vectors) => {
                 tracing::warn!(source = %id, "the embedding server gave another number of vectors");
                 pause(library, id, pauses, "server_error").await;
-                return;
+                return BatchOutcome::Stop;
+            }
+            Err(ModelsError::InputTooLong | ModelsError::InvalidInputs) if current.len() > 1 => {
+                bisected = true;
+                let mid = current.len() / 2;
+                let mut left = current;
+                let right = left.split_off(mid);
+                queue.push_front(right);
+                queue.push_front(left);
+            }
+            Err(error @ (ModelsError::InputTooLong | ModelsError::InvalidInputs)) => {
+                saw_passage_split = true;
+                let Some(passage) = current.into_iter().next() else {
+                    continue;
+                };
+                match embed_subsplit(library, id, profile, key, source_name, &passage, error).await
+                {
+                    Ok(true) => {
+                        pauses.sources.remove(id);
+                    }
+                    Ok(false) => {
+                        pause(library, id, pauses, "storage_failed").await;
+                        return BatchOutcome::Stop;
+                    }
+                    Err(split_error) => {
+                        handle_failure(library, id, pauses, &split_error).await;
+                        return BatchOutcome::Stop;
+                    }
+                }
             }
             Err(error) => {
                 handle_failure(library, id, pauses, &error).await;
-                return;
+                return BatchOutcome::Stop;
             }
         }
     }
+
+    BatchOutcome::Stored {
+        batch_limit_hit: bisected && !saw_passage_split,
+    }
+}
+
+/// Recursively sub-splits a single oversized passage until every piece fits
+/// the embedding model, then atomically replaces the passage and stores all
+/// sub-passage vectors. Returns `Ok(false)` only when the store write fails.
+async fn embed_subsplit(
+    library: &Library,
+    id: &str,
+    profile: &str,
+    key: &str,
+    source_name: &str,
+    passage: &PendingPassage,
+    initial_error: ModelsError,
+) -> Result<bool, ModelsError> {
+    let whole = NewSubPassage {
+        start: passage.start,
+        end: passage.end,
+        text: passage.text.clone(),
+    };
+    let [first, second] = split_piece(&whole).ok_or(initial_error)?;
+    let mut queue = VecDeque::from([first, second]);
+    let mut done: Vec<(NewSubPassage, Vec<f32>)> = Vec::new();
+
+    while let Some(piece) = queue.pop_front() {
+        let input = document_text_of(source_name, &passage.place, &piece.text);
+        match library
+            .models
+            .embed(profile, InputKind::Document, vec![input])
+            .await
+        {
+            Ok(vectors) => {
+                let Ok([vector]) = <[Vec<f32>; 1]>::try_from(vectors) else {
+                    tracing::warn!(source = %id, "the embedding server gave another number of vectors");
+                    return Err(ModelsError::InvalidResponse);
+                };
+                let normalized_vector = normalized(vector.clone()).unwrap_or(vector);
+                done.push((piece, normalized_vector));
+            }
+            Err(error @ (ModelsError::InputTooLong | ModelsError::InvalidInputs)) => {
+                let within_limit = done.len() + queue.len() + 2 <= MAX_SUBSPLIT_PIECES;
+                if !within_limit {
+                    return Err(error);
+                }
+                let [left, right] = split_piece(&piece).ok_or(error)?;
+                queue.push_front(right);
+                queue.push_front(left);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    let stored = match library
+        .store
+        .replace_passage_and_vectors(id, passage.number, passage.section, key, &done)
+        .await
+    {
+        Ok(()) | Err(WriteFailure::Gone) => true,
+        Err(failure) => {
+            log_write(id, &failure);
+            library.source(id).is_none()
+        }
+    };
+    if let Some(source) = library.source(id) {
+        library.forget_corpus(&source.notebook_id);
+    }
+    tracing::info!(
+        source = %id,
+        passage = passage.number,
+        pieces = done.len(),
+        "an oversized passage was sub-split and embedded"
+    );
+    if let Err(error) = library.refresh().await {
+        tracing::warn!(error.code = %error, "the notebooks could not be read after sub-splitting a passage");
+    }
+    Ok(stored)
 }
 
 /// Stores a batch's vectors, scaled to a length of 1, with the source's
@@ -497,6 +693,9 @@ async fn fail(library: &Library, id: &str, code: &'static str) {
     {
         log_write(id, &failure);
     }
+    if let Some(source) = library.source(id) {
+        library.forget_corpus(&source.notebook_id);
+    }
     if let Err(error) = library.refresh().await {
         tracing::warn!(error.code = %error, "the notebooks could not be read after a source failed");
     }
@@ -554,6 +753,7 @@ mod tests {
                 },
             ],
             pages: Some(2),
+            skipped_pages: Vec::new(),
         };
 
         let (sections, passages) = split(&document);
