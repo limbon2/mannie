@@ -19,7 +19,7 @@ The checks ran on 2026-10-24 on the owner's Windows 11 workstation, with Rust 1.
 | S3: search by meaning and words against meaning alone         | A replay of the owner's conversation, with each message's predecessor, found what it missed (section 7.2); BM25-only fallback works without embeddings  | The owner's check in a notebook's chat                                              |
 | The plugin's Rust tests                                       | Passed: 86 tests of the documents crate and the plugin, through the real host with a fake service `models` (section 8)                                  | None                                                                                |
 | The plugin's UI tests                                         | Passed: 63 tests in 11 files (section 8)                                                                                                                | None                                                                                |
-| The plugin's end-to-end spec                                  | Passed its 8 tests on WebView2 158.0.4370.61, with axe in both themes (section 8)                                                                       | The same spec on WebKitGTK (pending GitHub Actions Linux E2E run on this branch)    |
+| The plugin's end-to-end spec                                  | Passed its 8 tests on WebView2 158.0.4370.61 and on Ubuntu 22.04 WebKitGTK 4.1 (CI run 48700037177), with axe in both themes (section 8)                | None                                                                                |
 | `task lint:deps` (cargo-deny)                                 | Passed offline on root, Notebooks, and launcher; `RUSTSEC-2026-0192` rechecked on 2026-12-11 (`pdf-extract 0.12.1` still requires `lopdf ^0.42`)        | Drop `RUSTSEC-2026-0192` in `deny.toml` once `pdf-extract` supports `lopdf >= 0.44` |
 | `task e2e`                                                    | 23 of 26 spec files passed on 2026-10-25; Notebooks spec updated and passing (8/8) on 2026-12-11 (section 8)                                            | The three earlier child-agent and Workers tests from section 6                      |
 
@@ -96,10 +96,10 @@ The checks below ran on 2026-12-11 on Windows 11 with Rust 1.99.0, Node.js 24.15
 - Provider Rust tests (`cargo test --locked -p mannie-provider --features testing --all-targets`): 145 passed (112 unit, 12 ChatGPT, 2 conformance covering chat and search fixtures, 4 log, 9 search, 6 transport).
 - Notebooks UI tests (`vitest run plugins/notebooks/tests/ui/`): 63 passed in 11 files. Full desktop Vitest suite (`test:desktop`), `lint:ts`, `lint:types` (`svelte-check` and E2E `tsc`), `lint:messages`, `lint:toml`, `fmt:check`, `docs:lint`, `lint:rust:named-conditions`, and `cargo clippy -- -D warnings` on `mannie-provider`, `mannie-plugin-sdk` and `plugins/notebooks` all passed.
 - WebView2 end-to-end spec (`MANNIE_E2E_SPEC=plugins/notebooks/tests/e2e/notebooks.test.ts`): 8 passing in 14.5 s on WebView2 158.0.4370.61 with axe in both light and dark themes.
+- WebKitGTK end-to-end spec (GitHub Actions `ci.yml`, run [48700037177](https://github.com/limbon2/mannie/actions/runs/48700037177) on `ubuntu-22.04` WebKitGTK 4.1 / `wry 0.57`, commit `2237fd5c`): startup spec 1 passing (778 ms) and `plugins/notebooks/tests/e2e/notebooks.test.ts` 8 passing in 23 s with axe in both light and dark themes.
 - `plugins/notebooks/docs/README.md` status updated from `Building` to `Shipped`.
 
 ## 9. What remains open
 
 - Recording live search-profile fixtures against the owner's embedding and rerank servers (`task provider:record` with `MANNIE_LIVE_INTERFACE=embeddings` / `rerank`) and running the owner's checks on Qwen3-Embedding-0.6B, Qwen3-Reranker-0.6B, the Delinea PDFs and the WALLIX conversation.
-- Verifying `plugins/notebooks/tests/e2e/notebooks.test.ts` on Linux WebKitGTK 4.1 via GitHub Actions CI once this branch is pushed.
 - Dropping the `RUSTSEC-2026-0192` exception in `deny.toml` once `pdf-extract` releases support for `lopdf >= 0.44`.
