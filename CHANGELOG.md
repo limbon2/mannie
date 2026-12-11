@@ -4,10 +4,28 @@ All notable changes to Mannie are recorded in this file. The format follows [Kee
 
 ## Unreleased
 
+## 0.11.2 - 2026-12-11
+
 ### Fixed
 
 - Log redacted SSE stream error metadata and request IDs at `warn` level in `mannie-provider`, classify permanent stream errors (`invalid_request_error`, schema/parameter errors, `model_not_found`, `permission_denied`) without retrying them as HTTP 500 server errors, rewrite `mannie_read_logs`'s nullable `level` enum to strict `anyOf`, and enforce strict JSON Schema validation for every strict core and plugin tool in tests and plugin conformance checks.
 - Report a worker lease as revoked when the master revokes it while the worker is preparing its first model call.
+
+#### Git
+
+- Rewrite nullable `enum` tool parameters (`git_log`, `git_reset`, `git_merge`, `git_resolve`, `git_fetch`) to strict `anyOf` branches with `{"type": "null"}` so strict tool providers accept them.
+
+#### Browser
+
+- Rewrite `const` keywords to single-value `enum` entries and strip unsupported schema keywords from `browser_navigate` and `browser_interact` schemas so strict tool providers accept them.
+
+#### Proxmox
+
+- Make all Proxmox tool schemas valid for strict tool mode by listing every property in `required`, typing optional fields as nullable (or `anyOf` with `null` for `button`), and removing strict-forbidden range and length keywords while keeping bounds in descriptions and Rust validation.
+
+#### Jenkins
+
+- Rewrite nullable `mode` enum schemas on `jenkins_read_build_log` and `jenkins_stop_build` to strict `anyOf` branches with `{"type": "null"}` so strict tool providers accept them.
 
 ### Security
 
